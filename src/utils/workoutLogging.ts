@@ -191,6 +191,7 @@ export interface ReliableLogExtras {
   actualDurationMinutes?: number;
   challengeRepsCompleted?: number;
   metrics?: WorkoutMetrics;
+  sessionConfirmedWithoutExerciseTracking?: boolean;
 }
 
 export interface BuildReliableWorkoutLogParams {

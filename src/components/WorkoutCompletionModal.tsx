@@ -1,6 +1,17 @@
 import React, { useState, useEffect } from 'react';
 import confetti from 'canvas-confetti';
-import { Trophy, HeartPulse, Sparkles, X, Calendar, Gauge, Footprints, Activity, AlertCircle } from 'lucide-react';
+import {
+  Trophy,
+  HeartPulse,
+  Sparkles,
+  X,
+  Calendar,
+  Gauge,
+  Footprints,
+  Activity,
+  AlertCircle,
+  CheckCircle2,
+} from 'lucide-react';
 import { DailyWorkout, WorkoutLog, WorkoutMetrics } from '../types/workout';
 import { formatZagrebDateNice, getZagrebDateString } from '../utils/dateUtils';
 import { computePaceSecPerKm, formatPaceMinPerKm } from '../utils/loadMonitor';
@@ -10,9 +21,47 @@ export interface WorkoutCompletionExtras {
   actualDurationMinutes?: number;
   challengeRepsCompleted?: number;
   metrics?: WorkoutMetrics;
+  /** True ONLY when the user explicitly checks the whole-session confirmation control in the modal. */
+  sessionConfirmedWithoutExerciseTracking?: boolean;
 }
 
-interface WorkoutCompletionModalProps {
+export interface WorkoutCompletionSubmitInput {
+  difficulty: 'too_easy' | 'just_right' | 'too_hard';
+  painRating: number;
+  notes: string;
+  rpe?: number;
+  actualDurationMinutes?: number;
+  challengeRepsCompleted?: number;
+  metrics?: WorkoutMetrics;
+  sessionConfirmedWithoutExerciseTracking: boolean;
+}
+
+/**
+ * Pure submission dispatcher invoked directly by WorkoutCompletionModal's form submit handler.
+ * Guarantees `sessionConfirmedWithoutExerciseTracking` is forwarded explicitly as a boolean
+ * matching the user's explicit UI toggle (never auto-set to true).
+ */
+export function dispatchWorkoutCompletionSubmit(
+  input: WorkoutCompletionSubmitInput,
+  onSubmitLog: (
+    difficulty: 'too_easy' | 'just_right' | 'too_hard',
+    painRating: number,
+    notes: string,
+    extras?: WorkoutCompletionExtras
+  ) => void
+): WorkoutCompletionExtras {
+  const extras: WorkoutCompletionExtras = {
+    rpe: input.rpe,
+    actualDurationMinutes: input.actualDurationMinutes,
+    challengeRepsCompleted: input.challengeRepsCompleted,
+    metrics: input.metrics,
+    sessionConfirmedWithoutExerciseTracking: input.sessionConfirmedWithoutExerciseTracking === true,
+  };
+  onSubmitLog(input.difficulty, input.painRating, input.notes, extras);
+  return extras;
+}
+
+export interface WorkoutCompletionModalProps {
   workout: DailyWorkout;
   displayDurationMin?: number;
   targetDateKey?: string;
@@ -20,6 +69,10 @@ interface WorkoutCompletionModalProps {
   plannedDistanceKm?: number;
   plannedSteps?: number;
   initialChallengeReps?: number;
+  /** Number of exercises explicitly ticked as completed before opening the completion modal. */
+  confirmedExercisesCount?: number;
+  /** Total effective exercises in the active workout session. */
+  totalExercisesCount?: number;
   isOpen: boolean;
   onClose: () => void;
   onSubmitLog: (
@@ -55,6 +108,8 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
   plannedDistanceKm,
   plannedSteps,
   initialChallengeReps,
+  confirmedExercisesCount,
+  totalExercisesCount,
   isOpen,
   onClose,
   onSubmitLog,
@@ -63,6 +118,10 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
   const [painRating, setPainRating] = useState<number>(1);
   const [notes, setNotes] = useState<string>('');
   const [rpe, setRpe] = useState<number | undefined>(7);
+
+  // Explicit whole-session confirmation: ALWAYS defaults to false (never auto-set to true)
+  const [sessionConfirmedWithoutExerciseTracking, setSessionConfirmedWithoutExerciseTracking] =
+    useState<boolean>(false);
 
   // Running metrics
   const [distanceStr, setDistanceStr] = useState<string>('');
@@ -87,6 +146,14 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
   const showVolumeToggle =
     !isRunning && !isWalking && effectiveType !== 'recovery_choice' && effectiveType !== 'benchmark';
 
+  const resolvedTotalExercises =
+    typeof totalExercisesCount === 'number' ? totalExercisesCount : workout.exercises.length;
+  const resolvedConfirmedExercises =
+    typeof confirmedExercisesCount === 'number' ? confirmedExercisesCount : 0;
+  const allExercisesIndividuallyConfirmed =
+    resolvedTotalExercises > 0 && resolvedConfirmedExercises >= resolvedTotalExercises;
+  const showWholeSessionConfirmationControl = !isEditing && !allExercisesIndividuallyConfirmed;
+
   useEffect(() => {
     if (!isOpen) return;
 
@@ -97,6 +164,9 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
       setRpe(existingLog.rpe ?? 7);
       setSoreAreas(existingLog.metrics?.soreAreas || []);
       setVolumeVsPlan(existingLog.metrics?.volumeVsPlan || 'as_planned');
+      setSessionConfirmedWithoutExerciseTracking(
+        existingLog.sessionConfirmedWithoutExerciseTracking === true
+      );
 
       if (existingLog.metrics?.actualDistanceKm !== undefined) {
         setDistanceStr(String(existingLog.metrics.actualDistanceKm));
@@ -138,6 +208,7 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
       setRpe(effectiveType === 'recovery_choice' ? 5 : 7);
       setSoreAreas([]);
       setVolumeVsPlan('as_planned');
+      setSessionConfirmedWithoutExerciseTracking(false);
       setDistanceStr(isRunning && plannedDistanceKm ? plannedDistanceKm.toFixed(1) : '');
       setRunMinutesStr('');
       setRunSecondsStr('');
@@ -213,7 +284,7 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
   };
 
   const handleTriggerConfetti = () => {
-    if (isEditing) return;
+    if (isEditing || typeof window === 'undefined') return;
     confetti({
       particleCount: 80,
       spread: 70,
@@ -280,12 +351,20 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
     }
 
     const hasMetrics = Object.keys(metrics).length > 0;
-    onSubmitLog(difficulty, painRating, notes, {
-      rpe,
-      actualDurationMinutes,
-      challengeRepsCompleted,
-      metrics: hasMetrics ? metrics : undefined,
-    });
+    dispatchWorkoutCompletionSubmit(
+      {
+        difficulty,
+        painRating,
+        notes,
+        rpe,
+        actualDurationMinutes,
+        challengeRepsCompleted,
+        metrics: hasMetrics ? metrics : undefined,
+        sessionConfirmedWithoutExerciseTracking:
+          showWholeSessionConfirmationControl && sessionConfirmedWithoutExerciseTracking === true,
+      },
+      onSubmitLog
+    );
     onClose();
   };
 
@@ -658,6 +737,49 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
               className="w-full h-18 bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs text-white placeholder-slate-600 focus:outline-none focus:border-amber-500/50 resize-none"
             />
           </div>
+
+          {/* Explicit whole-session confirmation when not all individual exercises were ticked */}
+          {showWholeSessionConfirmationControl && (
+            <div
+              className={`rounded-2xl border p-3.5 transition-colors ${
+                sessionConfirmedWithoutExerciseTracking
+                  ? 'bg-emerald-950/35 border-emerald-500/45'
+                  : 'bg-slate-950/90 border-slate-800'
+              }`}
+            >
+              <label className="flex items-start gap-3 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  data-testid="confirm-whole-session-checkbox"
+                  checked={sessionConfirmedWithoutExerciseTracking}
+                  onChange={e => setSessionConfirmedWithoutExerciseTracking(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-slate-600 bg-slate-900 text-emerald-500 focus:ring-emerald-500/50 cursor-pointer shrink-0"
+                />
+                <div className="space-y-1">
+                  <span className="text-xs font-bold text-white flex items-center gap-1.5">
+                    <CheckCircle2
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        sessionConfirmedWithoutExerciseTracking ? 'text-emerald-400' : 'text-slate-500'
+                      }`}
+                    />
+                    <span>Potvrđujem da sam odradio cijelu sesiju</span>
+                  </span>
+                  <p className="text-[11px] leading-relaxed text-slate-400">
+                    {resolvedConfirmedExercises === 0
+                      ? `Nisi pojedinačno označio vježbe (0 / ${resolvedTotalExercises}). Označi ovo samo ako želiš potvrditi trening kao cjelinu — neoznačene vježbe ostat će nepotvrđene i sustav neće izmišljati volumen.`
+                      : `Pojedinačno označeno: ${resolvedConfirmedExercises} / ${resolvedTotalExercises} vježbi. Označi ovo ako želiš dodatno potvrditi cijelu sesiju — neoznačene vježbe ostat će nepotvrđene i neće se automatski označiti kao odrađene.`}
+                  </p>
+                </div>
+              </label>
+            </div>
+          )}
+
+          {isEditing && existingLog?.sessionConfirmedWithoutExerciseTracking === true && (
+            <div className="rounded-xl bg-slate-950/80 border border-slate-800 px-3 py-2 text-[11px] text-slate-400 flex items-center gap-2">
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <span>Sesija je izvorno potvrđena kao cjelina bez pojedinačnog označavanja svih vježbi.</span>
+            </div>
+          )}
 
           <button
             type="submit"

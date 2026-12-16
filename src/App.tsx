@@ -45,7 +45,11 @@ import { normalizeUserEquipmentInventory } from './data/exerciseCatalog';
 import { getZagrebDateString, getZagrebYesterdayDateString } from './utils/dateUtils';
 import { generateDailyWorkout, getAdaptiveDailyPlan } from './utils/dailyWorkoutGenerator';
 import { adaptWorkoutForOwnedEquipment } from './utils/trainingQueueEngine';
-import { buildReliableWorkoutLog, scopeTodayStateToWorkout } from './utils/workoutLogging';
+import {
+  buildReliableWorkoutLog,
+  getEffectiveWorkoutExercises,
+  scopeTodayStateToWorkout,
+} from './utils/workoutLogging';
 import { 
   loadProgression, 
   saveProgression, 
@@ -1041,6 +1045,8 @@ function TataFitDashboard({
       durationMinutes: targetDuration,
       extras,
       existingCompletedLog: existingLogForDate,
+      sessionConfirmedWithoutExerciseTracking:
+        extras?.sessionConfirmedWithoutExerciseTracking === true,
     });
 
     const completedExIds = newLog.completedExerciseIds;
@@ -1567,29 +1573,52 @@ function TataFitDashboard({
         onSetExerciseResult={handleSetExerciseResult}
       />
 
-      <WorkoutCompletionModal
-        workout={calendarCompletionTarget?.workout || displayedWorkout}
-        displayDurationMin={
-          calendarCompletionTarget
-            ? getWorkoutDurationInfo(
-                calendarCompletionTarget.workout,
-                calendarCompletionTarget.mode,
-                false
-              ).minutes
-            : adjustedDurationMin
-        }
-        targetDateKey={completionTargetDate}
-        existingLog={existingLogForCompletionModal}
-        plannedDistanceKm={progression.runningDistanceKm}
-        plannedSteps={progression.walkingStepsTarget}
-        initialChallengeReps={initialChallengeRepsForModal}
-        isOpen={isCompletionModalOpen}
-        onClose={() => {
-          setIsCompletionModalOpen(false);
-          setCalendarCompletionTarget(null);
-        }}
-        onSubmitLog={handleSubmitLog}
-      />
+      {(() => {
+        const modalWorkout = calendarCompletionTarget?.workout || displayedWorkout;
+        const modalMode = calendarCompletionTarget?.mode || tataWorkoutMode;
+        const isModalRetroactive = completionTargetDate !== currentDateStr;
+        const modalEffectiveExercises = getEffectiveWorkoutExercises(
+          modalWorkout,
+          modalMode,
+          !isModalRetroactive && !!todayReadiness?.isVolumeReduced
+        );
+        const modalEffectiveIdSet = new Set(modalEffectiveExercises.map(e => e.id));
+        const isTodayStateAlignedForModal =
+          !isModalRetroactive &&
+          todayState.dateKey === completionTargetDate &&
+          (!todayState.workoutId || todayState.workoutId === modalWorkout.id);
+        const modalConfirmedCount = isTodayStateAlignedForModal
+          ? todayState.completedExerciseIds.filter(id => modalEffectiveIdSet.has(id)).length
+          : 0;
+
+        return (
+          <WorkoutCompletionModal
+            workout={modalWorkout}
+            displayDurationMin={
+              calendarCompletionTarget
+                ? getWorkoutDurationInfo(
+                    calendarCompletionTarget.workout,
+                    calendarCompletionTarget.mode,
+                    false
+                  ).minutes
+                : adjustedDurationMin
+            }
+            targetDateKey={completionTargetDate}
+            existingLog={existingLogForCompletionModal}
+            plannedDistanceKm={progression.runningDistanceKm}
+            plannedSteps={progression.walkingStepsTarget}
+            initialChallengeReps={initialChallengeRepsForModal}
+            confirmedExercisesCount={modalConfirmedCount}
+            totalExercisesCount={modalEffectiveExercises.length}
+            isOpen={isCompletionModalOpen}
+            onClose={() => {
+              setIsCompletionModalOpen(false);
+              setCalendarCompletionTarget(null);
+            }}
+            onSubmitLog={handleSubmitLog}
+          />
+        );
+      })()}
 
       <DadGuideModal
         isOpen={isDadGuideOpen}
