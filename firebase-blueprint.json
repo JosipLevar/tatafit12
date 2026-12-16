@@ -1,0 +1,246 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user's TataFit progression, preferences, readiness history, benchmark history, and today's active workout state.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user who owns this profile document.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name shown in the profile.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "progression": {
+          "type": "object",
+          "description": "User progression counters, XP, unlocked badge IDs, preferences, readinessHistory, benchmarkHistory, and equipmentInventory."
+        },
+        "todayState": {
+          "type": "object",
+          "description": "Active daily state for Zagreb dateKey including workoutId, completedExerciseIds, skippedExerciseIds, exerciseReps, exerciseReplacements, customWorkoutSwap, customAiWorkout, and warmupCompleted."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the user cloud profile was first created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest profile sync."
+        }
+      },
+      "required": [
+        "ownerId",
+        "displayName",
+        "progression",
+        "todayState",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WorkoutLogDoc": {
+      "title": "WorkoutLogDoc",
+      "description": "Individual completed, skipped, or smart rest day workout log record stored under a user's workoutLogs subcollection.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dateKey": {
+          "type": "string",
+          "description": "Europe/Zagreb calendar date key in YYYY-MM-DD format.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "workoutId": {
+          "type": "string",
+          "description": "Identifier of the logged workout template or instance.",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "description": "Croatian workout title.",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "type": {
+          "type": "string",
+          "description": "Workout category type.",
+          "enum": [
+            "back_bulletproof",
+            "calisthenics",
+            "running",
+            "challenge",
+            "walking_challenge",
+            "core_challenge",
+            "squat_challenge",
+            "shadow_boxing",
+            "bjj_flow",
+            "animal_flow",
+            "emom",
+            "pyramid",
+            "tabata",
+            "isometrics",
+            "recovery_choice",
+            "benchmark"
+          ],
+          "maxLength": 40
+        },
+        "status": {
+          "type": "string",
+          "description": "Outcome state of the workout log.",
+          "enum": [
+            "completed",
+            "skipped",
+            "rest_day"
+          ]
+        },
+        "completedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO timestamp when the workout was completed or logged.",
+          "minLength": 10,
+          "maxLength": 40
+        },
+        "durationMinutes": {
+          "type": "number",
+          "description": "Workout duration in minutes (0-600)."
+        },
+        "painRating": {
+          "type": "number",
+          "description": "Effort or discomfort rating from 0 to 10."
+        },
+        "difficultyFeedback": {
+          "type": "string",
+          "description": "User difficulty perception.",
+          "enum": [
+            "too_easy",
+            "just_right",
+            "too_hard"
+          ]
+        },
+        "userNotes": {
+          "type": "string",
+          "description": "Optional user notes about the workout.",
+          "maxLength": 1000
+        },
+        "completedExerciseIds": {
+          "type": "array",
+          "description": "Bounded list (max 60) of exercise IDs completed in this session."
+        },
+        "challengeRepsCompleted": {
+          "type": "number",
+          "description": "Optional challenge reps completed count."
+        },
+        "modeUsed": {
+          "type": "string",
+          "description": "Optional Tata workout mode used.",
+          "enum": [
+            "micro",
+            "standard",
+            "full"
+          ]
+        },
+        "rpe": {
+          "type": "number",
+          "description": "Optional subjective RPE rating (1-10)."
+        },
+        "metrics": {
+          "type": "object",
+          "description": "Optional workout-specific metrics (plannedDistanceKm, actualDistanceKm, actualDurationSec, paceSecPerKm, avgHeartRate, plannedSteps, actualSteps, volumeVsPlan, volumeDeltaPct, soreAreas)."
+        },
+        "schemaVersion": {
+          "type": "number",
+          "description": "Optional schema version marker (2 for planned-vs-actual structured logs)."
+        },
+        "plannedWorkoutId": {
+          "type": "string",
+          "description": "Original planned workout ID before any swap.",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "plannedTitle": {
+          "type": "string",
+          "description": "Original planned workout title before any swap.",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "plannedType": {
+          "type": "string",
+          "description": "Original planned workout category type before any swap.",
+          "maxLength": 40
+        },
+        "plannedExerciseIds": {
+          "type": "array",
+          "description": "Bounded list (max 60) of exercise IDs originally scheduled in the planned workout."
+        },
+        "performedExercises": {
+          "type": "array",
+          "description": "Bounded list (max 30) of structured per-exercise performance records actually completed in this session."
+        },
+        "replacedExercises": {
+          "type": "array",
+          "description": "Bounded list (max 20) of planned-to-replacement exercise swap records."
+        },
+        "skippedExerciseIds": {
+          "type": "array",
+          "description": "Bounded list (max 60) of planned/effective exercise IDs explicitly or implicitly skipped in this session."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the log document was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the log document was last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "dateKey",
+        "workoutId",
+        "title",
+        "type",
+        "status",
+        "completedAt",
+        "durationMinutes",
+        "painRating",
+        "difficultyFeedback",
+        "userNotes",
+        "completedExerciseIds",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Private user root document holding progression, preferences, readinessHistory, benchmarkHistory, and active todayState. Strictly owner-only."
+    },
+    "/users/{userId}/workoutLogs/{logId}": {
+      "schema": {
+        "$ref": "#/entities/WorkoutLogDoc"
+      },
+      "description": "Private subcollection of individual workout and smart rest day logs owned by the user."
+    }
+  }
+}

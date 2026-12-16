@@ -1,0 +1,542 @@
+export type WorkoutType =
+  | 'calisthenics'
+  | 'challenge'
+  | 'running'
+  | 'back_bulletproof'        // Spine & Hip Resilience
+  | 'bjj_flow'
+  | 'emom'
+  | 'pyramid'
+  | 'animal_flow'
+  | 'tabata'
+  | 'isometrics'
+  | 'shadow_boxing'
+  | 'walking_challenge'
+  | 'recovery_choice'
+  | 'core_challenge'
+  | 'squat_challenge'
+  | 'benchmark';              // Mjesečni Test Izdržljivosti (samo u Zelenoj zoni)
+
+export type MuscleGroupKey =
+  | 'chest'
+  | 'shoulders'
+  | 'arms'
+  | 'upper_back'
+  | 'lower_back'
+  | 'core'
+  | 'quads'
+  | 'glutes_hams'
+  | 'cardio'
+  | 'mobility';
+
+export type ActivityType = 'strength' | 'mobility' | 'cardio' | 'skill' | 'recovery';
+
+export type DifficultyLevel = 'beginner' | 'intermediate' | 'advanced';
+
+export type PullClassification = 'none' | 'scapular_control' | 'pulling_strength';
+
+export type EquipmentId =
+  | 'bodyweight'
+  | 'yoga_mat'
+  | 'yoga_blocks'
+  | 'mini_parallettes'
+  | 'light_open_band'
+  | 'towel'
+  | 'wall'
+  | 'chair_couch'
+  | 'heavy_band'
+  | 'closed_loop_band'
+  | 'kettlebell'
+  | 'dumbbells'
+  | 'pullup_bar'
+  | 'bench'
+  | 'gymnastic_rings';
+
+export type BalanceCategory =
+  | 'horizontal_push'
+  | 'vertical_push'
+  | 'horizontal_pull'
+  | 'vertical_pull'
+  | 'shoulder_stability'
+  | 'elbow_flexion'
+  | 'elbow_extension'
+  | 'knee_dominant'
+  | 'hip_dominant'
+  | 'unilateral_lower_body'
+  | 'gluteus'
+  | 'hamstrings'
+  | 'calves'
+  | 'tibialis'
+  | 'foot_strength'
+  | 'anti_extension'
+  | 'anti_rotation'
+  | 'lateral_trunk_stability'
+  | 'hip_mobility'
+  | 'spine_thoracic_mobility'
+  | 'aerobic_conditioning'
+  | 'conditioning_intervals'
+  | 'movement_skills';
+
+export type MovementPattern =
+  | 'horizontal_push'
+  | 'vertical_push'
+  | 'horizontal_pull'
+  | 'vertical_pull'
+  | 'scapular_stabilization'
+  | 'elbow_flexion'
+  | 'elbow_extension'
+  | 'knee_dominant'
+  | 'hip_dominant'
+  | 'unilateral_lower_body'
+  | 'hamstring_work'
+  | 'lower_leg_foot'
+  | 'core_anti_extension'
+  | 'core_anti_rotation'
+  | 'core_lateral_stability'
+  | 'hip_mobility'
+  | 'spine_thoracic_mobility'
+  | 'cardio_aerobic'
+  | 'cardio_intervals'
+  | 'movement_skill'
+  | 'recovery_decompression';
+
+export type DevelopmentDomain =
+  | 'strength_muscular'
+  | 'hip_mobility_resilience'
+  | 'spine_thoracic_resilience'
+  | 'cardiovascular_fitness'
+  | 'movement_skills';
+
+export interface CategoryContribution {
+  category: BalanceCategory;
+  /** Relative contribution weight (0.15 - 1.0). Primary is typically 1.0, secondary 0.25 - 0.6. */
+  weight: number;
+}
+
+export interface ExerciseMetadata {
+  id: string;
+  canonicalFamily: string;
+  primaryCategory: BalanceCategory;
+  secondaryCategories: CategoryContribution[];
+  developmentDomains: DevelopmentDomain[];
+  movementPattern: MovementPattern;
+  primaryMuscles: string[];
+  secondaryMuscles: string[];
+  activityType: ActivityType;
+  pullClassification: PullClassification;
+  requiredEquipment: EquipmentId[];
+  optionalEquipment?: EquipmentId[];
+  difficultyLevel: DifficultyLevel;
+  recommendedSets: string;
+  recommendedRepsOrDuration: string;
+  regressions: string[];
+  progressions: string[];
+  specialNotes?: string;
+  limitations?: string[];
+  /** True for sensitive/high-control exercises like Jefferson Curl that must never auto-progress aggressively. */
+  conservativeProgression?: boolean;
+  /** True when the exercise contributes to resilience/mobility without counting as primary strength hypertrophy work. */
+  isResilienceSupport?: boolean;
+}
+
+export interface ExerciseItem {
+  id: string;
+  name: string;             // e.g. "Shadow boxing 5x3 min", "10,000 Koraka s kolicima"
+  croatianName?: string;    // e.g. "Shadow boxing u 5 borilačkih rundi"
+  sets: number;
+  reps: string;             // e.g. "25", "3x40 sekundi", "10,000 koraka", "100 ukupno"
+  targetCount?: number;     // numeric target for counters (per set, unless isTotalDailyTarget is true)
+  isTotalDailyTarget?: boolean; // true when targetCount already represents total daily volume across all sets
+  tempo?: string;           // e.g. "2-0-2 kontrolirano", "Ritmično"
+  restSeconds?: number;     // e.g. 60
+  isTimed?: boolean;        // e.g. for timed rounds (180s = 3 min)
+  durationSeconds?: number;
+  description: string;      // Detaljan opis izvođenja
+  backFriendlyTip: string;  // Specifičan savjet za spondiloartritis i zaštitu kralježnice
+  targetMuscles: string[];  // npr. ["Kralježnica", "Kukovi", "Kardio"]
+  progressionNote?: string; // Vidljiva oznaka progresije temeljena na Benchmarku
+  rpe?: number;             // Subjektivni napor (1-10)
+  rir?: number;             // Reps In Reserve (ponavljanja u rezervi)
+  metadata?: ExerciseMetadata; // TataFit 2.0 Phase 1 standardized classification & equipment metadata
+}
+
+export interface ExerciseReplacement {
+  originalExerciseId: string;
+  originalExerciseName: string;
+  replacementExercise: ExerciseItem;
+  reason: string;
+}
+
+export interface WorkoutSection {
+  id: string;
+  title: string;            // npr. "Runda 1 & 2", "Jutarnji hod"
+  recommendedTime: string;  // npr. "Dok beba spava"
+  exercises: ExerciseItem[];
+}
+
+export type TataWorkoutMode = 'micro' | 'standard' | 'full';
+
+export interface WarmupStep {
+  id: string;
+  name: string;
+  durationOrReps: string;
+  durationSeconds?: number;
+  cue: string;
+}
+
+export interface WorkoutWarmup {
+  title: string;
+  durationMinLabel: string;
+  targetFocus: string;
+  whyNote: string;
+  steps: WarmupStep[];
+}
+
+export interface DailyWorkout {
+  id: string;
+  dateKey: string;          // YYYY-MM-DD u Europe/Zagreb vremenu
+  title: string;
+  type: WorkoutType;
+  typeLabel: string;
+  tagline: string;
+  durationMin: number;
+  intensity: 'Lagan' | 'Umjeren' | 'Visok';
+  level: number;
+  isSplitFriendly: boolean;
+  isMandatoryBackRoutine: boolean;
+  exercises: ExerciseItem[];
+  sections?: WorkoutSection[];
+  microExercises?: ExerciseItem[]; // 5-8 min brza verzija (1-2 vježbe)
+  description: string;
+  dadTip: string;           // Savjet za tate i organizaciju vremena
+  progressionSummary?: string;     // Sažetak skaliranja prema zadnjem Benchmarku
+  muscleGroups?: MuscleGroupKey[]; // Primarne mišićne skupine za pametnu rotaciju
+  isCustomAiWorkout?: boolean;     // True kad je trening skrojen izravno u AI Treneru
+}
+
+export interface WorkoutMetrics {
+  plannedDistanceKm?: number;
+  actualDistanceKm?: number;
+  actualDurationSec?: number;       // Ukupno sekundi (za točan izračun pacea)
+  paceSecPerKm?: number;            // Sekunde po kilometru (npr. 370 = 6:10 /km)
+  avgHeartRate?: number;            // Opcionalno (sa sata), bpm
+  plannedSteps?: number;
+  actualSteps?: number;
+  volumeVsPlan?: 'less' | 'as_planned' | 'exceeded';
+  volumeDeltaPct?: number;          // npr. +54 za 2.0 km umjesto 1.3 km
+  soreAreas?: string[];             // npr. ['Stopala/Ahilova', 'Desni kuk']
+}
+
+export interface PerformedExerciseRecord {
+  exerciseId: string;
+  originalExerciseId?: string;
+  name: string;
+  status: 'completed' | 'skipped' | 'replaced';
+  plannedSets?: number;
+  plannedReps?: string;
+  actualCount?: number;
+  isTimed?: boolean;
+  wasReplaced?: boolean;
+  activityType?: ActivityType;
+  primaryCategory?: BalanceCategory;
+}
+
+export interface ReplacedExerciseLogEntry {
+  originalExerciseId: string;
+  originalExerciseName: string;
+  replacementExerciseId: string;
+  replacementExerciseName: string;
+  reason?: string;
+}
+
+export interface WorkoutLog {
+  dateKey: string;          // YYYY-MM-DD
+  workoutId: string;
+  title: string;
+  type: WorkoutType;
+  status: 'completed' | 'skipped' | 'rest_day';
+  completedAt: string;      // ISO timestamp
+  durationMinutes: number;
+  painRating: number;       // 1: Bez boli, 2: Blaga ukočenost, 3: Umjerena nelagoda, 4: Jača bol, 5: Teška bol
+  difficultyFeedback: 'too_easy' | 'just_right' | 'too_hard';
+  userNotes: string;
+  completedExerciseIds: string[];
+  challengeRepsCompleted?: number;
+  modeUsed?: TataWorkoutMode;
+  rpe?: number;
+  metrics?: WorkoutMetrics;
+  // TataFit 2.0 Phase 1: Planned vs Actual structured logging (optional for full backward compatibility)
+  schemaVersion?: number;
+  plannedWorkoutId?: string;
+  plannedTitle?: string;
+  plannedType?: WorkoutType;
+  plannedExerciseIds?: string[];
+  performedExercises?: PerformedExerciseRecord[];
+  replacedExercises?: ReplacedExerciseLogEntry[];
+  skippedExerciseIds?: string[];
+}
+
+export type ReadinessLevel = 'green' | 'yellow' | 'red';
+
+export interface DailyReadiness {
+  dateKey: string;
+  sleepHours24h?: number;            // Ukupno sati sna u zadnja 24h (smjene uz bebu)
+  sleepQuality: 'good' | 'normal' | 'poor' | 'terrible';
+  energyLevel: 'good' | 'average' | 'tired' | 'exhausted';
+  jointOrSpinePain: 'none' | 'mild' | 'moderate' | 'severe';
+  muscleSoreness: 'none' | 'mild' | 'moderate' | 'severe';
+  level: ReadinessLevel;
+  recommendedMode?: TataWorkoutMode; // 'micro' | 'standard' | 'full'
+  recommendedSplit?: boolean;        // preporučeno podijeliti u sekcije kroz dan
+  recommendationReason?: string;     // objašnjenje zašto je sustav odabrao ovaj volumen
+  isVolumeReduced?: boolean;         // smanjen volumen radi upale mišića / umora
+  volumeReductionPercentage?: number; // npr. 35 (-35% serija/ponavljanja)
+  timestamp: string;
+}
+
+export interface BenchmarkResult {
+  id: string;
+  dateKey: string;
+  wallSitSeconds: number;
+  plankSeconds: number;
+  maxPushups?: number;           // Maksimalni čisti sklekovi u 1 seriji
+  upperBackHoldSeconds?: number; // Prone W-Hold izdržaj gornjih leđa (sekunde)
+  hipMobilityScore?: number;     // Opcionalno za kompatibilnost sa starijim zapisima
+  notes: string;
+}
+
+export interface XpReward {
+  id: string;
+  title: string;
+  description: string;
+  xpCost: number;
+  icon: string;
+  category: 'recovery' | 'lifestyle' | 'dad';
+  tag: string;
+}
+
+export interface UserProgression {
+  calisthenicsLevel: number;    // 1 - 10
+  runningLevel: number;         // 1 - 10
+  runningDistanceKm: number;    // npr. 1.0 -> 1.2 -> 1.5 -> 2.0 km
+  cardioEngineLevel: number;    // ZAJEDNIČKI kardio nivo (uvezano trčanje & shadow boxing!)
+  challengePushups: number;     // npr. 100
+  walkingStepsTarget: number;   // npr. 10000
+  coreChallengeReps: number;    // npr. 100
+  squatsChallengeReps: number;  // npr. 100
+  shadowBoxingLevel: number;    // 1 - 5
+  bjjFlowLevel: number;         // 1 - 5
+  animalFlowLevel: number;      // 1 - 5
+  backRehabCount: number;       // Spine & Hip Resilience odrađeno
+  totalWorkoutsCompleted: number;
+  restDaysCount?: number;       // Pametno evidentirani dani odmora
+  skippedWorkoutsCount: number;
+  currentStreak: number;
+  bestStreak: number;
+  lastCompletedDate: string | null;
+  lastSkippedDate: string | null;
+  xp: number;
+  spentXp?: number;             // XP potrošen na nagrade
+  streakFreezes: number;        // "Bebina noćna straža" zamrzavanja
+  unlockedBadges: string[];
+  redeemedRewardIds?: string[];
+  readinessHistory?: Record<string, DailyReadiness>;
+  benchmarkHistory?: BenchmarkResult[];
+  equipmentInventory?: EquipmentId[];
+  preferences: {
+    dadMode: boolean;           // Prikaz podijeljen u sekcije kroz dan
+    soundEnabled: boolean;
+    voiceCuesEnabled?: boolean; // Glasovni znakovi na hrvatskom
+    backInjuryAwareness: boolean;
+    activeTataMode?: TataWorkoutMode;
+  };
+}
+
+export interface Badge {
+  id: string;
+  title: string;
+  description: string;
+  category: 'dad' | 'back' | 'strength' | 'bjj' | 'animal' | 'streak' | 'recovery';
+  icon: string;
+  unlockedAt?: string;
+  progress?: number;
+  maxProgress?: number;
+}
+
+export type ProfileId = 'joza';
+
+export interface ProfileMeta {
+  id: ProfileId;
+  displayName: string;
+  roleLabel: string;
+  subtitle: string;
+  hasHealthProfile: boolean;
+  hasPin: boolean;
+}
+
+// ============================================================================
+// TATAFIT 2.0 – PHASE 2: ROLLING TRAINING QUEUE & TRAINING BALANCE ENGINE TYPES
+// ============================================================================
+
+export type StrengthQueueSlot = 'A' | 'B' | 'C' | 'D';
+
+export type SessionScale =
+  | 'full_session'
+  | 'abbreviated_session'
+  | 'micro_session'
+  | 'single_activity';
+
+export type CategoryCoverageStatus =
+  | 'neglected'
+  | 'underrepresented'
+  | 'balanced'
+  | 'high_recent';
+
+export type CategoryGroupKey =
+  | 'upper_push'
+  | 'upper_pull_scap'
+  | 'arms'
+  | 'lower_body'
+  | 'trunk'
+  | 'mobility'
+  | 'cardio'
+  | 'skill';
+
+export type WorkoutProgramRole =
+  | 'strength_A'
+  | 'strength_B'
+  | 'strength_C'
+  | 'strength_D'
+  | 'mobility_hip_spine'
+  | 'cardio_aerobic'
+  | 'cardio_intervals'
+  | 'movement_skill'
+  | 'recovery'
+  | 'benchmark';
+
+export interface CategoryBalanceRecord {
+  category: BalanceCategory;
+  labelHr: string;
+  group: CategoryGroupKey;
+  lastTrainedDate: string | null;
+  daysSinceLastTrained: number | null;
+  exposures7d: number;
+  exposures28d: number;
+  /** Program exposure units in rolling 7-day window (weighted by catalog role & session scale). */
+  workUnits7d: number;
+  /** Program exposure units in rolling 28-day window. */
+  workUnits28d: number;
+  /** Verified logged reps/seconds total in 7d ONLY when present in logs; null when unavailable (never invented). */
+  knownVolume7d: number | null;
+  avgRpe7d: number | null;
+  avgPainRating7d: number | null;
+  recentDifficulties7d: Array<'too_easy' | 'just_right' | 'too_hard'>;
+  status: CategoryCoverageStatus;
+  priorityScore: number;
+  /** True pulling-strength units (pullClassification === 'pulling_strength') separated from scapular control. */
+  truePullingStrengthUnits7d?: number;
+  hasEquipmentLimitation?: boolean;
+  limitationNoteHr?: string;
+}
+
+export interface DomainBalanceSummary {
+  domain: DevelopmentDomain;
+  labelHr: string;
+  targetSessions7d: number;
+  optionalBonusTarget7d?: number;
+  /** Effective full-session equivalents in rolling 7-day window (Micro = 0.45, Abbreviated = 0.65, Full = 1.0). */
+  sessions7d: number;
+  sessions28d: number;
+  rawCompletedCount7d: number;
+  lastTrainedDate: string | null;
+  daysSinceLastTrained: number | null;
+  status: CategoryCoverageStatus;
+  summaryHr: string;
+}
+
+export interface PullingAuditSummary {
+  truePullingStrengthUnits7d: number;
+  scapularControlUnits7d: number;
+  isTruePullingUnderrepresented: boolean;
+  isPullingEquipmentLimited: boolean;
+  noteHr: string;
+}
+
+export interface EquipmentLimitationNotice {
+  category: BalanceCategory;
+  labelHr: string;
+  noteHr: string;
+}
+
+export interface TrainingBalanceReport {
+  asOfDate: string;
+  categories: Record<BalanceCategory, CategoryBalanceRecord>;
+  domains: Record<DevelopmentDomain, DomainBalanceSummary>;
+  underrepresentedCategories: CategoryBalanceRecord[];
+  highLoadCategories: CategoryBalanceRecord[];
+  pullingAudit: PullingAuditSummary;
+  equipmentLimitations: EquipmentLimitationNotice[];
+  sessionBreakdown7d: {
+    full: number;
+    abbreviated: number;
+    micro: number;
+    singleActivity: number;
+    restDays: number;
+    skipped: number;
+    legacyWithoutDetails: number;
+  };
+  recentPainAlerts: string[];
+}
+
+export interface StrengthQueueState {
+  lastCompletedSlot: StrengthQueueSlot | null;
+  lastCompletedDate: string | null;
+  lastCompletedWorkoutType: WorkoutType | null;
+  nextNaturalSlot: StrengthQueueSlot;
+  /** Effective full-equivalent strength sessions in rolling 7d (target: 3, optional 4th). */
+  strengthSessions7d: number;
+  strengthCompletedCount7d: number;
+  slotLastDates: Record<StrengthQueueSlot, string | null>;
+  consecutiveRestDays: number;
+  /** Structural invariant: TataFit 2.0 never creates training debt or forced catch-up. */
+  hasTrainingDebt: false;
+}
+
+export interface WorkoutCandidateOption {
+  workoutType: WorkoutType;
+  title: string;
+  typeLabel: string;
+  mappedRole: WorkoutProgramRole;
+  roleLabelHr: string;
+  strengthSlot: StrengthQueueSlot | null;
+  advancesStrengthQueue: boolean;
+  score: number;
+  isEquipmentFeasible: boolean;
+  incompatibleExerciseNames: string[];
+  shortReasonHr: string;
+}
+
+export interface UnderrepresentedAreaBadge {
+  key: string;
+  labelHr: string;
+  daysSince: number | null;
+  detailHr: string;
+}
+
+export interface AdaptiveRecommendation {
+  dateKey: string;
+  recommendedWorkoutType: WorkoutType;
+  recommendedSlot: StrengthQueueSlot | null;
+  recommendedRole: WorkoutProgramRole;
+  recommendedMode: TataWorkoutMode;
+  volumeAdjustedForRecovery: boolean;
+  headlineHr: string;
+  explanationHr: string;
+  secondaryHintHr?: string;
+  topUnderrepresentedAreas: UnderrepresentedAreaBadge[];
+  alternativeOptions: WorkoutCandidateOption[];
+  queueState: StrengthQueueState;
+  balanceReport: TrainingBalanceReport;
+}
+
+
+

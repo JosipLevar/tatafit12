@@ -1,0 +1,178 @@
+{
+  "version": 2,
+  "authSecret": "ac64a71bd042db2aec0d8eb1dd5690b82c6e29f007f6861256df16bdad724e5b",
+  "profiles": {
+    "joza": {
+      "progression": {
+        "calisthenicsLevel": 2,
+        "runningLevel": 1,
+        "runningDistanceKm": 1,
+        "cardioEngineLevel": 2,
+        "challengePushups": 100,
+        "walkingStepsTarget": 10000,
+        "coreChallengeReps": 100,
+        "squatsChallengeReps": 100,
+        "shadowBoxingLevel": 1,
+        "bjjFlowLevel": 2,
+        "animalFlowLevel": 2,
+        "backRehabCount": 2,
+        "totalWorkoutsCompleted": 6,
+        "skippedWorkoutsCount": 0,
+        "currentStreak": 6,
+        "bestStreak": 6,
+        "lastCompletedDate": "2026-11-13",
+        "lastSkippedDate": null,
+        "xp": 950,
+        "spentXp": 0,
+        "redeemedRewardIds": [],
+        "restDaysCount": 0,
+        "streakFreezes": 2,
+        "unlockedBadges": [
+          "badge_back_first_step",
+          "badge_steps_10k_walker",
+          "badge_animal_flow_master",
+          "badge_crab_reach_king",
+          "badge_pushup_centurion",
+          "badge_streak_3",
+          "badge_streak_5",
+          "badge_plank_centurion"
+        ],
+        "readinessHistory": {},
+        "benchmarkHistory": [],
+        "preferences": {
+          "dadMode": true,
+          "activeTataMode": "standard",
+          "soundEnabled": true,
+          "backInjuryAwareness": true
+        }
+      },
+      "workoutLogs": [
+        {
+          "dateKey": "2026-11-13",
+          "workoutId": "workout_back_bulletproof_primary_2026-11-13",
+          "title": "Bulletproof Leđa & Donji Lanac",
+          "type": "back_bulletproof",
+          "status": "completed",
+          "completedAt": "2026-11-13T17:30:00.000Z",
+          "durationMinutes": 25,
+          "painRating": 1,
+          "difficultyFeedback": "just_right",
+          "userNotes": "Odrađen tjedni protokol za kralježnicu, gornja leđa i kukove (prije 6 dana).",
+          "completedExerciseIds": [
+            "back_tibialis_raise",
+            "back_deep_calf_raise",
+            "back_reverse_step_up",
+            "back_full_range_split_squats",
+            "back_trap_raise",
+            "back_back_extensions",
+            "back_hip_flexor_kick_out",
+            "back_side_bend"
+          ],
+          "modeUsed": "standard"
+        },
+        {
+          "dateKey": "2026-11-12",
+          "workoutId": "emom_16min_dad_engine_2026-11-12",
+          "title": "EMOM 16 Min: Trup & Noge protiv Štoperice",
+          "type": "emom",
+          "status": "completed",
+          "completedAt": "2026-11-12T18:45:00.000Z",
+          "durationMinutes": 16,
+          "painRating": 1,
+          "difficultyFeedback": "just_right",
+          "userNotes": "Odrađen puni EMOM 16 min u 4 kruga! Zbog upale prsa i ramena od jučerašnjeg izazova od 100 sklekova, sklekovi su uspješno zamijenjeni s Plank izdržajem na podlakticama (40 sekundi). Niz od 5 dana u nizu!",
+          "completedExerciseIds": [
+            "emom_pushups_minute_replaced_plank",
+            "emom_hollow_minute",
+            "emom_atg_step_minute",
+            "emom_wallsit_minute"
+          ]
+        },
+        {
+          "dateKey": "2026-11-11",
+          "workoutId": "challenge_pushup_centurion_2026-11-11",
+          "title": "Dnevni Izazov: 100 Sklekova Danas",
+          "type": "challenge",
+          "status": "completed",
+          "completedAt": "2026-11-11T16:30:00.000Z",
+          "durationMinutes": 22,
+          "painRating": 2,
+          "difficultyFeedback": "just_right",
+          "userNotes": "Uspješno završena stotka sklekova kroz dan! Ostavilo je poštenu upalu prsa i ramena.",
+          "completedExerciseIds": [
+            "chal_pushups"
+          ],
+          "challengeRepsCompleted": 100
+        },
+        {
+          "dateKey": "2026-11-10",
+          "workoutId": "animal_flow_primal_foundations_2026-11-10",
+          "title": "Animal Flow: BJJ Primal Kretanje & Trup",
+          "type": "animal_flow",
+          "status": "completed",
+          "completedAt": "2026-11-10T17:15:00.000Z",
+          "durationMinutes": 20,
+          "painRating": 1,
+          "difficultyFeedback": "just_right",
+          "userNotes": "Odrađen Animal Flow: medvjeđi stav, rakov most s otvaranjem prsnog koša i BJJ kretnje na tepihu.",
+          "completedExerciseIds": [
+            "af_beast_hold",
+            "af_crab_reach",
+            "af_side_kick_through",
+            "af_scorpion_reach",
+            "af_beast_wave"
+          ]
+        },
+        {
+          "dateKey": "2026-11-09",
+          "workoutId": "walking_challenge_10k_steps_2026-11-09",
+          "title": "Dnevni Izazov: 10.000 Koraka (Tata & Beba šetnja)",
+          "type": "walking_challenge",
+          "status": "completed",
+          "completedAt": "2026-11-09T18:00:00.000Z",
+          "durationMinutes": 60,
+          "painRating": 1,
+          "difficultyFeedback": "just_right",
+          "userNotes": "Uspješno odrađeno 10.000 koraka kroz dan uz kolica i bebu.",
+          "completedExerciseIds": [
+            "walk_morning",
+            "walk_afternoon",
+            "walk_evening"
+          ]
+        },
+        {
+          "dateKey": "2026-11-08",
+          "workoutId": "workout_back_bulletproof_primary",
+          "title": "Bulletproof Leđa & Donji Lanac",
+          "type": "back_bulletproof",
+          "status": "completed",
+          "completedAt": "2026-11-08T15:00:00.000Z",
+          "durationMinutes": 25,
+          "painRating": 2,
+          "difficultyFeedback": "just_right",
+          "userNotes": "Odrađen obavezni tjedni protokol za oporavak leđa, tibialis i donji lanac za kralježnicu.",
+          "completedExerciseIds": [
+            "back_tibialis_raise",
+            "back_deep_calf_raise",
+            "back_reverse_step_up",
+            "back_full_range_split_squats",
+            "back_trap_raise",
+            "back_back_extensions",
+            "back_hip_flexor_kick_out",
+            "back_side_bend"
+          ]
+        }
+      ],
+      "todayState": {
+        "dateKey": "2026-11-13",
+        "completedExerciseIds": [],
+        "exerciseReps": {},
+        "exerciseReplacements": {},
+        "customWorkoutSwap": null,
+        "warmupCompleted": false
+      },
+      "pinHash": null,
+      "updatedAt": "2026-11-13T17:35:00.000Z"
+    }
+  }
+}

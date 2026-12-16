@@ -1,0 +1,747 @@
+import {
+  UserProgression,
+  WorkoutLog,
+  Badge,
+  ExerciseItem,
+  DailyWorkout,
+  WorkoutType,
+  ProfileId,
+} from '../types/workout';
+import { INITIAL_BADGES } from '../data/badges';
+import { DEFAULT_USER_EQUIPMENT, normalizeUserEquipmentInventory } from '../data/exerciseCatalog';
+import { getZagrebDateString } from './dateUtils';
+import { mergeTodayStatesSafely } from './workoutLogging';
+
+const LEGACY_KEYS = {
+  PROGRESSION: 'ossdaily_progression_v1',
+  LOGS: 'ossdaily_logs_v1',
+  DAY_EXERCISES_STATE: 'ossdaily_today_exercises_v1',
+  SEED_FLAG: 'tatafit_seed_v10_fixed_dates',
+};
+
+const ACTIVE_PROFILE_KEY = 'tatafit_active_profile_v1';
+const rememberedTokenKey = (profileId: ProfileId) => `tatafit_remember_token_${profileId}`;
+const sessionTokenKey = (profileId: ProfileId) => `tatafit_session_token_${profileId}`;
+
+const getProfileKeys = (profileId: ProfileId) => ({
+  PROGRESSION: `tatafit_${profileId}_progression_v1`,
+  LOGS: `tatafit_${profileId}_logs_v1`,
+  DAY_EXERCISES_STATE: `tatafit_${profileId}_today_v1`,
+  SEED_FLAG: `tatafit_${profileId}_seed_v1`,
+  NOV13_BACK_MIGRATION: `tatafit_${profileId}_back_2026_11_13_v1`,
+});
+
+export function getDefaultProgression(_profileId: ProfileId = 'joza'): UserProgression {
+  return {
+    calisthenicsLevel: 2,
+    runningLevel: 1,
+    runningDistanceKm: 1.0,
+    cardioEngineLevel: 2,
+    challengePushups: 100,
+    walkingStepsTarget: 10000,
+    coreChallengeReps: 100,
+    squatsChallengeReps: 100,
+    shadowBoxingLevel: 1,
+    bjjFlowLevel: 2,
+    animalFlowLevel: 2,
+    backRehabCount: 2,
+    totalWorkoutsCompleted: 6,
+    skippedWorkoutsCount: 0,
+    currentStreak: 6,
+    bestStreak: 6,
+    lastCompletedDate: '2026-11-13',
+    lastSkippedDate: null,
+    xp: 950,
+    spentXp: 0,
+    redeemedRewardIds: [],
+    restDaysCount: 0,
+    streakFreezes: 2,
+    unlockedBadges: [
+      'badge_back_first_step',
+      'badge_steps_10k_walker',
+      'badge_animal_flow_master',
+      'badge_crab_reach_king',
+      'badge_pushup_centurion',
+      'badge_streak_3',
+      'badge_streak_5',
+      'badge_plank_centurion',
+    ],
+    readinessHistory: {},
+    benchmarkHistory: [],
+    equipmentInventory: [...DEFAULT_USER_EQUIPMENT],
+    preferences: {
+      dadMode: true,
+      activeTataMode: 'standard',
+      soundEnabled: true,
+      backInjuryAwareness: true,
+    },
+  };
+}
+
+export function getActiveProfileId(): ProfileId | null {
+  try {
+    const raw = sessionStorage.getItem(ACTIVE_PROFILE_KEY) || localStorage.getItem(ACTIVE_PROFILE_KEY);
+    if (raw === 'joza') return 'joza';
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function setActiveProfileSession(profileId: ProfileId, token: string, rememberDevice: boolean): void {
+  try {
+    sessionStorage.setItem(ACTIVE_PROFILE_KEY, profileId);
+    sessionStorage.setItem(sessionTokenKey(profileId), token);
+    if (rememberDevice) {
+      localStorage.setItem(ACTIVE_PROFILE_KEY, profileId);
+      localStorage.setItem(rememberedTokenKey(profileId), token);
+    } else {
+      localStorage.removeItem(ACTIVE_PROFILE_KEY);
+      localStorage.removeItem(rememberedTokenKey(profileId));
+    }
+  } catch {}
+}
+
+export function clearActiveProfileSession(): void {
+  try {
+    sessionStorage.removeItem(ACTIVE_PROFILE_KEY);
+    localStorage.removeItem(ACTIVE_PROFILE_KEY);
+    sessionStorage.removeItem(sessionTokenKey('joza'));
+  } catch {}
+}
+
+export function getProfileToken(profileId: ProfileId): string {
+  try {
+    return (
+      sessionStorage.getItem(sessionTokenKey(profileId)) ||
+      localStorage.getItem(rememberedTokenKey(profileId)) ||
+      ''
+    );
+  } catch {
+    return '';
+  }
+}
+
+let syncTimeout: ReturnType<typeof setTimeout> | null = null;
+export function triggerBackgroundServerSync(profileId: ProfileId = 'joza') {
+  if (typeof window === 'undefined') return;
+  if (syncTimeout) clearTimeout(syncTimeout);
+  syncTimeout = setTimeout(() => {
+    try {
+      const progression = loadProgression(profileId);
+      const workoutLogs = loadWorkoutLogs(profileId);
+      const todayState = loadTodayState(getZagrebDateString(), profileId);
+      const token = getProfileToken(profileId);
+      fetch('/api/user-data', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { 'x-profile-token': token } : {}),
+        },
+        body: JSON.stringify({ profileId, progression, workoutLogs, todayState }),
+      }).catch(err => console.warn('Background sync warning:', err));
+    } catch {}
+  }, 1000);
+}
+
+export function loadProgression(profileId: ProfileId = 'joza'): UserProgression {
+  const def = getDefaultProgression(profileId);
+  try {
+    ensureSeedData(profileId);
+    const keys = getProfileKeys(profileId);
+    const raw = localStorage.getItem(keys.PROGRESSION);
+    if (!raw) return def;
+    const parsed = JSON.parse(raw);
+    return {
+      ...def,
+      ...parsed,
+      equipmentInventory: normalizeUserEquipmentInventory(parsed.equipmentInventory),
+      preferences: {
+        ...def.preferences,
+        ...(parsed.preferences || {}),
+        backInjuryAwareness: true,
+      },
+    };
+  } catch {
+    return def;
+  }
+}
+
+export function saveProgression(progression: UserProgression, profileId: ProfileId = 'joza'): void {
+  try {
+    const keys = getProfileKeys(profileId);
+    localStorage.setItem(keys.PROGRESSION, JSON.stringify(progression));
+    triggerBackgroundServerSync(profileId);
+  } catch (e) {
+    console.error('Failed to save progression:', e);
+  }
+}
+
+export function loadWorkoutLogs(profileId: ProfileId = 'joza'): WorkoutLog[] {
+  try {
+    ensureSeedData(profileId);
+    const keys = getProfileKeys(profileId);
+    const raw = localStorage.getItem(keys.LOGS);
+    if (!raw) return [];
+    return JSON.parse(raw);
+  } catch {
+    return [];
+  }
+}
+
+export function saveWorkoutLog(log: WorkoutLog, profileId: ProfileId = 'joza'): WorkoutLog[] {
+  const currentLogs = loadWorkoutLogs(profileId);
+  // Replace any existing log on the same dateKey with the same workoutId or skipped status
+  const filtered = currentLogs.filter(
+    l => !(l.dateKey === log.dateKey && (l.workoutId === log.workoutId || l.status === 'skipped'))
+  );
+  const updated = [log, ...filtered].sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+  try {
+    const keys = getProfileKeys(profileId);
+    localStorage.setItem(keys.LOGS, JSON.stringify(updated));
+    triggerBackgroundServerSync(profileId);
+  } catch (e) {
+    console.error('Failed to save workout log:', e);
+  }
+  return updated;
+}
+
+export function replaceWorkoutLogs(logs: WorkoutLog[], profileId: ProfileId = 'joza'): WorkoutLog[] {
+  const sorted = [...logs].sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+  try {
+    const keys = getProfileKeys(profileId);
+    localStorage.setItem(keys.LOGS, JSON.stringify(sorted));
+  } catch (e) {
+    console.error('Failed to replace workout logs:', e);
+  }
+  return sorted;
+}
+
+export function loadBadges(profileId: ProfileId = 'joza'): Badge[] {
+  const progression = loadProgression(profileId);
+  const unlockedIds = new Set(progression.unlockedBadges);
+
+  return INITIAL_BADGES.map(badge => ({
+    ...badge,
+    unlockedAt: unlockedIds.has(badge.id) ? 'Otključano' : undefined,
+  }));
+}
+
+export interface TodayState {
+  dateKey: string;
+  workoutId?: string | null;
+  completedExerciseIds: string[];
+  skippedExerciseIds?: string[];
+  exerciseReps: Record<string, number>;
+  exerciseReplacements?: Record<string, ExerciseItem>;
+  customWorkoutSwap?: WorkoutType | null;
+  customAiWorkout?: DailyWorkout | null;
+  warmupCompleted?: boolean;
+}
+
+export function loadTodayState(
+  dateKey: string = getZagrebDateString(),
+  profileId: ProfileId = 'joza'
+): TodayState {
+  const emptyState: TodayState = {
+    dateKey,
+    workoutId: null,
+    completedExerciseIds: [],
+    skippedExerciseIds: [],
+    exerciseReps: {},
+    exerciseReplacements: {},
+    customWorkoutSwap: null,
+    customAiWorkout: null,
+    warmupCompleted: false,
+  };
+  try {
+    const keys = getProfileKeys(profileId);
+    const raw = localStorage.getItem(keys.DAY_EXERCISES_STATE);
+    if (!raw) {
+      return emptyState;
+    }
+    const parsed: TodayState = JSON.parse(raw);
+    if (parsed.dateKey !== dateKey) {
+      return emptyState;
+    }
+    return {
+      ...emptyState,
+      ...parsed,
+      workoutId: parsed.workoutId ?? null,
+      completedExerciseIds: Array.isArray(parsed.completedExerciseIds) ? parsed.completedExerciseIds : [],
+      skippedExerciseIds: Array.isArray(parsed.skippedExerciseIds) ? parsed.skippedExerciseIds : [],
+      exerciseReps: parsed.exerciseReps || {},
+      exerciseReplacements: parsed.exerciseReplacements || {},
+      customWorkoutSwap: parsed.customWorkoutSwap || null,
+      customAiWorkout: parsed.customAiWorkout || null,
+      warmupCompleted: Boolean(parsed.warmupCompleted),
+    };
+  } catch {
+    return emptyState;
+  }
+}
+
+export function saveTodayState(state: TodayState, profileId: ProfileId = 'joza'): void {
+  try {
+    const keys = getProfileKeys(profileId);
+    localStorage.setItem(keys.DAY_EXERCISES_STATE, JSON.stringify(state));
+    triggerBackgroundServerSync(profileId);
+  } catch (e) {
+    console.error('Failed to save today state:', e);
+  }
+}
+
+function getPreviousDateKey(dateKey: string): string {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  dt.setUTCDate(dt.getUTCDate() - 1);
+  return dt.toISOString().slice(0, 10);
+}
+
+function countConsecutiveLogChain(logs: WorkoutLog[], endDateKey: string | null): number {
+  if (!endDateKey) return 0;
+  const activeDates = new Set(
+    logs
+      .filter(l => l.status === 'completed' || l.status === 'rest_day')
+      .map(l => l.dateKey)
+  );
+  if (!activeDates.has(endDateKey)) return 0;
+  let count = 0;
+  let cursor = endDateKey;
+  while (activeDates.has(cursor)) {
+    count += 1;
+    cursor = getPreviousDateKey(cursor);
+  }
+  return count;
+}
+
+/**
+ * Syncs user data for the active profile with the server endpoint /api/user-data.
+ * Preserves the newest local progress (never lets stale server seed overwrite newer local dates/logs)
+ * and pushes merged local progress back to the server.
+ */
+export async function syncUserDataWithServer(profileId: ProfileId = 'joza'): Promise<{
+  progression: UserProgression;
+  workoutLogs: WorkoutLog[];
+  todayState: TodayState;
+  synced: boolean;
+  authInvalid?: boolean;
+}> {
+  const localProgression = loadProgression(profileId);
+  const localLogs = loadWorkoutLogs(profileId);
+  const localToday = loadTodayState(getZagrebDateString(), profileId);
+  const token = getProfileToken(profileId);
+
+  try {
+    const res = await fetch(`/api/user-data?profileId=${encodeURIComponent(profileId)}`, {
+      headers: {
+        ...(token ? { 'x-profile-token': token } : {}),
+      },
+    });
+    if (res.status === 401) {
+      return {
+        progression: localProgression,
+        workoutLogs: localLogs,
+        todayState: localToday,
+        synced: false,
+        authInvalid: true,
+      };
+    }
+    if (!res.ok) throw new Error('Server returned ' + res.status);
+    const json = await res.json();
+    const serverData = json?.data;
+
+    if (!serverData) {
+      triggerBackgroundServerSync(profileId);
+      return { progression: localProgression, workoutLogs: localLogs, todayState: localToday, synced: true };
+    }
+
+    const serverLogs: WorkoutLog[] = Array.isArray(serverData.workoutLogs) ? serverData.workoutLogs : [];
+    const logMap = new Map<string, WorkoutLog>();
+    serverLogs.forEach((l: WorkoutLog) => {
+      logMap.set(`${l.dateKey}_${l.workoutId}`, l);
+    });
+    localLogs.forEach(l => {
+      logMap.set(`${l.dateKey}_${l.workoutId}`, l);
+    });
+    const mergedLogs = Array.from(logMap.values()).sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+
+    const serverProg: Partial<UserProgression> = serverData.progression || {};
+    const benchmarkMap = new Map<string, any>();
+    (serverProg.benchmarkHistory || []).forEach(b => benchmarkMap.set(b.dateKey || b.id, b));
+    (localProgression.benchmarkHistory || []).forEach(b => benchmarkMap.set(b.dateKey || b.id, b));
+
+    // Determine newest lastCompletedDate across local, server, and merged logs
+    const latestActiveLogDate =
+      mergedLogs.find(l => l.status === 'completed' || l.status === 'rest_day')?.dateKey || '';
+    const localLast = localProgression.lastCompletedDate || '';
+    const serverLast = serverProg.lastCompletedDate || '';
+    const newestDateCandidates = [localLast, serverLast, latestActiveLogDate].filter(Boolean).sort();
+    const mergedLastCompletedDate =
+      newestDateCandidates.length > 0 ? newestDateCandidates[newestDateCandidates.length - 1] : null;
+
+    const localIsNewer =
+      localLast > serverLast ||
+      (localLast === serverLast &&
+        (localLogs.length >= serverLogs.length || (localProgression.xp || 0) >= (serverProg.xp || 0)));
+
+    const completedLogsCount = mergedLogs.filter(l => l.status === 'completed').length;
+    const restLogsCount = mergedLogs.filter(l => l.status === 'rest_day').length;
+    const consecutiveChain = countConsecutiveLogChain(mergedLogs, mergedLastCompletedDate);
+
+    const chosenStreak = localIsNewer
+      ? localProgression.currentStreak || 0
+      : (serverProg.currentStreak ?? localProgression.currentStreak ?? 0);
+    const reconciledCurrentStreak = Math.max(chosenStreak, consecutiveChain);
+    const reconciledBestStreak = Math.max(
+      localProgression.bestStreak || 0,
+      serverProg.bestStreak || 0,
+      reconciledCurrentStreak
+    );
+
+    const baseMerged = localIsNewer
+      ? { ...serverProg, ...localProgression }
+      : { ...localProgression, ...serverProg };
+
+    const mergedProg: UserProgression = {
+      ...baseMerged,
+      lastCompletedDate: mergedLastCompletedDate,
+      totalWorkoutsCompleted: Math.max(
+        localProgression.totalWorkoutsCompleted || 0,
+        serverProg.totalWorkoutsCompleted || 0,
+        completedLogsCount
+      ),
+      restDaysCount: Math.max(
+        localProgression.restDaysCount || 0,
+        serverProg.restDaysCount || 0,
+        restLogsCount
+      ),
+      currentStreak: reconciledCurrentStreak,
+      bestStreak: reconciledBestStreak,
+      xp: Math.max(localProgression.xp || 0, serverProg.xp || 0),
+      spentXp: Math.max(localProgression.spentXp || 0, serverProg.spentXp || 0),
+      backRehabCount: Math.max(localProgression.backRehabCount || 0, serverProg.backRehabCount || 0),
+      animalFlowLevel: Math.max(localProgression.animalFlowLevel || 1, serverProg.animalFlowLevel || 1),
+      unlockedBadges: Array.from(new Set([
+        ...(localProgression.unlockedBadges || []),
+        ...(serverProg.unlockedBadges || []),
+      ])),
+      redeemedRewardIds: (localProgression.redeemedRewardIds?.length || 0) >= (serverProg.redeemedRewardIds?.length || 0)
+        ? (localProgression.redeemedRewardIds || [])
+        : (serverProg.redeemedRewardIds || []),
+      readinessHistory: {
+        ...(serverProg.readinessHistory || {}),
+        ...(localProgression.readinessHistory || {}),
+      },
+      benchmarkHistory: Array.from(benchmarkMap.values()).sort((a, b) => a.dateKey.localeCompare(b.dateKey)),
+      equipmentInventory: normalizeUserEquipmentInventory(
+        localIsNewer
+          ? (localProgression.equipmentInventory ?? serverProg.equipmentInventory)
+          : (serverProg.equipmentInventory ?? localProgression.equipmentInventory)
+      ),
+      preferences: localIsNewer
+        ? {
+            ...(serverProg.preferences || {}),
+            ...localProgression.preferences,
+            backInjuryAwareness: true,
+          }
+        : {
+            ...localProgression.preferences,
+            ...(serverProg.preferences || {}),
+            backInjuryAwareness: true,
+          },
+    };
+
+    const currentZagrebDate = getZagrebDateString();
+    const mergedToday = mergeTodayStatesSafely(
+      localToday,
+      serverData.todayState,
+      currentZagrebDate,
+      !localIsNewer
+    );
+
+    const keys = getProfileKeys(profileId);
+    localStorage.setItem(keys.PROGRESSION, JSON.stringify(mergedProg));
+    localStorage.setItem(keys.LOGS, JSON.stringify(mergedLogs));
+    localStorage.setItem(keys.DAY_EXERCISES_STATE, JSON.stringify(mergedToday));
+
+    // Push merged data back to server if local browser had newer workouts/XP/dates
+    const needsPushToServer =
+      mergedLogs.length > serverLogs.length ||
+      (mergedProg.xp || 0) > (serverProg.xp || 0) ||
+      (mergedProg.spentXp || 0) > (serverProg.spentXp || 0) ||
+      (mergedProg.lastCompletedDate || '') > serverLast ||
+      (mergedProg.totalWorkoutsCompleted || 0) > (serverProg.totalWorkoutsCompleted || 0) ||
+      (mergedProg.currentStreak || 0) !== (serverProg.currentStreak || 0) ||
+      Object.keys(mergedProg.readinessHistory || {}).length > Object.keys(serverProg.readinessHistory || {}).length ||
+      (mergedProg.benchmarkHistory?.length || 0) > (serverProg.benchmarkHistory?.length || 0);
+
+    if (needsPushToServer) {
+      fetch('/api/user-data', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { 'x-profile-token': token } : {}),
+        },
+        body: JSON.stringify({
+          profileId,
+          progression: mergedProg,
+          workoutLogs: mergedLogs,
+          todayState: mergedToday,
+        }),
+      }).catch(err => console.warn('Push merged sync warning:', err));
+    }
+
+    return { progression: mergedProg, workoutLogs: mergedLogs, todayState: mergedToday, synced: true };
+  } catch (err) {
+    console.warn('Could not sync with server, using local storage:', err);
+    return { progression: localProgression, workoutLogs: localLogs, todayState: localToday, synced: false };
+  }
+}
+
+/**
+ * Export full backup as JSON string for current profile
+ */
+export function exportBackupJSON(profileId: ProfileId = 'joza'): string {
+  const data = {
+    version: 2,
+    profileId,
+    exportedAt: new Date().toISOString(),
+    progression: loadProgression(profileId),
+    workoutLogs: loadWorkoutLogs(profileId),
+    todayState: loadTodayState(getZagrebDateString(), profileId),
+  };
+  return JSON.stringify(data, null, 2);
+}
+
+/**
+ * Import backup from JSON string into current profile
+ */
+export function importBackupJSON(
+  jsonStr: string,
+  profileId: ProfileId = 'joza'
+): { success: boolean; message: string } {
+  try {
+    const data = JSON.parse(jsonStr);
+    if (!data.progression || !data.workoutLogs) {
+      return { success: false, message: 'Neispravan format sigurnosne kopije.' };
+    }
+
+    const keys = getProfileKeys(profileId);
+    localStorage.setItem(keys.PROGRESSION, JSON.stringify(data.progression));
+    localStorage.setItem(keys.LOGS, JSON.stringify(data.workoutLogs));
+    if (data.todayState) {
+      localStorage.setItem(keys.DAY_EXERCISES_STATE, JSON.stringify(data.todayState));
+    }
+
+    triggerBackgroundServerSync(profileId);
+    return { success: true, message: 'Podaci su uspješno uvezeni i sinkronizirani!' };
+  } catch (err: any) {
+    return { success: false, message: 'Greška pri čitanju JSON-a: ' + (err.message || 'Neispravan format') };
+  }
+}
+
+const NOV13_BACK_LOG: WorkoutLog = {
+  dateKey: '2026-11-13',
+  workoutId: 'workout_back_bulletproof_primary_2026-11-13',
+  title: 'Bulletproof Leđa & Donji Lanac',
+  type: 'back_bulletproof',
+  status: 'completed',
+  completedAt: '2026-11-13T17:30:00.000Z',
+  durationMinutes: 25,
+  painRating: 1,
+  difficultyFeedback: 'just_right',
+  userNotes: 'Odrađen tjedni protokol za kralježnicu, gornja leđa i kukove (prije 6 dana).',
+  completedExerciseIds: [
+    'back_tibialis_raise',
+    'back_deep_calf_raise',
+    'back_reverse_step_up',
+    'back_full_range_split_squats',
+    'back_trap_raise',
+    'back_back_extensions',
+    'back_hip_flexor_kick_out',
+    'back_side_bend',
+  ],
+  modeUsed: 'standard',
+};
+
+function ensureBackNov13LogPresent(profileId: ProfileId): void {
+  try {
+    const keys = getProfileKeys(profileId);
+    if (localStorage.getItem(keys.NOV13_BACK_MIGRATION)) return;
+
+    const rawLogs = localStorage.getItem(keys.LOGS);
+    if (!rawLogs) return;
+    const logs: WorkoutLog[] = JSON.parse(rawLogs);
+    const hasRecentBack = logs.some(
+      l => l.type === 'back_bulletproof' && l.status === 'completed' && l.dateKey >= '2026-11-13'
+    );
+
+    if (!hasRecentBack) {
+      const merged = [NOV13_BACK_LOG, ...logs].sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+      localStorage.setItem(keys.LOGS, JSON.stringify(merged));
+
+      const rawProg = localStorage.getItem(keys.PROGRESSION);
+      if (rawProg) {
+        const prog: UserProgression = JSON.parse(rawProg);
+        const completedCount = merged.filter(l => l.status === 'completed').length;
+        const backCount = merged.filter(l => l.type === 'back_bulletproof' && l.status === 'completed').length;
+        const updatedProg: UserProgression = {
+          ...prog,
+          backRehabCount: Math.max(prog.backRehabCount || 0, backCount),
+          totalWorkoutsCompleted: Math.max(prog.totalWorkoutsCompleted || 0, completedCount),
+          lastCompletedDate:
+            !prog.lastCompletedDate || prog.lastCompletedDate < '2026-11-13'
+              ? '2026-11-13'
+              : prog.lastCompletedDate,
+          xp: Math.max(prog.xp || 0, 950),
+        };
+        localStorage.setItem(keys.PROGRESSION, JSON.stringify(updatedProg));
+      }
+    }
+
+    localStorage.setItem(keys.NOV13_BACK_MIGRATION, 'true');
+  } catch (err) {
+    console.warn('Migration check warning:', err);
+  }
+}
+
+/**
+ * Migrates legacy unprefixed localStorage keys to Joža and seeds baseline workouts if empty.
+ */
+function ensureSeedData(profileId: ProfileId = 'joza'): void {
+  try {
+    const keys = getProfileKeys(profileId);
+    const isSeeded = localStorage.getItem(keys.SEED_FLAG);
+    if (isSeeded) {
+      ensureBackNov13LogPresent(profileId);
+      return;
+    }
+
+    // Migrate any existing legacy ossdaily_* localStorage keys first
+    const legacyProg = localStorage.getItem(LEGACY_KEYS.PROGRESSION);
+    const legacyLogs = localStorage.getItem(LEGACY_KEYS.LOGS);
+    const legacyToday = localStorage.getItem(LEGACY_KEYS.DAY_EXERCISES_STATE);
+
+    if (legacyProg && !localStorage.getItem(keys.PROGRESSION)) {
+      localStorage.setItem(keys.PROGRESSION, legacyProg);
+    }
+    if (legacyLogs && !localStorage.getItem(keys.LOGS)) {
+      localStorage.setItem(keys.LOGS, legacyLogs);
+    }
+    if (legacyToday && !localStorage.getItem(keys.DAY_EXERCISES_STATE)) {
+      localStorage.setItem(keys.DAY_EXERCISES_STATE, legacyToday);
+    }
+
+    const rawExistingLogs = localStorage.getItem(keys.LOGS);
+    if (rawExistingLogs) {
+      const existing: WorkoutLog[] = JSON.parse(rawExistingLogs);
+      if (existing.length > 0) {
+        localStorage.setItem(keys.SEED_FLAG, 'true');
+        ensureBackNov13LogPresent(profileId);
+        return;
+      }
+    }
+
+    const backLog: WorkoutLog = {
+      dateKey: '2026-11-08',
+      workoutId: 'workout_back_bulletproof_primary',
+      title: 'Bulletproof Leđa & Donji Lanac',
+      type: 'back_bulletproof',
+      status: 'completed',
+      completedAt: '2026-11-08T15:00:00.000Z',
+      durationMinutes: 25,
+      painRating: 2,
+      difficultyFeedback: 'just_right',
+      userNotes: 'Odrađen obavezni tjedni protokol za oporavak leđa, tibialis i donji lanac za kralježnicu.',
+      completedExerciseIds: [
+        'back_tibialis_raise',
+        'back_deep_calf_raise',
+        'back_reverse_step_up',
+        'back_full_range_split_squats',
+        'back_trap_raise',
+        'back_back_extensions',
+        'back_hip_flexor_kick_out',
+        'back_side_bend'
+      ],
+    };
+
+    const walkingLog: WorkoutLog = {
+      dateKey: '2026-11-09',
+      workoutId: 'walking_challenge_10k_steps_2026-11-09',
+      title: 'Dnevni Izazov: 10.000 Koraka (Tata & Beba šetnja)',
+      type: 'walking_challenge',
+      status: 'completed',
+      completedAt: '2026-11-09T18:00:00.000Z',
+      durationMinutes: 60,
+      painRating: 1,
+      difficultyFeedback: 'just_right',
+      userNotes: 'Uspješno odrađeno 10.000 koraka kroz dan uz kolica i bebu.',
+      completedExerciseIds: ['walk_morning', 'walk_afternoon', 'walk_evening'],
+    };
+
+    const animalFlowLog: WorkoutLog = {
+      dateKey: '2026-11-10',
+      workoutId: 'animal_flow_primal_foundations_2026-11-10',
+      title: 'Animal Flow: BJJ Primal Kretanje & Trup',
+      type: 'animal_flow',
+      status: 'completed',
+      completedAt: '2026-11-10T17:15:00.000Z',
+      durationMinutes: 20,
+      painRating: 1,
+      difficultyFeedback: 'just_right',
+      userNotes: 'Odrađen Animal Flow: medvjeđi stav, rakov most s otvaranjem prsnog koša i BJJ kretnje na tepihu.',
+      completedExerciseIds: [
+        'af_beast_hold',
+        'af_crab_reach',
+        'af_side_kick_through',
+        'af_scorpion_reach',
+        'af_beast_wave'
+      ],
+    };
+
+    const pushupChallengeLog: WorkoutLog = {
+      dateKey: '2026-11-11',
+      workoutId: 'challenge_pushup_centurion_2026-11-11',
+      title: 'Dnevni Izazov: 100 Sklekova Danas',
+      type: 'challenge',
+      status: 'completed',
+      completedAt: '2026-11-11T16:30:00.000Z',
+      durationMinutes: 22,
+      painRating: 2,
+      difficultyFeedback: 'just_right',
+      userNotes: 'Uspješno završena stotka sklekova kroz dan! Ostavilo je poštenu upalu prsa i ramena.',
+      completedExerciseIds: ['chal_pushups'],
+      challengeRepsCompleted: 100,
+    };
+
+    const emomLog: WorkoutLog = {
+      dateKey: '2026-11-12',
+      workoutId: 'emom_16min_dad_engine_2026-11-12',
+      title: 'EMOM 16 Min: Trup & Noge protiv Štoperice',
+      type: 'emom',
+      status: 'completed',
+      completedAt: '2026-11-12T18:45:00.000Z',
+      durationMinutes: 16,
+      painRating: 1,
+      difficultyFeedback: 'just_right',
+      userNotes: 'Odrađen puni EMOM 16 min u 4 kruga! Sklekovi zamijenjeni s Plank izdržajem na podlakticama (40s). Niz od 5 dana!',
+      completedExerciseIds: [
+        'emom_pushups_minute_replaced_plank',
+        'emom_hollow_minute',
+        'emom_atg_step_minute',
+        'emom_wallsit_minute'
+      ],
+    };
+
+    localStorage.setItem(
+      keys.LOGS,
+      JSON.stringify([NOV13_BACK_LOG, emomLog, pushupChallengeLog, animalFlowLog, walkingLog, backLog])
+    );
+    localStorage.setItem(keys.PROGRESSION, JSON.stringify(getDefaultProgression('joza')));
+    localStorage.setItem(keys.SEED_FLAG, 'true');
+    localStorage.setItem(keys.NOV13_BACK_MIGRATION, 'true');
+  } catch (err) {
+    console.error('Error in ensureSeedData:', err);
+  }
+}

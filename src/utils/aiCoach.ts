@@ -1,0 +1,198 @@
+import {
+  WorkoutType,
+  EquipmentId,
+  ExerciseItem,
+  ExerciseReplacement,
+  DailyReadiness,
+  DailyWorkout,
+  TataWorkoutMode,
+  WorkoutLog,
+  ProfileId,
+} from '../types/workout';
+import { formatLogMetricsLine } from './loadMonitor';
+
+export interface AiChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  timestamp: string;
+  recommendedWorkoutType?: WorkoutType;
+  exerciseReplacement?: ExerciseReplacement;
+  customWorkout?: DailyWorkout;
+  readinessRecommendation?: DailyReadiness;
+  isError?: boolean;
+  failedPrompt?: string;
+}
+
+export interface AiCoachContext {
+  profileId?: ProfileId;
+  currentStreak: number;
+  todayWorkout?: {
+    id: string;
+    title: string;
+    type: WorkoutType;
+    exercises: ExerciseItem[];
+  };
+  todayReadiness?: DailyReadiness;
+  activeTataMode?: TataWorkoutMode;
+  isDadMode?: boolean;
+  recentWorkouts?: WorkoutLog[];
+  benchmarkSummary?: string;
+  loadMonitorContext?: string;
+  equipmentInventory?: EquipmentId[];
+}
+
+export interface AiCoachResponse {
+  advice: string;
+  recommendedWorkoutType?: WorkoutType;
+  exerciseReplacement?: ExerciseReplacement;
+  customWorkout?: DailyWorkout;
+  readinessRecommendation?: DailyReadiness;
+  error?: string;
+}
+
+export interface AiReadinessMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  readinessRecommendation?: DailyReadiness;
+  isError?: boolean;
+}
+
+export interface AiReadinessResponse {
+  reply: string;
+  readinessRecommendation?: DailyReadiness;
+  error?: string;
+}
+
+export async function sendAiCoachChatMessage(
+  userMessage: string,
+  conversationHistory: AiChatMessage[],
+  context: AiCoachContext
+): Promise<AiCoachResponse> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 32000);
+  try {
+    const response = await fetch('/api/ai-coach', {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        profileId: context.profileId || 'joza',
+        userMessage,
+        conversationHistory: conversationHistory
+          .filter(m => !m.isError)
+          .map(m => ({ role: m.role, text: m.text })),
+        currentStreak: context.currentStreak,
+        todayWorkoutTitle: context.todayWorkout?.title,
+        todayWorkoutType: context.todayWorkout?.type,
+        todayExercises: context.todayWorkout?.exercises.map(e => ({
+          id: e.id,
+          name: e.croatianName || e.name,
+          sets: e.sets,
+          reps: e.reps,
+          targetMuscles: e.targetMuscles,
+        })),
+        todayReadiness: context.todayReadiness,
+        activeTataMode: context.activeTataMode || 'standard',
+        isDadMode: context.isDadMode ?? true,
+        benchmarkSummary: context.benchmarkSummary || '',
+        loadMonitorContext: context.loadMonitorContext || '',
+        equipmentInventory: context.equipmentInventory,
+        recentWorkouts: (context.recentWorkouts || []).slice(0, 7).map(l => ({
+          dateKey: l.dateKey,
+          title: l.title,
+          type: l.type,
+          status: l.status,
+          painRating: l.painRating,
+          rpe: l.rpe,
+          metricsSummary: formatLogMetricsLine(l),
+          userNotes: l.userNotes,
+        })),
+      }),
+    });
+
+    const data = await response.json().catch(() => ({}));
+
+    if (!response.ok) {
+      return {
+        advice: '',
+        error: data.error || `Poslužitelj je vratio grešku (${response.status}). Pokušaj ponovno.`,
+      };
+    }
+
+    return {
+      advice: data.advice || 'Nisam dobio jasan odgovor, pokušaj ponovno.',
+      recommendedWorkoutType: data.recommendedWorkoutType as WorkoutType | undefined,
+      exerciseReplacement: data.exerciseReplacement as ExerciseReplacement | undefined,
+      customWorkout: data.customWorkout as DailyWorkout | undefined,
+      readinessRecommendation: data.readinessRecommendation as DailyReadiness | undefined,
+    };
+  } catch (e: any) {
+    console.warn('Network error calling /api/ai-coach:', e);
+    if (e?.name === 'AbortError') {
+      return {
+        advice: '',
+        error: 'AI Trener je dugo čekao odgovor s poslužitelja. Pokušaj ponovno.',
+      };
+    }
+    return {
+      advice: '',
+      error: 'Nema veze s poslužiteljem za AI Trenera. Provjeri internetsku vezu i pokušaj ponovno.',
+    };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+export async function sendAiReadinessMessage(
+  userMessage: string,
+  conversationHistory: AiReadinessMessage[],
+  dateKey: string,
+  todayWorkoutTitle?: string,
+  loadMonitorContext?: string
+): Promise<AiReadinessResponse> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 28000);
+  try {
+    const response = await fetch('/api/ai-readiness', {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        userMessage,
+        dateKey,
+        todayWorkoutTitle,
+        loadMonitorContext: loadMonitorContext || '',
+        conversationHistory: conversationHistory
+          .filter(m => !m.isError)
+          .map(m => ({ role: m.role, text: m.text })),
+      }),
+    });
+
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      return {
+        reply: '',
+        error: data.error || `Poslužitelj je vratio grešku (${response.status}). Pokušaj ponovno ili koristi brzu procjenu.`,
+      };
+    }
+
+    return {
+      reply: data.reply || 'Reci mi koliko si otprilike spavao u zadnja 24 sata i kako se osjećaš u tijelu?',
+      readinessRecommendation: data.readinessRecommendation as DailyReadiness | undefined,
+    };
+  } catch (e: any) {
+    console.warn('Network error calling /api/ai-readiness:', e);
+    return {
+      reply: '',
+      error: 'AI Procjena trenutno nije dostupna. Možeš se prebaciti na "Brzu procjenu" iznad.',
+    };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}

@@ -1,0 +1,449 @@
+import { BenchmarkResult, TataWorkoutMode, UserProgression, WorkoutLog, WorkoutMetrics, WorkoutType } from '../types/workout';
+import { getZagrebDateString } from './dateUtils';
+
+export interface CompletionResult {
+  updatedProgression: UserProgression;
+  newlyUnlockedBadges: string[];
+  xpGained: number;
+}
+
+function getDaysBetweenDateKeys(fromDateKey: string, toDateKey: string): number {
+  const [fy, fm, fd] = fromDateKey.split('-').map(Number);
+  const [ty, tm, td] = toDateKey.split('-').map(Number);
+  if (!fy || !fm || !fd || !ty || !tm || !td) return 0;
+  const fromUtc = Date.UTC(fy, fm - 1, fd);
+  const toUtc = Date.UTC(ty, tm - 1, td);
+  return Math.max(0, Math.round((toUtc - fromUtc) / (1000 * 60 * 60 * 24)));
+}
+
+function getPrevDateKey(dateKey: string): string {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  dt.setUTCDate(dt.getUTCDate() - 1);
+  return dt.toISOString().slice(0, 10);
+}
+
+export function computeConsecutiveStreak(logs: WorkoutLog[], endDateKey: string | null): number {
+  if (!endDateKey) return 0;
+  const activeDates = new Set(
+    logs.filter(l => l.status === 'completed' || l.status === 'rest_day').map(l => l.dateKey)
+  );
+  if (!activeDates.has(endDateKey)) return 0;
+  let count = 0;
+  let cursor = endDateKey;
+  while (activeDates.has(cursor)) {
+    count += 1;
+    cursor = getPrevDateKey(cursor);
+  }
+  return count;
+}
+
+/**
+ * Obrada završenog treninga:
+ * Pošten sustav bodovanja prilagođen tati (nema kažnjavanja odmora!):
+ * - Puni trening (Full mode): +150 XP
+ * - Standardni trening (Standard mode): +120 XP
+ * - Brzi Micro mode (5-8 min): +100 XP
+ * - Mobilnost / Oporavak: +50 XP
+ * - Bez boli (Pain rating 1): +25 XP
+ */
+export function processWorkoutCompletion(
+  workoutType: WorkoutType,
+  workoutId: string,
+  difficultyFeedback: 'too_easy' | 'just_right' | 'too_hard',
+  painRating: number,
+  currentProgression: UserProgression,
+  allLogs: WorkoutLog[],
+  modeUsed: TataWorkoutMode = 'standard',
+  completedExerciseIds: string[] = [],
+  targetDateKey?: string,
+  metrics?: WorkoutMetrics
+): CompletionResult {
+  const effectiveDateStr = targetDateKey || getZagrebDateString();
+  const newlyUnlockedBadges: string[] = [];
+  const updated: UserProgression = JSON.parse(JSON.stringify(currentProgression));
+
+  // Izračun XP-a
+  let xpGained = 150;
+  if (modeUsed === 'micro') {
+    xpGained = 100;
+  } else if (modeUsed === 'standard') {
+    xpGained = 120;
+  }
+
+  if (workoutType === 'recovery_choice') {
+    xpGained = 50;
+  } else if (workoutType === 'back_bulletproof') {
+    xpGained += 30; // Spine & Hip Resilience bonus
+  } else if (workoutType === 'animal_flow') {
+    xpGained += 20;
+  } else if (workoutType === 'benchmark') {
+    xpGained = 150; // Osnovni XP za benchmark dan (+75 bonus u recordBenchmarkResult)
+  }
+
+  if (painRating === 1) {
+    xpGained += 25; // Bonus za trening bez ikakve boli
+  }
+
+  updated.xp += xpGained;
+  updated.totalWorkoutsCompleted += 1;
+
+  // Streak logika (s podrškom za zamrzavanja niza i naknadni unos prošlih dana)
+  const lastDate = updated.lastCompletedDate;
+  if (!lastDate) {
+    updated.currentStreak = Math.max(1, computeConsecutiveStreak(allLogs, effectiveDateStr));
+    updated.lastCompletedDate = effectiveDateStr;
+  } else if (effectiveDateStr > lastDate) {
+    const diffDays = getDaysBetweenDateKeys(lastDate, effectiveDateStr);
+    const missedDays = Math.max(0, diffDays - 1);
+
+    if (diffDays <= 1) {
+      updated.currentStreak += 1;
+    } else if (missedDays >= 1 && (updated.streakFreezes || 0) >= missedDays) {
+      updated.streakFreezes -= missedDays;
+      updated.currentStreak += 1;
+    } else {
+      updated.currentStreak = 1;
+    }
+    updated.lastCompletedDate = effectiveDateStr;
+    const chain = computeConsecutiveStreak(allLogs, updated.lastCompletedDate);
+    updated.currentStreak = Math.max(updated.currentStreak, chain);
+  } else if (effectiveDateStr < lastDate) {
+    // Retroactive past date: keep newer lastCompletedDate, but extend streak if it bridges a gap!
+    const chain = computeConsecutiveStreak(allLogs, lastDate);
+    updated.currentStreak = Math.max(updated.currentStreak, chain);
+  }
+
+  if (updated.currentStreak > updated.bestStreak) {
+    updated.bestStreak = updated.currentStreak;
+  }
+
+  // PAMETNA PROGRESIJA (Samo ako trening nije uzrokovao jaču bol <=3)
+  if (painRating <= 3) {
+    if (workoutType === 'shadow_boxing') {
+      updated.shadowBoxingLevel = Math.min(5, (updated.shadowBoxingLevel || 1) + 1);
+      updated.cardioEngineLevel = Math.min(10, (updated.cardioEngineLevel || 1) + 1);
+      updated.runningDistanceKm = Math.min(3.5, Math.round((updated.runningDistanceKm + 0.3) * 10) / 10);
+    } else if (workoutType === 'running') {
+      updated.cardioEngineLevel = Math.min(10, (updated.cardioEngineLevel || 1) + 1);
+      if (painRating <= 2 && metrics?.actualDistanceKm && metrics.actualDistanceKm > updated.runningDistanceKm) {
+        // Safe capped progression when user runs further than planned pain-free (max +0.4 km per step)
+        const safeStepTarget = Math.min(metrics.actualDistanceKm, updated.runningDistanceKm + 0.4);
+        updated.runningDistanceKm = Math.min(5.0, Math.round(safeStepTarget * 10) / 10);
+      } else if (difficultyFeedback === 'too_easy') {
+        updated.runningDistanceKm = Math.min(5.0, Math.round((updated.runningDistanceKm + 0.3) * 10) / 10);
+      } else if (difficultyFeedback === 'just_right') {
+        updated.runningDistanceKm = Math.min(5.0, Math.round((updated.runningDistanceKm + 0.2) * 10) / 10);
+      }
+      updated.runningLevel = Math.min(10, updated.runningLevel + 1);
+    } else if (workoutType === 'walking_challenge') {
+      updated.walkingStepsTarget = Math.min(15000, (updated.walkingStepsTarget || 10000) + 1000);
+    } else if (workoutType === 'challenge') {
+      if (difficultyFeedback !== 'too_hard') {
+        updated.challengePushups = Math.min(200, updated.challengePushups + 10);
+      }
+    } else if (workoutType === 'core_challenge') {
+      if (difficultyFeedback !== 'too_hard') {
+        updated.coreChallengeReps = Math.min(200, (updated.coreChallengeReps || 100) + 10);
+      }
+    } else if (workoutType === 'calisthenics' || workoutType === 'isometrics' || workoutType === 'squat_challenge') {
+      if (difficultyFeedback !== 'too_hard') {
+        updated.calisthenicsLevel = Math.min(10, updated.calisthenicsLevel + 1);
+      }
+      if (workoutType === 'squat_challenge' && difficultyFeedback !== 'too_hard') {
+        updated.squatsChallengeReps = Math.min(200, (updated.squatsChallengeReps || 100) + 10);
+      }
+    } else if (workoutType === 'emom' || workoutType === 'tabata') {
+      updated.calisthenicsLevel = Math.min(10, updated.calisthenicsLevel + 1);
+      updated.cardioEngineLevel = Math.min(10, (updated.cardioEngineLevel || 1) + 1);
+      if (workoutType === 'tabata') {
+        updated.runningDistanceKm = Math.min(3.5, Math.round((updated.runningDistanceKm + 0.2) * 10) / 10);
+      }
+    } else if (workoutType === 'pyramid') {
+      updated.calisthenicsLevel = Math.min(10, updated.calisthenicsLevel + 1);
+    } else if (workoutType === 'animal_flow') {
+      updated.animalFlowLevel = Math.min(5, (updated.animalFlowLevel || 1) + 1);
+      updated.bjjFlowLevel = Math.min(5, (updated.bjjFlowLevel || 1) + 1);
+    } else if (workoutType === 'back_bulletproof') {
+      updated.backRehabCount += 1;
+    } else if (workoutType === 'bjj_flow') {
+      updated.bjjFlowLevel = Math.min(5, updated.bjjFlowLevel + 1);
+    }
+  }
+
+  // Provjera bedževa
+  const existingBadges = new Set(updated.unlockedBadges);
+  const checkAndUnlock = (badgeId: string, condition: boolean) => {
+    if (condition && !existingBadges.has(badgeId)) {
+      newlyUnlockedBadges.push(badgeId);
+      updated.unlockedBadges.push(badgeId);
+      existingBadges.add(badgeId);
+    }
+  };
+
+  const todayReadiness = updated.readinessHistory?.[effectiveDateStr];
+  const hadPoorSleep =
+    todayReadiness?.sleepQuality === 'poor' || todayReadiness?.sleepQuality === 'terrible';
+
+  const hasPlank =
+    completedExerciseIds.some(id => id.includes('plank')) || workoutId.includes('plank');
+
+  const hasUpperBackWork =
+    workoutType === 'isometrics' ||
+    workoutType === 'back_bulletproof' ||
+    workoutType === 'pyramid' ||
+    workoutType === 'calisthenics' ||
+    workoutType === 'challenge' ||
+    completedExerciseIds.some(
+      id =>
+        id.includes('wall_angels') ||
+        id.includes('trap_raise') ||
+        id.includes('upper_back') ||
+        id.includes('towel_row') ||
+        id.includes('towel_pull') ||
+        id.includes('elbow_back') ||
+        id.includes('scapular')
+    );
+
+  checkAndUnlock('badge_super_dad', updated.preferences.dadMode && updated.totalWorkoutsCompleted >= 1);
+  checkAndUnlock('badge_night_shift', hadPoorSleep);
+  checkAndUnlock('badge_incubator_hero', updated.totalWorkoutsCompleted >= 7);
+  checkAndUnlock('badge_dad_micro_mode', modeUsed === 'micro');
+  checkAndUnlock('badge_shadow_boxing_warrior', workoutType === 'shadow_boxing');
+  checkAndUnlock('badge_steps_10k_walker', workoutType === 'walking_challenge');
+  checkAndUnlock('badge_core_centurion', workoutType === 'core_challenge');
+  checkAndUnlock('badge_animal_flow_master', workoutType === 'animal_flow');
+  checkAndUnlock(
+    'badge_crab_reach_king',
+    workoutType === 'animal_flow' || completedExerciseIds.some(id => id.includes('crab_reach'))
+  );
+  checkAndUnlock(
+    'badge_towel_bjj_grip',
+    workoutType === 'isometrics' || completedExerciseIds.some(id => id.includes('towel'))
+  );
+  checkAndUnlock('badge_back_first_step', updated.backRehabCount >= 1);
+  checkAndUnlock('badge_back_master_month', updated.backRehabCount >= 4);
+  checkAndUnlock('badge_upper_back_armor', hasUpperBackWork);
+  checkAndUnlock('badge_tibialis_beast', updated.backRehabCount >= 2);
+  checkAndUnlock(
+    'badge_pushup_centurion',
+    workoutType === 'challenge' && updated.challengePushups >= 100
+  );
+  checkAndUnlock('badge_pyramid_master', workoutType === 'pyramid');
+  checkAndUnlock('badge_first_run', workoutType === 'running' && painRating <= 2);
+  checkAndUnlock('badge_streak_3', updated.currentStreak >= 3);
+  checkAndUnlock('badge_streak_5', updated.currentStreak >= 5);
+  checkAndUnlock('badge_streak_7', updated.currentStreak >= 7);
+  checkAndUnlock('badge_streak_30', updated.currentStreak >= 30);
+  checkAndUnlock('badge_plank_centurion', hasPlank);
+  checkAndUnlock('badge_benchmark_champion', workoutType === 'benchmark');
+
+  return {
+    updatedProgression: updated,
+    newlyUnlockedBadges,
+    xpGained,
+  };
+}
+
+/**
+ * Obrada pametno evidentiranog DANA ODMORA (Recovery / Rest day):
+ * - NEMA kazne!
+ * - Nagrađuje mudru odluku s +25 XP
+ * - Čuva kontinuitet niza (streak)
+ */
+export function processRestDayLog(
+  _reason: string,
+  currentProgression: UserProgression,
+  targetDateKey?: string,
+  allLogs: WorkoutLog[] = []
+): CompletionResult {
+  const effectiveDateStr = targetDateKey || getZagrebDateString();
+  const newlyUnlockedBadges: string[] = [];
+  const updated: UserProgression = JSON.parse(JSON.stringify(currentProgression));
+
+  const xpGained = 25;
+  updated.xp += xpGained;
+  updated.restDaysCount = (updated.restDaysCount || 0) + 1;
+
+  // Dan odmora čuva i nastavlja kontinuitet (i za naknadni unos prošlih dana)
+  const lastDate = updated.lastCompletedDate;
+  if (!lastDate) {
+    updated.currentStreak = Math.max(1, computeConsecutiveStreak(allLogs, effectiveDateStr));
+    updated.lastCompletedDate = effectiveDateStr;
+  } else if (effectiveDateStr > lastDate) {
+    const diffDays = getDaysBetweenDateKeys(lastDate, effectiveDateStr);
+    const missedDays = Math.max(0, diffDays - 1);
+
+    if (diffDays <= 1) {
+      updated.currentStreak += 1;
+    } else if (missedDays >= 1 && (updated.streakFreezes || 0) >= missedDays) {
+      updated.streakFreezes -= missedDays;
+      updated.currentStreak += 1;
+    } else {
+      updated.currentStreak = 1;
+    }
+    updated.lastCompletedDate = effectiveDateStr;
+    const chain = computeConsecutiveStreak(allLogs, updated.lastCompletedDate);
+    updated.currentStreak = Math.max(updated.currentStreak, chain);
+  } else if (effectiveDateStr < lastDate) {
+    const chain = computeConsecutiveStreak(allLogs, lastDate);
+    updated.currentStreak = Math.max(updated.currentStreak, chain);
+  }
+
+  if (updated.currentStreak > updated.bestStreak) {
+    updated.bestStreak = updated.currentStreak;
+  }
+
+  const existingBadges = new Set(updated.unlockedBadges);
+  if (!existingBadges.has('badge_recovery_master')) {
+    newlyUnlockedBadges.push('badge_recovery_master');
+    updated.unlockedBadges.push('badge_recovery_master');
+  }
+  const todayReadiness = updated.readinessHistory?.[effectiveDateStr];
+  const hadPoorSleep =
+    todayReadiness?.sleepQuality === 'poor' || todayReadiness?.sleepQuality === 'terrible';
+  if (hadPoorSleep && !existingBadges.has('badge_night_shift')) {
+    newlyUnlockedBadges.push('badge_night_shift');
+    updated.unlockedBadges.push('badge_night_shift');
+  }
+  if (updated.currentStreak >= 5 && !existingBadges.has('badge_streak_5')) {
+    newlyUnlockedBadges.push('badge_streak_5');
+    updated.unlockedBadges.push('badge_streak_5');
+  }
+
+  return {
+    updatedProgression: updated,
+    newlyUnlockedBadges,
+    xpGained,
+  };
+}
+
+/**
+ * Obrada PRESKOČENOG treninga:
+ * - Nema oduzimanja XP-a!
+ * - Troši streak freeze ako postoji, ili resetira streak na 0.
+ */
+export function processWorkoutSkip(
+  _workoutType: WorkoutType,
+  currentProgression: UserProgression
+): UserProgression {
+  const todayStr = getZagrebDateString();
+  const updated: UserProgression = JSON.parse(JSON.stringify(currentProgression));
+
+  updated.skippedWorkoutsCount += 1;
+  updated.lastSkippedDate = todayStr;
+
+  if (updated.streakFreezes > 0) {
+    updated.streakFreezes -= 1;
+  } else {
+    updated.currentStreak = 0;
+  }
+
+  return updated;
+}
+
+/**
+ * Kupnja nagrade iz XP trgovine
+ */
+export function redeemXpReward(
+  rewardId: string,
+  cost: number,
+  currentProgression: UserProgression
+): { success: boolean; updatedProgression: UserProgression; error?: string } {
+  const availableXp = currentProgression.xp - (currentProgression.spentXp || 0);
+  if (availableXp < cost) {
+    return {
+      success: false,
+      updatedProgression: currentProgression,
+      error: `Nemaš dovoljno bodova. Potrebno: ${cost} XP, imaš: ${availableXp} XP.`
+    };
+  }
+
+  const updated: UserProgression = JSON.parse(JSON.stringify(currentProgression));
+  updated.spentXp = (updated.spentXp || 0) + cost;
+  if (!updated.redeemedRewardIds) {
+    updated.redeemedRewardIds = [];
+  }
+  updated.redeemedRewardIds.push(rewardId);
+
+  if (rewardId === 'reward_streak_freeze') {
+    updated.streakFreezes = (updated.streakFreezes || 0) + 1;
+  }
+
+  return {
+    success: true,
+    updatedProgression: updated
+  };
+}
+
+/**
+ * Spremanje rezultata Benchmark testiranja (Wall Sit, Plank, Max Sklekovi, Prone W-Hold)
+ */
+export function recordBenchmarkResult(
+  result: BenchmarkResult,
+  currentProgression: UserProgression
+): { updatedProgression: UserProgression; newlyUnlockedBadges: string[]; bonusXp: number } {
+  const updated: UserProgression = JSON.parse(JSON.stringify(currentProgression));
+  const newlyUnlockedBadges: string[] = [];
+
+  if (!updated.benchmarkHistory) {
+    updated.benchmarkHistory = [];
+  }
+
+  const alreadyRecordedForDate = updated.benchmarkHistory.some(b => b.dateKey === result.dateKey);
+  updated.benchmarkHistory = [
+    ...updated.benchmarkHistory.filter(b => b.dateKey !== result.dateKey),
+    result,
+  ];
+
+  // Benchmark nosi +75 bonus XP (jednokratno po danu testiranja)
+  const bonusXp = alreadyRecordedForDate ? 0 : 75;
+  updated.xp += bonusXp;
+
+  const existingBadges = new Set(updated.unlockedBadges);
+  if (!existingBadges.has('badge_benchmark_champion')) {
+    newlyUnlockedBadges.push('badge_benchmark_champion');
+    updated.unlockedBadges.push('badge_benchmark_champion');
+  }
+
+  return {
+    updatedProgression: updated,
+    newlyUnlockedBadges,
+    bonusXp,
+  };
+}
+
+/**
+ * Reconciles lastCompletedDate, streak, and benchmark dateKey when moving an existing
+ * workout log from one date (e.g., today 2 AM) to another date (e.g., yesterday).
+ */
+export function reconcileProgressionAfterLogMove(
+  fromDateKey: string,
+  toDateKey: string,
+  movedLog: WorkoutLog,
+  updatedLogs: WorkoutLog[],
+  currentProgression: UserProgression
+): UserProgression {
+  const updated: UserProgression = JSON.parse(JSON.stringify(currentProgression));
+
+  if (movedLog.type === 'benchmark' && Array.isArray(updated.benchmarkHistory)) {
+    updated.benchmarkHistory = updated.benchmarkHistory.map(b =>
+      b.dateKey === fromDateKey ? { ...b, dateKey: toDateKey } : b
+    );
+  }
+
+  const activeDates = updatedLogs
+    .filter(l => l.status === 'completed' || l.status === 'rest_day')
+    .map(l => l.dateKey)
+    .sort();
+  const latestActiveDate = activeDates.length > 0 ? activeDates[activeDates.length - 1] : null;
+  updated.lastCompletedDate = latestActiveDate;
+
+  const chain = computeConsecutiveStreak(updatedLogs, latestActiveDate);
+  updated.currentStreak = Math.max(chain, updated.currentStreak || 0);
+  if (updated.currentStreak > updated.bestStreak) {
+    updated.bestStreak = updated.currentStreak;
+  }
+
+  return updated;
+}

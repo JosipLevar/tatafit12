@@ -1,0 +1,1030 @@
+import {
+  AdaptiveRecommendation,
+  BalanceCategory,
+  DailyReadiness,
+  DailyWorkout,
+  EquipmentId,
+  ReadinessLevel,
+  StrengthQueueSlot,
+  StrengthQueueState,
+  TataWorkoutMode,
+  TrainingBalanceReport,
+  UnderrepresentedAreaBadge,
+  UserProgression,
+  WorkoutCandidateOption,
+  WorkoutLog,
+  WorkoutProgramRole,
+  WorkoutType,
+} from '../types/workout';
+import {
+  DEFAULT_USER_EQUIPMENT,
+  getExerciseMetadata,
+  isExerciseCompatibleWithEquipment,
+  normalizeUserEquipmentInventory,
+} from '../data/exerciseCatalog';
+import {
+  getExerciseAlternatives,
+  getWorkoutDatabase,
+} from '../data/workouts';
+import {
+  AnalyzedLogExecution,
+  analyzeCompletedLogExecution,
+  computeTrainingBalance,
+  diffDaysBetweenDateKeys,
+} from './trainingBalanceEngine';
+
+export interface WorkoutRoleMapping {
+  workoutType: WorkoutType;
+  mappedRole: WorkoutProgramRole;
+  roleLabelHr: string;
+  strengthSlot: StrengthQueueSlot | null;
+  advancesStrengthQueue: boolean;
+  /** Primary focus label in Croatian for human explanations. */
+  focusAreaHr: string;
+}
+
+/**
+ * Modular logical mapping of existing TataFit workouts onto the TataFit 2.0
+ * Rolling Training Queue architecture (A / B / C / D + Mobility / Cardio / Skill).
+ * Designed so Phase 3 reorganized templates plug in cleanly without changing queue rules.
+ */
+export const WORKOUT_ROLE_MAPPINGS: Record<WorkoutType, WorkoutRoleMapping> = {
+  squat_challenge: {
+    workoutType: 'squat_challenge',
+    mappedRole: 'strength_A',
+    roleLabelHr: 'A · Donji dio tijela & stražnji lanac',
+    strengthSlot: 'A',
+    advancesStrengthQueue: true,
+    focusAreaHr: 'noge i stražnji lanac',
+  },
+  calisthenics: {
+    workoutType: 'calisthenics',
+    mappedRole: 'strength_B',
+    roleLabelHr: 'B · Gornji dio tijela & balans leđa',
+    strengthSlot: 'B',
+    advancesStrengthQueue: true,
+    focusAreaHr: 'gornji dio tijela',
+  },
+  pyramid: {
+    workoutType: 'pyramid',
+    mappedRole: 'strength_B',
+    roleLabelHr: 'B · Gornji dio tijela (Piramida)',
+    strengthSlot: 'B',
+    advancesStrengthQueue: true,
+    focusAreaHr: 'gornji dio tijela',
+  },
+  challenge: {
+    workoutType: 'challenge',
+    mappedRole: 'strength_B',
+    roleLabelHr: 'B · Gornji dio (Izazov sklekova)',
+    strengthSlot: 'B',
+    advancesStrengthQueue: true,
+    focusAreaHr: 'gornji dio tijela',
+  },
+  isometrics: {
+    workoutType: 'isometrics',
+    mappedRole: 'strength_C',
+    roleLabelHr: 'C · Cijelo tijelo & kontrola (Izometrija)',
+    strengthSlot: 'C',
+    advancesStrengthQueue: true,
+    focusAreaHr: 'snaga cijelog tijela',
+  },
+  emom: {
+    workoutType: 'emom',
+    mappedRole: 'strength_C',
+    roleLabelHr: 'C · Cijelo tijelo & pokret (EMOM)',
+    strengthSlot: 'C',
+    advancesStrengthQueue: true,
+    focusAreaHr: 'snaga cijelog tijela',
+  },
+  core_challenge: {
+    workoutType: 'core_challenge',
+    mappedRole: 'strength_D',
+    roleLabelHr: 'D · Opcionalna specijalizacija (Trup & lopatice)',
+    strengthSlot: 'D',
+    advancesStrengthQueue: true,
+    focusAreaHr: 'trup i kontrola lopatica',
+  },
+  back_bulletproof: {
+    workoutType: 'back_bulletproof',
+    mappedRole: 'mobility_hip_spine',
+    roleLabelHr: 'Mobilnost · Kralježnica & kukovi',
+    strengthSlot: null,
+    advancesStrengthQueue: false,
+    focusAreaHr: 'mobilnost kralježnice i kukova',
+  },
+  walking_challenge: {
+    workoutType: 'walking_challenge',
+    mappedRole: 'cardio_aerobic',
+    roleLabelHr: 'Kardio · Aerobno hodanje',
+    strengthSlot: null,
+    advancesStrengthQueue: false,
+    focusAreaHr: 'aerobna kondicija',
+  },
+  running: {
+    workoutType: 'running',
+    mappedRole: 'cardio_aerobic',
+    roleLabelHr: 'Kardio · Trčanje',
+    strengthSlot: null,
+    advancesStrengthQueue: false,
+    focusAreaHr: 'aerobna kondicija',
+  },
+  tabata: {
+    workoutType: 'tabata',
+    mappedRole: 'cardio_intervals',
+    roleLabelHr: 'Kardio · Intervali (Tabata)',
+    strengthSlot: null,
+    advancesStrengthQueue: false,
+    focusAreaHr: 'kondicijski intervali',
+  },
+  shadow_boxing: {
+    workoutType: 'shadow_boxing',
+    mappedRole: 'cardio_intervals',
+    roleLabelHr: 'Kardio & Koordinacija · Shadow Boxing',
+    strengthSlot: null,
+    advancesStrengthQueue: false,
+    focusAreaHr: 'kardio i koordinacija',
+  },
+  animal_flow: {
+    workoutType: 'animal_flow',
+    mappedRole: 'movement_skill',
+    roleLabelHr: 'Movement Skills · Animal Flow',
+    strengthSlot: null,
+    advancesStrengthQueue: false,
+    focusAreaHr: 'vještine kretanja i koordinacija',
+  },
+  bjj_flow: {
+    workoutType: 'bjj_flow',
+    mappedRole: 'movement_skill',
+    roleLabelHr: 'Movement Skills · BJJ Solo Flow',
+    strengthSlot: null,
+    advancesStrengthQueue: false,
+    focusAreaHr: 'vještine kretanja i koordinacija',
+  },
+  recovery_choice: {
+    workoutType: 'recovery_choice',
+    mappedRole: 'recovery',
+    roleLabelHr: 'Oporavak · Lagana regeneracija',
+    strengthSlot: null,
+    advancesStrengthQueue: false,
+    focusAreaHr: 'oporavak i regeneracija',
+  },
+  benchmark: {
+    workoutType: 'benchmark',
+    mappedRole: 'benchmark',
+    roleLabelHr: 'Mjesečni Benchmark test',
+    strengthSlot: null,
+    advancesStrengthQueue: false,
+    focusAreaHr: 'mjerenje napretka',
+  },
+};
+
+export const SLOT_LABELS_HR: Record<StrengthQueueSlot, string> = {
+  A: 'A · Donji dio tijela & stražnji lanac',
+  B: 'B · Gornji dio tijela & balans leđa',
+  C: 'C · Cijelo tijelo & pokret',
+  D: 'D · Opcionalna specijalizacija',
+};
+
+const LOWER_CATS = new Set<BalanceCategory>([
+  'knee_dominant',
+  'hip_dominant',
+  'unilateral_lower_body',
+  'gluteus',
+  'hamstrings',
+  'calves',
+  'tibialis',
+  'foot_strength',
+]);
+
+const UPPER_CATS = new Set<BalanceCategory>([
+  'horizontal_push',
+  'vertical_push',
+  'horizontal_pull',
+  'vertical_pull',
+  'elbow_flexion',
+  'elbow_extension',
+]);
+
+const TRUNK_CATS = new Set<BalanceCategory>([
+  'anti_extension',
+  'anti_rotation',
+  'lateral_trunk_stability',
+]);
+
+const NON_STRENGTH_WORKOUT_TYPES = new Set<WorkoutType>([
+  'walking_challenge',
+  'running',
+  'tabata',
+  'shadow_boxing',
+  'back_bulletproof',
+  'recovery_choice',
+  'animal_flow',
+  'bjj_flow',
+  'benchmark',
+]);
+
+/**
+ * Determines which main Strength Queue slot (A / B / C / D) a completed log ACTUALLY
+ * fulfilled, strictly based on the actually performed exercises.
+ *
+ * Guarantees:
+ * - Cardio (walking, running, tabata, shadow boxing) & Mobility (Spine & Hip, recovery)
+ *   and Movement Skills NEVER advance the main Strength Queue (returns null).
+ * - Single skipped/micro snippets (< 1.1 strength units) do not falsely advance a full slot.
+ * - If a user swapped Lower Body for Upper Body, classifies according to what was ACTUALLY done!
+ */
+export function classifyActualStrengthSlot(
+  analyzed: AnalyzedLogExecution
+): StrengthQueueSlot | null {
+  const { log, exercises, sessionScale, strengthUnits } = analyzed;
+
+  // Cardio, mobility, recovery, movement skill, and benchmark logs do not advance strength queue
+  if (NON_STRENGTH_WORKOUT_TYPES.has(log.type)) {
+    return null;
+  }
+
+  // Single-exercise partial skips or tiny micro doses don't count as completing a full main strength slot
+  if (sessionScale === 'single_activity' || strengthUnits < 1.1) {
+    return null;
+  }
+
+  let lowerUnits = 0;
+  let upperUnits = 0;
+  let trunkUnits = 0;
+  let cardioOrMobilityUnits = 0;
+
+  for (const ex of exercises) {
+    const { meta, doseFactor } = ex;
+    if (
+      meta.activityType === 'cardio' ||
+      meta.activityType === 'mobility' ||
+      meta.activityType === 'recovery'
+    ) {
+      cardioOrMobilityUnits += doseFactor;
+      continue;
+    }
+
+    if (LOWER_CATS.has(meta.primaryCategory)) {
+      lowerUnits += doseFactor;
+    } else if (UPPER_CATS.has(meta.primaryCategory)) {
+      upperUnits += doseFactor;
+    } else if (TRUNK_CATS.has(meta.primaryCategory)) {
+      trunkUnits += doseFactor;
+    } else if (meta.primaryCategory === 'shoulder_stability') {
+      upperUnits += doseFactor * 0.4;
+    }
+
+    for (const sec of meta.secondaryCategories) {
+      if (LOWER_CATS.has(sec.category)) lowerUnits += doseFactor * sec.weight * 0.5;
+      else if (UPPER_CATS.has(sec.category)) upperUnits += doseFactor * sec.weight * 0.5;
+      else if (TRUNK_CATS.has(sec.category)) trunkUnits += doseFactor * sec.weight * 0.5;
+    }
+  }
+
+  // If the actual completed exercises were mostly cardio/mobility despite a strength wrapper, do not advance strength queue
+  if (cardioOrMobilityUnits > lowerUnits + upperUnits + trunkUnits) {
+    return null;
+  }
+
+  // Full body if both lower and upper received solid actual strength work
+  if (lowerUnits >= 1.15 && upperUnits >= 1.15) {
+    return 'C';
+  }
+  if (lowerUnits >= 1.1 && lowerUnits >= upperUnits * 1.25) {
+    return 'A';
+  }
+  if (upperUnits >= 1.1 && upperUnits >= lowerUnits * 1.25) {
+    return 'B';
+  }
+  if (trunkUnits >= 1.1 && lowerUnits < 0.8 && upperUnits < 0.8) {
+    return 'D';
+  }
+
+  return WORKOUT_ROLE_MAPPINGS[log.type]?.strengthSlot ?? null;
+}
+
+/**
+ * Computes the Rolling Training Queue state strictly from actual historical completed logs.
+ *
+ * Rules guaranteed by construction:
+ * - Remembers last actually completed main strength workout slot (A/B/C/D).
+ * - Rest Days NEVER shift, reset, or penalize the queue.
+ * - Skipped workouts NEVER erase priorities or shift the queue.
+ * - Cardio and Mobility NEVER advance the strength queue.
+ * - Never creates training debt (`hasTrainingDebt` is always `false`).
+ */
+export function computeStrengthQueueState(
+  workoutLogs: WorkoutLog[],
+  asOfDate: string,
+  balanceReport?: TrainingBalanceReport
+): StrengthQueueState {
+  // Strictly prior logs for recommending what comes next on asOfDate
+  const priorLogs = workoutLogs
+    .filter(l => l.dateKey < asOfDate)
+    .sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+
+  const slotLastDates: Record<StrengthQueueSlot, string | null> = {
+    A: null,
+    B: null,
+    C: null,
+    D: null,
+  };
+
+  let lastCompletedSlot: StrengthQueueSlot | null = null;
+  let lastCompletedDate: string | null = null;
+  let lastCompletedWorkoutType: WorkoutType | null = null;
+  let strengthCompletedCount7d = 0;
+
+  for (const log of priorLogs) {
+    if (log.status !== 'completed') continue;
+    const analyzed = analyzeCompletedLogExecution(log, asOfDate);
+    if (!analyzed) continue;
+
+    const slot = classifyActualStrengthSlot(analyzed);
+    if (!slot) continue;
+
+    if (!lastCompletedSlot) {
+      lastCompletedSlot = slot;
+      lastCompletedDate = log.dateKey;
+      lastCompletedWorkoutType = log.type;
+    }
+
+    if (!slotLastDates[slot]) {
+      slotLastDates[slot] = log.dateKey;
+    }
+
+    const daysAgo = diffDaysBetweenDateKeys(asOfDate, log.dateKey);
+    if (daysAgo >= 1 && daysAgo <= 7) {
+      strengthCompletedCount7d += 1;
+    }
+  }
+
+  // Count consecutive recent rest days leading up to asOfDate (purely informational — zero penalty/debt)
+  let consecutiveRestDays = 0;
+  const byDate = new Map<string, WorkoutLog>();
+  for (const l of priorLogs) {
+    if (!byDate.has(l.dateKey)) {
+      byDate.set(l.dateKey, l);
+    }
+  }
+  const [y, m, d] = asOfDate.split('-').map(Number);
+  const cursor = new Date(Date.UTC(y, m - 1, d));
+  for (let i = 1; i <= 14; i++) {
+    cursor.setUTCDate(cursor.getUTCDate() - 1);
+    const key = cursor.toISOString().slice(0, 10);
+    const entry = byDate.get(key);
+    if (entry && entry.status === 'rest_day') {
+      consecutiveRestDays += 1;
+    } else {
+      break;
+    }
+  }
+
+  const effectiveStrength7d =
+    balanceReport?.domains.strength_muscular.sessions7d ?? strengthCompletedCount7d;
+
+  // Determine next natural slot in the rolling A -> B -> C cycle (or optional D once 3/7d met)
+  let nextNaturalSlot: StrengthQueueSlot;
+  if (effectiveStrength7d >= 2.75) {
+    nextNaturalSlot = 'D';
+  } else if (!lastCompletedSlot) {
+    nextNaturalSlot = 'A';
+  } else if (lastCompletedSlot === 'A') {
+    nextNaturalSlot = 'B';
+  } else if (lastCompletedSlot === 'B') {
+    nextNaturalSlot = 'C';
+  } else if (lastCompletedSlot === 'C') {
+    nextNaturalSlot = 'A';
+  } else {
+    // After optional D, resume whichever of A/B/C was trained longest ago
+    const coreSlots: StrengthQueueSlot[] = ['A', 'B', 'C'];
+    nextNaturalSlot = coreSlots.sort((s1, s2) => {
+      const d1 = slotLastDates[s1] || '0000-00-00';
+      const d2 = slotLastDates[s2] || '0000-00-00';
+      return d1.localeCompare(d2);
+    })[0];
+  }
+
+  return {
+    lastCompletedSlot,
+    lastCompletedDate,
+    lastCompletedWorkoutType,
+    nextNaturalSlot,
+    strengthSessions7d: effectiveStrength7d,
+    strengthCompletedCount7d,
+    slotLastDates,
+    consecutiveRestDays,
+    hasTrainingDebt: false,
+  };
+}
+
+/**
+ * Checks whether all exercises in a workout template can be executed with the user's owned equipment.
+ */
+export function checkWorkoutEquipmentFeasibility(
+  workout: DailyWorkout,
+  ownedEquipment: EquipmentId[]
+): {
+  isEquipmentFeasible: boolean;
+  incompatibleExerciseNames: string[];
+  compatibleCount: number;
+} {
+  const incompatibleExerciseNames: string[] = [];
+  let compatibleCount = 0;
+
+  for (const ex of workout.exercises) {
+    if (isExerciseCompatibleWithEquipment(ex, ownedEquipment)) {
+      compatibleCount += 1;
+    } else {
+      incompatibleExerciseNames.push(ex.name);
+    }
+  }
+
+  return {
+    isEquipmentFeasible: incompatibleExerciseNames.length === 0,
+    incompatibleExerciseNames,
+    compatibleCount,
+  };
+}
+
+/**
+ * Ensures a generated workout NEVER contains an exercise requiring equipment the user does not own.
+ * Any incompatible exercise is safely replaced with an equipment-compatible alternative from the same
+ * muscle group (or dropped if none exists).
+ */
+export function adaptWorkoutForOwnedEquipment(
+  workout: DailyWorkout,
+  ownedEquipment: EquipmentId[]
+): DailyWorkout {
+  const feasibility = checkWorkoutEquipmentFeasibility(workout, ownedEquipment);
+  if (feasibility.isEquipmentFeasible) {
+    return workout;
+  }
+
+  const replacementMap = new Map<string, DailyWorkout['exercises'][number]>();
+  const adaptedExercises: DailyWorkout['exercises'] = [];
+
+  for (const ex of workout.exercises) {
+    if (isExerciseCompatibleWithEquipment(ex, ownedEquipment)) {
+      adaptedExercises.push(ex);
+    } else {
+      const alts = getExerciseAlternatives(ex, adaptedExercises, ownedEquipment);
+      if (alts.length > 0) {
+        replacementMap.set(ex.id, alts[0]);
+        adaptedExercises.push(alts[0]);
+      }
+    }
+  }
+
+  if (adaptedExercises.length === 0) {
+    return workout;
+  }
+
+  const adaptedSections = workout.sections?.map(sec => ({
+    ...sec,
+    exercises: sec.exercises
+      .map(ex => {
+        if (isExerciseCompatibleWithEquipment(ex, ownedEquipment)) return ex;
+        return replacementMap.get(ex.id) || null;
+      })
+      .filter((e): e is NonNullable<typeof e> => e !== null),
+  })).filter(sec => sec.exercises.length > 0);
+
+  const adaptedMicro = workout.microExercises
+    ?.map(ex => {
+      if (isExerciseCompatibleWithEquipment(ex, ownedEquipment)) return ex;
+      const alts = getExerciseAlternatives(ex, adaptedExercises, ownedEquipment);
+      return alts[0] || null;
+    })
+    .filter((e): e is NonNullable<typeof e> => e !== null);
+
+  return {
+    ...workout,
+    exercises: adaptedExercises,
+    ...(adaptedSections ? { sections: adaptedSections } : {}),
+    ...(adaptedMicro && adaptedMicro.length > 0 ? { microExercises: adaptedMicro } : {}),
+  };
+}
+
+function getWorkoutCategories(workout: DailyWorkout, ownedEquipment: EquipmentId[]): BalanceCategory[] {
+  const cats = new Set<BalanceCategory>();
+  for (const ex of workout.exercises) {
+    if (!isExerciseCompatibleWithEquipment(ex, ownedEquipment)) continue;
+    const meta = getExerciseMetadata(ex);
+    cats.add(meta.primaryCategory);
+    for (const sec of meta.secondaryCategories) {
+      if (sec.weight >= 0.4) {
+        cats.add(sec.category);
+      }
+    }
+  }
+  return Array.from(cats);
+}
+
+function buildTopUnderrepresentedSummary(
+  balance: TrainingBalanceReport
+): UnderrepresentedAreaBadge[] {
+  const badges: UnderrepresentedAreaBadge[] = [];
+
+  // Aggregate human-friendly regional checks so the UI stays crisp (max 4 concise items)
+  const lowerCats: BalanceCategory[] = [
+    'knee_dominant',
+    'gluteus',
+    'unilateral_lower_body',
+    'hamstrings',
+    'calves',
+    'tibialis',
+  ];
+  const lowerUnits = lowerCats.reduce((s, c) => s + balance.categories[c].workUnits7d, 0);
+  const lowerDays = lowerCats
+    .map(c => balance.categories[c].daysSinceLastTrained)
+    .filter((d): d is number => d !== null);
+  const minLowerDays = lowerDays.length > 0 ? Math.min(...lowerDays) : null;
+
+  if (lowerUnits < 2.2) {
+    badges.push({
+      key: 'lower_body',
+      labelHr: 'Noge i stražnji lanac',
+      daysSince: minLowerDays,
+      detailHr:
+        minLowerDays === null
+          ? 'Bez snage nogu u zadnjih 7d'
+          : `Zadnji put prije ${minLowerDays} d`,
+    });
+  }
+
+  if (balance.pullingAudit.isTruePullingUnderrepresented) {
+    const pullDays = [
+      balance.categories.horizontal_pull.daysSinceLastTrained,
+      balance.categories.vertical_pull.daysSinceLastTrained,
+    ].filter((d): d is number => d !== null);
+    const minPullDays = pullDays.length > 0 ? Math.min(...pullDays) : null;
+    badges.push({
+      key: 'pulling_strength',
+      labelHr: 'Povlačenje leđa (snaga)',
+      daysSince: minPullDays,
+      detailHr: balance.pullingAudit.isPullingEquipmentLimited
+        ? 'Ograničeno opremom'
+        : balance.pullingAudit.scapularControlUnits7d > 0
+        ? 'Samo kontrola lopatica u 7d'
+        : 'Slabije zastupljeno u 7d',
+    });
+  }
+
+  const hipMob = balance.categories.hip_mobility;
+  if (hipMob.status === 'neglected' || hipMob.status === 'underrepresented') {
+    badges.push({
+      key: 'hip_mobility',
+      labelHr: 'Mobilnost kukova',
+      daysSince: hipMob.daysSinceLastTrained,
+      detailHr:
+        hipMob.daysSinceLastTrained === null
+          ? 'Slabije zastupljeno u 7d'
+          : `Prije ${hipMob.daysSinceLastTrained} d`,
+    });
+  }
+
+  const spineMob = balance.categories.spine_thoracic_mobility;
+  if (spineMob.status === 'neglected' || spineMob.status === 'underrepresented') {
+    badges.push({
+      key: 'spine_mobility',
+      labelHr: 'Mobilnost kralježnice',
+      daysSince: spineMob.daysSinceLastTrained,
+      detailHr:
+        spineMob.daysSinceLastTrained === null
+          ? 'Slabije zastupljeno u 7d'
+          : `Prije ${spineMob.daysSinceLastTrained} d`,
+    });
+  }
+
+  const cardioDomain = balance.domains.cardiovascular_fitness;
+  if (cardioDomain.status === 'neglected' || cardioDomain.status === 'underrepresented') {
+    badges.push({
+      key: 'cardio',
+      labelHr: 'Kardio kondicija',
+      daysSince: cardioDomain.daysSinceLastTrained,
+      detailHr:
+        cardioDomain.daysSinceLastTrained === null
+          ? 'Bez kardio sesije u 7d'
+          : `Prije ${cardioDomain.daysSinceLastTrained} d`,
+    });
+  }
+
+  const pushCat = balance.categories.horizontal_push;
+  if (pushCat.status === 'neglected') {
+    badges.push({
+      key: 'upper_push',
+      labelHr: 'Potisak gornjeg dijela',
+      daysSince: pushCat.daysSinceLastTrained,
+      detailHr:
+        pushCat.daysSinceLastTrained === null
+          ? 'Slabije zastupljeno u 7d'
+          : `Prije ${pushCat.daysSinceLastTrained} d`,
+    });
+  }
+
+  const skillsDomain = balance.domains.movement_skills;
+  if (skillsDomain.status === 'neglected' && badges.length < 4) {
+    badges.push({
+      key: 'movement_skills',
+      labelHr: 'Vještine kretanja',
+      daysSince: skillsDomain.daysSinceLastTrained,
+      detailHr: 'Bez Animal/BJJ flowa u 7d',
+    });
+  }
+
+  return badges.slice(0, 4);
+}
+
+export interface AdaptiveRecommendationOptions {
+  dateKey: string;
+  progression: UserProgression;
+  workoutLogs: WorkoutLog[];
+  readiness?: DailyReadiness;
+  readinessLevel?: ReadinessLevel;
+  preferredMode?: TataWorkoutMode;
+  benchmarkShouldRunToday?: boolean;
+  backDaysSince?: number | null;
+}
+
+/**
+ * Joint Rolling Training Queue + Training Balance Engine recommendation engine.
+ * Combines:
+ * 1. Actual completed workouts & exercises (never planned titles)
+ * 2. Underrepresented categories across all 23 tracked areas & 5 domains
+ * 3. Rolling Strength Queue state (A -> B -> C, optional D; unaffected by Rest Days, Cardio, Mobility)
+ * 4. Readiness & fatigue (scales volume/mode without erasing underlying priorities)
+ * 5. Available home equipment (never recommends unavailable exercises)
+ * 6. User mode/time preference & full freedom to pick any alternative or Rest Day
+ */
+export function computeAdaptiveRecommendation(
+  opts: AdaptiveRecommendationOptions
+): AdaptiveRecommendation {
+  const {
+    dateKey,
+    progression,
+    workoutLogs,
+    readiness,
+    preferredMode,
+    benchmarkShouldRunToday = false,
+    backDaysSince = null,
+  } = opts;
+
+  const effectiveReadinessLevel = readiness?.level ?? opts.readinessLevel;
+  const ownedEquipment = normalizeUserEquipmentInventory(
+    progression.equipmentInventory ?? DEFAULT_USER_EQUIPMENT
+  );
+  const isHealthProfile = progression.preferences?.backInjuryAwareness !== false;
+
+  // Balance report & queue state strictly evaluate prior logs before `dateKey`
+  const priorLogs = workoutLogs.filter(l => l.dateKey < dateKey);
+  const balanceReport = computeTrainingBalance(priorLogs, dateKey, ownedEquipment);
+  const queueState = computeStrengthQueueState(priorLogs, dateKey, balanceReport);
+
+  const database = getWorkoutDatabase(progression);
+  const topUnderrepresentedAreas = buildTopUnderrepresentedSummary(balanceReport);
+
+  const isVolumeAdjustedForRecovery =
+    effectiveReadinessLevel === 'red' ||
+    effectiveReadinessLevel === 'yellow' ||
+    Boolean(readiness?.isVolumeReduced);
+
+  const recommendedMode: TataWorkoutMode =
+    effectiveReadinessLevel === 'red'
+      ? 'micro'
+      : readiness?.recommendedMode
+      ? readiness.recommendedMode
+      : effectiveReadinessLevel === 'yellow'
+      ? 'micro'
+      : preferredMode || progression.preferences?.activeTataMode || 'standard';
+
+  // Score every existing workout template transparently
+  const candidateTypes: WorkoutType[] = [
+    'squat_challenge',
+    'calisthenics',
+    'pyramid',
+    'challenge',
+    'isometrics',
+    'emom',
+    'core_challenge',
+    'back_bulletproof',
+    'animal_flow',
+    'walking_challenge',
+    'running',
+    'tabata',
+    'shadow_boxing',
+  ];
+
+  const scoredCandidates: WorkoutCandidateOption[] = [];
+  const pushLoadHigh =
+    balanceReport.categories.horizontal_push.status === 'high_recent' ||
+    balanceReport.categories.horizontal_push.workUnits7d >= 2.6;
+  const lowerNeglected =
+    balanceReport.categories.knee_dominant.workUnits7d < 0.6 &&
+    balanceReport.categories.gluteus.workUnits7d < 0.8;
+  const upperTrainedRecently =
+    (balanceReport.categories.horizontal_push.daysSinceLastTrained !== null &&
+      balanceReport.categories.horizontal_push.daysSinceLastTrained <= 2) ||
+    queueState.lastCompletedSlot === 'B';
+
+  const yesterdayLog = priorLogs
+    .filter(l => l.status === 'completed')
+    .find(l => diffDaysBetweenDateKeys(dateKey, l.dateKey) === 1);
+
+  for (const wType of candidateTypes) {
+    const template = database.find(w => w.type === wType);
+    if (!template) continue;
+
+    const mapping = WORKOUT_ROLE_MAPPINGS[wType];
+    const feasibility = checkWorkoutEquipmentFeasibility(template, ownedEquipment);
+    const cats = getWorkoutCategories(template, ownedEquipment);
+
+    // 1. Category need alignment (average + top need of exercises that are equipment-feasible)
+    const priorityValues = cats.map(c => balanceReport.categories[c]?.priorityScore || 0);
+    const avgNeed =
+      priorityValues.length > 0
+        ? priorityValues.reduce((s, v) => s + v, 0) / priorityValues.length
+        : 0;
+    const maxNeed = priorityValues.length > 0 ? Math.max(...priorityValues) : 0;
+
+    // 2. High-load & consecutive-day overlap penalty
+    let highLoadPenalty = 0;
+    for (const c of cats) {
+      const rec = balanceReport.categories[c];
+      if (!rec) continue;
+      if (rec.status === 'high_recent') highLoadPenalty += 10;
+      if (rec.daysSinceLastTrained !== null && rec.daysSinceLastTrained <= 1) {
+        highLoadPenalty += 8;
+      }
+    }
+
+    // Extra guard: if push volume is already high, strongly avoid recommending another push-heavy session
+    if (pushLoadHigh && (wType === 'calisthenics' || wType === 'pyramid' || wType === 'challenge')) {
+      highLoadPenalty += 18;
+    }
+
+    // Avoid repeating identical workout type back-to-back
+    const sameTypeYesterdayPenalty = yesterdayLog?.type === wType ? 24 : 0;
+
+    // 3. Rolling Queue slot alignment
+    let queueBonus = 0;
+    if (mapping.advancesStrengthQueue && mapping.strengthSlot) {
+      if (queueState.strengthSessions7d < 2.75) {
+        if (mapping.strengthSlot === queueState.nextNaturalSlot) {
+          queueBonus += 14;
+        } else if (mapping.strengthSlot === 'A' && lowerNeglected) {
+          // Strong balance override when legs are genuinely neglected
+          queueBonus += 18;
+        } else if (mapping.strengthSlot === 'D') {
+          queueBonus -= 6; // Keep D optional until core A/B/C are covered
+        }
+      } else {
+        // 3 strength sessions already achieved in rolling 7d -> optional D or non-strength pillars shine
+        if (mapping.strengthSlot === 'D') queueBonus += 8;
+        else queueBonus -= 8;
+      }
+
+      // Within Slot B (calisthenics / pyramid / challenge), prefer less-recently-used and balanced upper
+      if (mapping.strengthSlot === 'B' && wType === 'calisthenics') {
+        queueBonus += 2;
+      }
+      if (mapping.strengthSlot === 'C' && wType === 'isometrics') {
+        queueBonus += 1.5;
+      }
+    } else {
+      // Non-strength modalities (Mobility / Cardio / Skills)
+      if (wType === 'back_bulletproof') {
+        const hipLow = balanceReport.domains.hip_mobility_resilience.status === 'neglected';
+        const spineLow = balanceReport.domains.spine_thoracic_resilience.status === 'neglected';
+        if (isHealthProfile && backDaysSince !== null && backDaysSince > 7) {
+          queueBonus += 16;
+        } else if (queueState.strengthSessions7d >= 2.5 && (hipLow || spineLow)) {
+          queueBonus += 12;
+        } else if (hipLow && spineLow && !lowerNeglected) {
+          queueBonus += 6;
+        }
+      } else if (wType === 'walking_challenge' || wType === 'running') {
+        if (
+          queueState.strengthSessions7d >= 2.75 &&
+          balanceReport.domains.cardiovascular_fitness.sessions7d < 1.5
+        ) {
+          queueBonus += 10;
+        }
+      } else if (wType === 'animal_flow') {
+        if (
+          queueState.strengthSessions7d >= 2.5 &&
+          balanceReport.domains.movement_skills.sessions7d < 0.8
+        ) {
+          queueBonus += 9;
+        }
+      }
+    }
+
+    // 4. Readiness alignment (yellow zone slightly favors joint-friendly/controlled work without breaking priority)
+    let readinessMod = 0;
+    if (effectiveReadinessLevel === 'yellow') {
+      if (wType === 'tabata' || wType === 'running' || wType === 'emom') {
+        readinessMod -= 10;
+      } else if (wType === 'back_bulletproof' || wType === 'isometrics' || wType === 'walking_challenge') {
+        readinessMod += 3;
+      }
+    }
+
+    // 5. Equipment feasibility penalty (never pick an infeasible template over a feasible one!)
+    const equipmentPenalty = feasibility.isEquipmentFeasible
+      ? 0
+      : feasibility.compatibleCount === 0
+      ? 100
+      : 28;
+
+    const totalScore = Math.round(
+      (avgNeed * 1.1 + maxNeed * 0.45 + queueBonus + readinessMod - highLoadPenalty - sameTypeYesterdayPenalty - equipmentPenalty) *
+        10
+    ) / 10;
+
+    let shortReasonHr = mapping.roleLabelHr;
+    if (!feasibility.isEquipmentFeasible) {
+      shortReasonHr = `Prilagodba potrebna (oprema: ${feasibility.incompatibleExerciseNames.length} vj.)`;
+    } else if (mapping.strengthSlot === 'A' && lowerNeglected) {
+      shortReasonHr = 'Noge i stražnji lanac su prioritet u 7d';
+    } else if (mapping.strengthSlot === queueState.nextNaturalSlot && queueState.strengthSessions7d < 2.75) {
+      shortReasonHr = `Sljedeći u redu snage (${mapping.strengthSlot})`;
+    } else if (wType === 'back_bulletproof') {
+      shortReasonHr = 'Mobilnost kukova i kralježnice (ne pomiče red snage)';
+    } else if (wType === 'walking_challenge' || wType === 'running' || wType === 'tabata') {
+      shortReasonHr = 'Kardio (ne pomiče red snage)';
+    } else if (wType === 'animal_flow') {
+      shortReasonHr = 'Vještine kretanja i koordinacija';
+    }
+
+    scoredCandidates.push({
+      workoutType: wType,
+      title: template.title,
+      typeLabel: template.typeLabel,
+      mappedRole: mapping.mappedRole,
+      roleLabelHr: mapping.roleLabelHr,
+      strengthSlot: mapping.strengthSlot,
+      advancesStrengthQueue: mapping.advancesStrengthQueue,
+      score: totalScore,
+      isEquipmentFeasible: feasibility.isEquipmentFeasible,
+      incompatibleExerciseNames: feasibility.incompatibleExerciseNames,
+      shortReasonHr,
+    });
+  }
+
+  scoredCandidates.sort((a, b) => b.score - a.score);
+
+  // Determine final winner (respecting Red Readiness and Monthly Benchmark)
+  let winner: WorkoutCandidateOption;
+  let headlineHr: string;
+  let explanationHr: string;
+
+  if (effectiveReadinessLevel === 'red') {
+    const recoveryTemplate = database.find(w => w.type === 'recovery_choice');
+    const topPriority = scoredCandidates[0];
+    winner = {
+      workoutType: 'recovery_choice',
+      title: recoveryTemplate?.title || 'Pametan Oporavak & Regeneracija',
+      typeLabel: recoveryTemplate?.typeLabel || 'Oporavak',
+      mappedRole: 'recovery',
+      roleLabelHr: WORKOUT_ROLE_MAPPINGS.recovery_choice.roleLabelHr,
+      strengthSlot: null,
+      advancesStrengthQueue: false,
+      score: 100,
+      isEquipmentFeasible: true,
+      incompatibleExerciseNames: [],
+      shortReasonHr: 'Prioritet oporavka zbog niske spremnosti',
+    };
+    const preservedFocus = topPriority
+      ? WORKOUT_ROLE_MAPPINGS[topPriority.workoutType].focusAreaHr
+      : 'sljedeći trening snage';
+    headlineHr = 'Oporavak ili Dan odmora (niska spremnost)';
+    explanationHr = `Predlažemo laganu regeneraciju ili Dan odmora zbog niske spremnosti i umora. Prioritet (${preservedFocus}) ostaje sačuvan u redu bez gubitka napretka.`;
+  } else if (benchmarkShouldRunToday) {
+    const benchTemplate = database.find(w => w.type === 'benchmark');
+    winner = {
+      workoutType: 'benchmark',
+      title: benchTemplate?.title || 'Mjesečni Benchmark Test',
+      typeLabel: benchTemplate?.typeLabel || 'Benchmark',
+      mappedRole: 'benchmark',
+      roleLabelHr: WORKOUT_ROLE_MAPPINGS.benchmark.roleLabelHr,
+      strengthSlot: null,
+      advancesStrengthQueue: false,
+      score: 100,
+      isEquipmentFeasible: true,
+      incompatibleExerciseNames: [],
+      shortReasonHr: 'Mjesečno mjerenje u Zelenoj zoni',
+    };
+    headlineHr = 'Mjesečni Benchmark Test (Zelena zona)';
+    explanationHr =
+      'Zelena zona je aktivna i vrijeme je za mjesečnu provjeru snage i izdržljivosti. Redoslijed glavnih treninga snage ostaje sačuvan.';
+  } else {
+    // Pick top feasible candidate (fallback to highest scored if all require equipment adaptation)
+    winner =
+      scoredCandidates.find(c => c.isEquipmentFeasible) ||
+      scoredCandidates[0];
+
+    const winnerMapping = WORKOUT_ROLE_MAPPINGS[winner.workoutType];
+    headlineHr = winner.title;
+
+    if (effectiveReadinessLevel === 'yellow' || readiness?.isVolumeReduced) {
+      explanationHr = `Predlažemo kraću sesiju zbog višeg umora. Prioritet (${winnerMapping.focusAreaHr}) ostaje, ali volumen je smanjen.`;
+    } else if (winner.strengthSlot === 'A') {
+      if (upperTrainedRecently || pushLoadHigh) {
+        explanationHr =
+          'Preporučujemo Donji lanac & Noge (A) jer je rad nogu slabije zastupljen u posljednjih sedam dana, dok je gornji dio tijela nedavno treniran.';
+      } else {
+        explanationHr =
+          'Preporučujemo Donji lanac & Noge (A) jer su kvadricepsi, gluteus i stražnji lanac trenutno najprioritetniji u pokretnom 7-dnevnom prozoru.';
+      }
+    } else if (winner.strengthSlot === 'B') {
+      explanationHr =
+        queueState.lastCompletedSlot === 'A'
+          ? 'Preporučujemo Gornji dio & Balans leđa (B) kao prirodan nastavak nakon treninga donjeg dijela tijela, uz rasterećenje nogu.'
+          : 'Preporučujemo Gornji dio & Balans leđa (B) jer je gornji dio tijela svjež i slabije zastupljen u posljednjih 7 dana.';
+    } else if (winner.strengthSlot === 'C') {
+      explanationHr =
+        'Preporučujemo Cijelo tijelo & Pokret (C) za spajanje snage, kontrole trupa i funkcionalnih obrazaca nakon prethodnih treninga.';
+    } else if (winner.strengthSlot === 'D') {
+      explanationHr =
+        'Tri glavna treninga snage u zadnjih 7 dana su već ostvarena — ovaj opcionalni trening (D) usmjeren je na slabije zastupljene dijelove poput trupa i lopatica.';
+    } else if (winner.workoutType === 'back_bulletproof') {
+      explanationHr =
+        'Preporučujemo Spine & Hip protokol jer su mobilnost kukova i kralježnice slabije zastupljene u zadnjih 7 dana. Ovaj trening ne pomiče tvoj red treninga snage.';
+    } else if (winner.workoutType === 'walking_challenge' || winner.workoutType === 'running') {
+      explanationHr =
+        'Preporučujemo aerobni kardio jer je kardiovaskularna kondicija slabije zastupljena u zadnjih 7 dana, dok red treninga snage ostaje sačuvan.';
+    } else if (winner.workoutType === 'animal_flow') {
+      explanationHr =
+        'Preporučujemo Animal Flow jer su vještine kretanja i koordinacija slabije zastupljene u zadnjih 7 dana.';
+    } else {
+      explanationHr = `Odabrano prema stvarnoj ravnoteži treninga u zadnjih 7 dana (${winnerMapping.roleLabelHr}).`;
+    }
+
+    if (queueState.consecutiveRestDays >= 2) {
+      explanationHr += ` Nakon ${queueState.consecutiveRestDays} dana odmora nastavljaš bez ikakvog duga ili nadoknađivanja.`;
+    }
+  }
+
+  // Secondary gentle hint (Hip mobility reminder or pulling strength / equipment note)
+  let secondaryHintHr: string | undefined;
+  const hipLow =
+    balanceReport.categories.hip_mobility.status === 'neglected' ||
+    balanceReport.categories.hip_mobility.status === 'underrepresented';
+  if (winner.workoutType !== 'back_bulletproof' && hipLow) {
+    secondaryHintHr =
+      'Mobilnost kukova je slabije zastupljena u 7d — po želji možeš ubaciti kratku mobilnost ili Spine & Hip rutinu.';
+  } else if (balanceReport.pullingAudit.isTruePullingUnderrepresented) {
+    secondaryHintHr = balanceReport.pullingAudit.noteHr;
+  }
+
+  // Build curated diverse alternative options for one-tap user freedom (max 5 clean options excluding winner)
+  const alternativeOptions: WorkoutCandidateOption[] = [];
+  const desiredAlternativeTypes: WorkoutType[] = [
+    'squat_challenge',
+    'calisthenics',
+    'isometrics',
+    'back_bulletproof',
+    'walking_challenge',
+    'running',
+    'animal_flow',
+    'core_challenge',
+  ];
+
+  for (const altType of desiredAlternativeTypes) {
+    if (altType === winner.workoutType) continue;
+    const match = scoredCandidates.find(c => c.workoutType === altType);
+    if (match && match.isEquipmentFeasible) {
+      alternativeOptions.push(match);
+    }
+    if (alternativeOptions.length >= 5) break;
+  }
+
+  // Ensure at least one cardio & one mobility option remain accessible if not already included
+  if (alternativeOptions.length < 5) {
+    for (const c of scoredCandidates) {
+      if (c.workoutType === winner.workoutType) continue;
+      if (alternativeOptions.some(a => a.workoutType === c.workoutType)) continue;
+      if (!c.isEquipmentFeasible) continue;
+      alternativeOptions.push(c);
+      if (alternativeOptions.length >= 5) break;
+    }
+  }
+
+  return {
+    dateKey,
+    recommendedWorkoutType: winner.workoutType,
+    recommendedSlot: winner.strengthSlot,
+    recommendedRole: winner.mappedRole,
+    recommendedMode,
+    volumeAdjustedForRecovery: isVolumeAdjustedForRecovery,
+    headlineHr,
+    explanationHr,
+    ...(secondaryHintHr ? { secondaryHintHr } : {}),
+    topUnderrepresentedAreas,
+    alternativeOptions,
+    queueState,
+    balanceReport,
+  };
+}

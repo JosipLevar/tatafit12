@@ -1,0 +1,851 @@
+import React, { useState, useEffect, useRef } from 'react';
+import {
+  X,
+  Play,
+  Pause,
+  RotateCcw,
+  CheckCircle2,
+  ShieldAlert,
+  Dumbbell,
+  Timer,
+  Minus,
+  Sun,
+  Coffee,
+  Volume2,
+  VolumeX,
+  TrendingUp,
+} from 'lucide-react';
+import { ExerciseItem } from '../types/workout';
+import { useWakeLock } from '../hooks/useWakeLock';
+import { soundEffects } from '../utils/soundEffects';
+import {
+  getEffectiveDailyTarget,
+  getPerSetTarget,
+  isPerSetAccumulation,
+} from '../utils/exerciseTarget';
+
+interface ExerciseModalProps {
+  exercise: ExerciseItem | null;
+  isOpen: boolean;
+  onClose: () => void;
+  isCompleted: boolean;
+  onToggleComplete: (exerciseId: string) => void;
+  accumulatedReps?: number;
+  onUpdateAccumulatedReps?: (exerciseId: string, delta: number) => void;
+  onSetExerciseResult?: (exerciseId: string, value: number) => void;
+}
+
+export const ExerciseModal: React.FC<ExerciseModalProps> = ({
+  exercise,
+  isOpen,
+  onClose,
+  isCompleted,
+  onToggleComplete,
+  accumulatedReps = 0,
+  onUpdateAccumulatedReps,
+  onSetExerciseResult,
+}) => {
+  // Isometric work timer state (countdown for fixed holds, count-up from 0:00 for max-hold benchmarks)
+  const [secondsLeft, setSecondsLeft] = useState<number>(0);
+  const [stopwatchElapsed, setStopwatchElapsed] = useState<number>(0);
+  const [isRunning, setIsRunning] = useState<boolean>(false);
+  const workEndTimeRef = useRef<number>(0);
+  const stopwatchStartTimeRef = useRef<number>(0);
+  const lastWorkBeepRef = useRef<number>(-1);
+
+  // Inline rest ("Pauza") timer state
+  const [restDuration, setRestDuration] = useState<number>(45);
+  const [restSecondsLeft, setRestSecondsLeft] = useState<number>(45);
+  const [isRestOpen, setIsRestOpen] = useState<boolean>(false);
+  const [isRestRunning, setIsRestRunning] = useState<boolean>(false);
+  const [restFinished, setRestFinished] = useState<boolean>(false);
+  const restEndTimeRef = useRef<number>(0);
+  const lastRestBeepRef = useRef<number>(-1);
+
+  const [soundOn, setSoundOn] = useState<boolean>(true);
+  const [autoSavedSec, setAutoSavedSec] = useState<number | null>(null);
+
+  const isMaxHoldStopwatch = Boolean(
+    exercise?.isTimed &&
+      (exercise.id.startsWith('bench_') ||
+        /maksimalni|max\s*izdr/i.test(`${exercise.name} ${exercise.reps}`))
+  );
+
+  const anyTimerRunning = isOpen && (isRunning || isRestRunning);
+  const wakeLockActive = useWakeLock(anyTimerRunning);
+
+  useEffect(() => {
+    soundEffects.setSoundEnabled(soundOn);
+  }, [soundOn]);
+
+  // Reset timers whenever exercise or modal open state changes
+  useEffect(() => {
+    if (isOpen && exercise) {
+      const workSec = exercise.durationSeconds || 60;
+      setSecondsLeft(exercise.isTimed ? workSec : 0);
+      setStopwatchElapsed(0);
+      setAutoSavedSec(null);
+      setIsRunning(false);
+      workEndTimeRef.current = 0;
+      stopwatchStartTimeRef.current = 0;
+      lastWorkBeepRef.current = -1;
+
+      const defaultRest = exercise.restSeconds && exercise.restSeconds > 0 ? exercise.restSeconds : 45;
+      setRestDuration(defaultRest);
+      setRestSecondsLeft(defaultRest);
+      setIsRestOpen(false);
+      setIsRestRunning(false);
+      setRestFinished(false);
+      restEndTimeRef.current = 0;
+      lastRestBeepRef.current = -1;
+    } else if (!isOpen) {
+      setIsRunning(false);
+      setIsRestRunning(false);
+      soundEffects.stopBackgroundAudioKeepalive();
+    }
+  }, [exercise, isOpen]);
+
+  // Keep background audio keepalive active while any timer runs
+  useEffect(() => {
+    if (anyTimerRunning) {
+      soundEffects.startBackgroundAudioKeepalive();
+    } else {
+      soundEffects.stopBackgroundAudioKeepalive();
+    }
+    return () => {
+      if (!anyTimerRunning) {
+        soundEffects.stopBackgroundAudioKeepalive();
+      }
+    };
+  }, [anyTimerRunning]);
+
+  // Real-clock loop for isometric work timer (count-up for max-hold benchmarks, countdown for fixed holds)
+  useEffect(() => {
+    if (!isOpen || !isRunning) return;
+    const interval = setInterval(() => {
+      if (isMaxHoldStopwatch) {
+        if (stopwatchStartTimeRef.current <= 0) return;
+        const elapsed = Math.max(0, Math.floor((Date.now() - stopwatchStartTimeRef.current) / 1000));
+        setStopwatchElapsed(elapsed);
+        return;
+      }
+
+      if (workEndTimeRef.current <= 0) return;
+      const diffMs = workEndTimeRef.current - Date.now();
+      const sec = Math.max(0, Math.ceil(diffMs / 1000));
+
+      if (sec <= 3 && sec >= 1 && sec !== lastWorkBeepRef.current) {
+        lastWorkBeepRef.current = sec;
+        soundEffects.playCountdownBeep();
+      }
+
+      if (sec > 0) {
+        setSecondsLeft(sec);
+      } else {
+        setSecondsLeft(0);
+        setIsRunning(false);
+        workEndTimeRef.current = 0;
+        lastWorkBeepRef.current = -1;
+        soundEffects.playFinishFanfare();
+      }
+    }, 200);
+
+    return () => clearInterval(interval);
+  }, [isOpen, isRunning, isMaxHoldStopwatch]);
+
+  // Real-clock loop for inline rest ("Pauza") timer
+  useEffect(() => {
+    if (!isOpen || !isRestRunning) return;
+    const interval = setInterval(() => {
+      if (restEndTimeRef.current <= 0) return;
+      const diffMs = restEndTimeRef.current - Date.now();
+      const sec = Math.max(0, Math.ceil(diffMs / 1000));
+
+      if (sec <= 3 && sec >= 1 && sec !== lastRestBeepRef.current) {
+        lastRestBeepRef.current = sec;
+        soundEffects.playCountdownBeep();
+      }
+
+      if (sec > 0) {
+        setRestSecondsLeft(sec);
+      } else {
+        setRestSecondsLeft(0);
+        setIsRestRunning(false);
+        setRestFinished(true);
+        restEndTimeRef.current = 0;
+        lastRestBeepRef.current = -1;
+        soundEffects.playStartGong();
+      }
+    }, 200);
+
+    return () => clearInterval(interval);
+  }, [isOpen, isRestRunning]);
+
+  if (!isOpen || !exercise) return null;
+
+  const formatTime = (secs: number) => {
+    const m = Math.floor(secs / 60);
+    const s = secs % 60;
+    return `${m}:${s.toString().padStart(2, '0')}`;
+  };
+
+  const getLiveStopwatchElapsed = () => {
+    if (!isMaxHoldStopwatch) return 0;
+    if (isRunning && stopwatchStartTimeRef.current > 0) {
+      return Math.max(0, Math.floor((Date.now() - stopwatchStartTimeRef.current) / 1000));
+    }
+    return stopwatchElapsed;
+  };
+
+  const commitStopwatchSeconds = (elapsed: number) => {
+    if (!isMaxHoldStopwatch || elapsed <= 0) return;
+    if (onSetExerciseResult) {
+      onSetExerciseResult(exercise.id, elapsed);
+    } else if (onUpdateAccumulatedReps && elapsed !== accumulatedReps) {
+      onUpdateAccumulatedReps(exercise.id, elapsed - accumulatedReps);
+    }
+    setAutoSavedSec(elapsed);
+  };
+
+  const handleToggleWorkTimer = () => {
+    soundEffects.unlock();
+    if (isMaxHoldStopwatch) {
+      if (isRunning) {
+        const elapsed =
+          stopwatchStartTimeRef.current > 0
+            ? Math.max(0, Math.floor((Date.now() - stopwatchStartTimeRef.current) / 1000))
+            : stopwatchElapsed;
+        setStopwatchElapsed(elapsed);
+        setIsRunning(false);
+        stopwatchStartTimeRef.current = 0;
+        commitStopwatchSeconds(elapsed);
+      } else {
+        if (isRestRunning) {
+          setIsRestRunning(false);
+          restEndTimeRef.current = 0;
+        }
+        setAutoSavedSec(null);
+        stopwatchStartTimeRef.current = Date.now() - stopwatchElapsed * 1000;
+        soundEffects.playStartGong();
+        setIsRunning(true);
+      }
+      return;
+    }
+
+    if (isRunning) {
+      const rem = workEndTimeRef.current > 0
+        ? Math.max(0, Math.ceil((workEndTimeRef.current - Date.now()) / 1000))
+        : secondsLeft;
+      setSecondsLeft(rem);
+      setIsRunning(false);
+      workEndTimeRef.current = 0;
+    } else {
+      // Pause rest timer if switching back to work
+      if (isRestRunning) {
+        setIsRestRunning(false);
+        restEndTimeRef.current = 0;
+      }
+      const startFrom = secondsLeft > 0 ? secondsLeft : (exercise.durationSeconds || 60);
+      setSecondsLeft(startFrom);
+      workEndTimeRef.current = Date.now() + startFrom * 1000;
+      lastWorkBeepRef.current = -1;
+      soundEffects.playStartGong();
+      setIsRunning(true);
+    }
+  };
+
+  const handleResetWorkTimer = () => {
+    setIsRunning(false);
+    workEndTimeRef.current = 0;
+    stopwatchStartTimeRef.current = 0;
+    lastWorkBeepRef.current = -1;
+    setStopwatchElapsed(0);
+    setAutoSavedSec(null);
+    setSecondsLeft(exercise.durationSeconds || 60);
+  };
+
+  const startRestCountdown = (secondsToUse: number) => {
+    soundEffects.unlock();
+    // Pause work timer if currently running (preserving & auto-saving elapsed max-hold time)
+    if (isRunning) {
+      if (isMaxHoldStopwatch && stopwatchStartTimeRef.current > 0) {
+        const elapsed = Math.max(0, Math.floor((Date.now() - stopwatchStartTimeRef.current) / 1000));
+        setStopwatchElapsed(elapsed);
+        stopwatchStartTimeRef.current = 0;
+        commitStopwatchSeconds(elapsed);
+      }
+      setIsRunning(false);
+      workEndTimeRef.current = 0;
+    }
+    setIsRestOpen(true);
+    setRestFinished(false);
+    setRestSecondsLeft(secondsToUse);
+    restEndTimeRef.current = Date.now() + secondsToUse * 1000;
+    lastRestBeepRef.current = -1;
+    soundEffects.playRestTone();
+    setIsRestRunning(true);
+  };
+
+  const handleClickPauzaField = () => {
+    if (!isRestOpen) {
+      const baseRest = restSecondsLeft > 0 ? restSecondsLeft : restDuration;
+      startRestCountdown(baseRest);
+    } else if (isRestRunning) {
+      const rem = restEndTimeRef.current > 0
+        ? Math.max(0, Math.ceil((restEndTimeRef.current - Date.now()) / 1000))
+        : restSecondsLeft;
+      setRestSecondsLeft(rem);
+      setIsRestRunning(false);
+      restEndTimeRef.current = 0;
+    } else {
+      const startFrom = restSecondsLeft > 0 ? restSecondsLeft : restDuration;
+      startRestCountdown(startFrom);
+    }
+  };
+
+  const handleSelectRestPreset = (sec: number) => {
+    setRestDuration(sec);
+    startRestCountdown(sec);
+  };
+
+  const handleResetRestTimer = () => {
+    setIsRestRunning(false);
+    setRestFinished(false);
+    restEndTimeRef.current = 0;
+    lastRestBeepRef.current = -1;
+    setRestSecondsLeft(restDuration);
+  };
+
+  const isBenchmarkTest = exercise.id.startsWith('bench_');
+  const effectiveDailyTarget = getEffectiveDailyTarget(exercise);
+  const perSetTarget = getPerSetTarget(exercise);
+  const showPerSetPills = !isBenchmarkTest && isPerSetAccumulation(exercise) && perSetTarget !== undefined;
+  const completedSetsCount =
+    showPerSetPills && perSetTarget ? Math.min(exercise.sets, Math.floor(accumulatedReps / perSetTarget)) : 0;
+
+  const isLargeTarget = !isBenchmarkTest && (effectiveDailyTarget || 0) >= 500;
+  const quickIncrements = isLargeTarget ? [250, 500, 1000] : [1, 5, 10];
+  const decrementStep = isBenchmarkTest ? -1 : isLargeTarget ? -250 : -5;
+
+  const elapsedWorkSeconds = isMaxHoldStopwatch
+    ? stopwatchElapsed
+    : exercise.isTimed && exercise.durationSeconds
+    ? Math.max(0, exercise.durationSeconds - secondsLeft)
+    : 0;
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in duration-200">
+      <div className="w-full max-w-lg bg-slate-900 border border-slate-800 rounded-t-3xl sm:rounded-3xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden">
+        {/* Header */}
+        <div className="flex items-center justify-between px-5 sm:px-6 py-4 border-b border-slate-800/80 bg-slate-950/50 gap-2">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0">
+              <Dumbbell className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-base font-bold text-white leading-tight truncate">
+                {exercise.croatianName || exercise.name}
+              </h3>
+              <p className="text-xs font-mono text-slate-400 truncate">{exercise.name}</p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {wakeLockActive && (
+              <span
+                className="hidden xs:inline-flex items-center gap-1 text-[10px] font-bold px-2 py-1 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 animate-pulse"
+                title="Ekran se neće ugasiti dok timer odbrojava"
+              >
+                <Sun className="w-3 h-3" />
+                Upaljen
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => setSoundOn(prev => !prev)}
+              className={`w-8 h-8 rounded-full flex items-center justify-center border transition-colors ${
+                soundOn
+                  ? 'bg-amber-500/15 border-amber-500/30 text-amber-400'
+                  : 'bg-slate-800 border-slate-700 text-slate-500'
+              }`}
+              title={soundOn ? 'Zvuk 3-2-1 uključen' : 'Zvuk isključen'}
+            >
+              {soundOn ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (isMaxHoldStopwatch && isRunning) {
+                  const finalElapsed = getLiveStopwatchElapsed();
+                  commitStopwatchSeconds(finalElapsed);
+                }
+                setIsRunning(false);
+                setIsRestRunning(false);
+                onClose();
+              }}
+              className="w-8 h-8 rounded-full bg-slate-800 hover:bg-slate-700 flex items-center justify-center text-slate-400 hover:text-white transition-colors"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Scrollable Body */}
+        <div className="p-5 sm:p-6 space-y-4 overflow-y-auto">
+          {/* Summary Pills (Pauza is directly clickable to start inbuilt rest timer) */}
+          <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
+            <div className="bg-slate-950/80 border border-slate-800/80 rounded-xl p-3 text-center">
+              <span className="text-[10px] uppercase font-bold tracking-wider text-slate-500 block">
+                Serije
+              </span>
+              <span className="text-lg font-bold font-mono text-amber-400">
+                {exercise.sets}x
+              </span>
+            </div>
+            <div className="bg-slate-950/80 border border-slate-800/80 rounded-xl p-3 text-center">
+              <span className="text-[10px] uppercase font-bold tracking-wider text-slate-500 block">
+                Ponavljanja
+              </span>
+              <span className="text-sm sm:text-base font-bold font-mono text-emerald-400 leading-tight block mt-0.5">
+                {exercise.reps}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={handleClickPauzaField}
+              className={`rounded-xl p-3 text-center border transition-all cursor-pointer group ${
+                isRestRunning
+                  ? 'bg-sky-500/20 border-sky-400 shadow-md shadow-sky-500/15'
+                  : isRestOpen
+                  ? 'bg-sky-950/50 border-sky-500/50'
+                  : 'bg-slate-950/80 border-sky-500/35 hover:border-sky-400 hover:bg-sky-950/30'
+              }`}
+              title="Klikni za pokretanje ugrađenog timera pauze"
+            >
+              <span className="text-[10px] uppercase font-bold tracking-wider text-sky-300/80 block">
+                {exercise.id.startsWith('emom_') ? 'Pauza (u min)' : 'Pauza'}
+              </span>
+              <span className="text-lg font-bold font-mono text-sky-400 block leading-tight">
+                {isRestRunning
+                  ? formatTime(restSecondsLeft)
+                  : exercise.restSeconds && exercise.restSeconds > 0
+                  ? exercise.id.startsWith('emom_')
+                    ? `~${exercise.restSeconds}s`
+                    : `${exercise.restSeconds}s`
+                  : 'Slobodno'}
+              </span>
+              <span className="text-[10px] font-bold text-sky-300 flex items-center justify-center gap-1 mt-0.5">
+                <Timer className="w-3 h-3" />
+                {isRestRunning
+                  ? 'Pauziraj'
+                  : exercise.id.startsWith('emom_')
+                  ? 'Ostatak min'
+                  : 'Pokreni ⏱️'}
+              </span>
+            </button>
+          </div>
+
+          {exercise.progressionNote && (
+            <div className="flex items-center gap-2 text-xs text-emerald-300/95 bg-emerald-950/25 border border-emerald-500/25 rounded-xl px-3.5 py-2.5">
+              <TrendingUp className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <span>{exercise.progressionNote}</span>
+            </div>
+          )}
+
+          {/* Inline Inbuilt Rest ("Pauza") Timer Panel directly under Pauza field */}
+          {isRestOpen && (
+            <div className="bg-slate-950 border border-sky-500/40 rounded-2xl p-4 space-y-3 animate-in zoom-in-95 duration-150">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Coffee className="w-4 h-4 text-sky-400" />
+                  <span className="text-xs font-bold uppercase tracking-wider text-sky-300">
+                    Timer Pauze (3-2-1 signal)
+                  </span>
+                </div>
+                {wakeLockActive && (
+                  <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                    <Sun className="w-3 h-3" />
+                    Ekran upaljen
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center justify-between gap-3">
+                <div className="text-3xl font-black font-mono tracking-wider text-white">
+                  {restFinished ? (
+                    <span className="text-emerald-400 text-xl font-extrabold">
+                      Pauza gotova! Kreni 💪
+                    </span>
+                  ) : (
+                    formatTime(restSecondsLeft)
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleClickPauzaField}
+                    className={`px-3.5 py-2 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer ${
+                      isRestRunning
+                        ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
+                        : 'bg-sky-500 text-slate-950 hover:bg-sky-400'
+                    }`}
+                  >
+                    {isRestRunning ? (
+                      <>
+                        <Pause className="w-3.5 h-3.5" />
+                        <span>Pauziraj</span>
+                      </>
+                    ) : (
+                      <>
+                        <Play className="w-3.5 h-3.5 fill-slate-950" />
+                        <span>{restFinished ? 'Ponovi' : 'Nastavi'}</span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleResetRestTimer}
+                    className="p-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-400 hover:text-white"
+                    title="Resetiraj pauzu"
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Quick rest presets */}
+              <div className="flex items-center justify-between gap-1.5 pt-1 border-t border-slate-800/80 flex-wrap">
+                <span className="text-[11px] text-slate-400 font-medium">Brzi odabir:</span>
+                <div className="flex items-center gap-1">
+                  {[30, 45, 60, 90, 120].map(sec => (
+                    <button
+                      key={sec}
+                      type="button"
+                      onClick={() => handleSelectRestPreset(sec)}
+                      className={`px-2 py-1 rounded-lg text-[11px] font-mono font-bold border transition-colors ${
+                        restDuration === sec
+                          ? 'bg-sky-500/20 border-sky-400/50 text-sky-300'
+                          : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {sec === 120 ? '2m' : `${sec}s`}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Open-Ended Benchmark Result Recorder (No Upper Limit) */}
+          {isBenchmarkTest && onUpdateAccumulatedReps && (
+            <div className="bg-slate-950 border border-amber-500/30 rounded-2xl p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <span className="text-xs font-bold text-amber-300 uppercase tracking-wide block">
+                    Rezultat testa (bez gornjeg limita)
+                  </span>
+                  <span className="text-[11px] text-slate-400">
+                    {exercise.isTimed
+                      ? 'Upiši ukupno sekundi čistog izdržaja'
+                      : 'Upiši maksimalan broj čistih ponavljanja u 1 seriji'}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    min={0}
+                    max={9999}
+                    value={accumulatedReps === 0 ? '' : accumulatedReps}
+                    placeholder="0"
+                    onChange={e => {
+                      const raw = e.target.value;
+                      const parsed = raw === '' ? 0 : Math.max(0, Math.min(9999, parseInt(raw, 10) || 0));
+                      if (onSetExerciseResult) {
+                        onSetExerciseResult(exercise.id, parsed);
+                      } else {
+                        onUpdateAccumulatedReps(exercise.id, parsed - accumulatedReps);
+                      }
+                    }}
+                    className="w-20 px-2.5 py-1.5 rounded-xl bg-slate-900 border border-amber-500/40 focus:border-amber-400 outline-none text-right font-mono font-black text-base text-white"
+                  />
+                  <span className="text-xs font-mono font-bold text-slate-400">
+                    {exercise.isTimed ? 's' : 'pon.'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-center gap-2">
+                {quickIncrements.map(val => (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => onUpdateAccumulatedReps(exercise.id, val)}
+                    className="flex-1 py-2 rounded-xl bg-slate-900 border border-slate-800 hover:border-amber-500/50 text-xs font-bold text-amber-300 transition-colors cursor-pointer"
+                  >
+                    +{val}{exercise.isTimed ? 's' : ''}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => onUpdateAccumulatedReps(exercise.id, -1)}
+                  className="px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 hover:border-rose-500/50 text-xs font-bold text-rose-400 transition-colors cursor-pointer"
+                  title="Oduzmi 1"
+                >
+                  <Minus className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Interactive Rep & Set Accumulation Tracker (Standard Exercises) */}
+          {!isBenchmarkTest && effectiveDailyTarget && onUpdateAccumulatedReps && (
+            <div className="bg-slate-950 border border-amber-500/30 rounded-2xl p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <span className="text-xs font-bold text-amber-300 uppercase tracking-wide block">
+                    {showPerSetPills
+                      ? `Ukupna akumulacija (${exercise.sets} serije)`
+                      : 'Akumulirano danas'}
+                  </span>
+                  {showPerSetPills && (
+                    <span className="text-[11px] text-slate-400">
+                      Odrađene serije: <strong className="text-white">{completedSetsCount} / {exercise.sets}</strong>
+                      {' · '}
+                      Po seriji: <strong className="text-amber-300">{perSetTarget}{exercise.isTimed ? 's' : ''}</strong>
+                    </span>
+                  )}
+                </div>
+                <span className="text-sm font-mono font-bold text-white shrink-0">
+                  {accumulatedReps} / {effectiveDailyTarget}{exercise.isTimed ? 's' : ''}
+                </span>
+              </div>
+
+              {/* Progress bar */}
+              <div className="w-full h-2.5 bg-slate-800 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-gradient-to-r from-amber-500 to-emerald-500 transition-all duration-300"
+                  style={{ width: `${Math.min(100, (accumulatedReps / effectiveDailyTarget) * 100)}%` }}
+                />
+              </div>
+
+              {/* Per-set interactive pills when multi-set exercise */}
+              {showPerSetPills && perSetTarget && (
+                <div className="space-y-1.5">
+                  <span className="text-[11px] font-semibold text-slate-400 block">
+                    Klikni seriju kad je odradiš:
+                  </span>
+                  <div className="grid grid-cols-3 sm:grid-cols-4 gap-1.5">
+                    {Array.from({ length: exercise.sets }, (_, idx) => {
+                      const setNum = idx + 1;
+                      const isSetDone = accumulatedReps >= setNum * perSetTarget;
+                      return (
+                        <button
+                          key={setNum}
+                          type="button"
+                          onClick={() =>
+                            onUpdateAccumulatedReps(
+                              exercise.id,
+                              isSetDone ? -perSetTarget : perSetTarget
+                            )
+                          }
+                          className={`py-2 px-2 rounded-xl text-xs font-bold border transition-all flex items-center justify-center gap-1 cursor-pointer ${
+                            isSetDone
+                              ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+                              : 'bg-slate-900 border-slate-800 hover:border-amber-500/50 text-slate-200'
+                          }`}
+                        >
+                          {isSetDone ? (
+                            <>
+                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                              <span>Ser. {setNum}</span>
+                            </>
+                          ) : (
+                            <span>
+                              S{setNum} (+{perSetTarget}{exercise.isTimed ? 's' : ''})
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Fine-grain Quick Increment Buttons */}
+              <div className="flex items-center justify-center gap-2">
+                {quickIncrements.map(val => (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => onUpdateAccumulatedReps(exercise.id, val)}
+                    className="flex-1 py-2 rounded-xl bg-slate-900 border border-slate-800 hover:border-amber-500/50 text-xs font-bold text-amber-300 transition-colors cursor-pointer"
+                  >
+                    +{val}{exercise.isTimed ? 's' : ''}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => onUpdateAccumulatedReps(exercise.id, decrementStep)}
+                  className="px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 hover:border-rose-500/50 text-xs font-bold text-rose-400 transition-colors cursor-pointer"
+                  title={`Oduzmi ${Math.abs(decrementStep)}`}
+                >
+                  <Minus className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Timed Exercise Stopwatch with WakeLock */}
+          {exercise.isTimed && (
+            <div className="bg-slate-950 border border-slate-800 rounded-2xl p-5 text-center space-y-2.5">
+              <div className="flex items-center justify-center gap-2 text-slate-400 text-xs font-medium">
+                <Timer className="w-4 h-4 text-emerald-400" />
+                <span>
+                  {isMaxHoldStopwatch
+                    ? 'Štoperica za maksimalni izdržaj (od 0 prema gore)'
+                    : 'Štoperica za izometriju (WakeLock + 3-2-1 beep)'}
+                </span>
+              </div>
+
+              {wakeLockActive && isRunning && (
+                <div className="inline-flex items-center gap-1 text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                  <Sun className="w-3 h-3" />
+                  <span>Ekran se ne gasi dok štoperica radi</span>
+                </div>
+              )}
+
+              <div className="text-4xl font-extrabold font-mono text-white py-1 tracking-wider">
+                {formatTime(isMaxHoldStopwatch ? stopwatchElapsed : secondsLeft)}
+              </div>
+
+              {isMaxHoldStopwatch && (
+                <p className="text-[11px] font-mono text-amber-300">
+                  Proteklo trajanje testa: <strong>{elapsedWorkSeconds}s</strong>
+                </p>
+              )}
+
+              <div className="flex items-center justify-center gap-2.5 pt-1 flex-wrap">
+                <button
+                  type="button"
+                  onClick={handleToggleWorkTimer}
+                  className={`px-5 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition-all cursor-pointer ${
+                    isRunning
+                      ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
+                      : 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                  }`}
+                >
+                  {isRunning ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 fill-slate-950" />}
+                  {isRunning ? (isMaxHoldStopwatch ? 'Zaustavi' : 'Pauziraj') : 'Pokreni'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleResetWorkTimer}
+                  className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 text-slate-400 hover:text-white cursor-pointer"
+                  title="Resetiraj štopericu"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                </button>
+                {exercise.restSeconds && exercise.restSeconds > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => startRestCountdown(exercise.restSeconds || 45)}
+                    className="px-3.5 py-2.5 rounded-xl bg-sky-500/15 border border-sky-500/40 text-sky-300 hover:bg-sky-500/25 font-bold text-xs flex items-center gap-1.5 cursor-pointer"
+                    title="Odmah pokreni pauzu nakon serije"
+                  >
+                    <Coffee className="w-3.5 h-3.5" />
+                    <span>Pauza {exercise.restSeconds}s</span>
+                  </button>
+                )}
+              </div>
+
+              {isMaxHoldStopwatch && !isRunning && stopwatchElapsed > 0 && (
+                <div className="pt-1 flex flex-col items-center gap-1.5">
+                  {autoSavedSec !== null && accumulatedReps === stopwatchElapsed ? (
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[11px] font-bold">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>Automatski upisano u Benchmark rezultat ({accumulatedReps}s)</span>
+                    </span>
+                  ) : (
+                    (onSetExerciseResult || onUpdateAccumulatedReps) &&
+                    stopwatchElapsed !== accumulatedReps && (
+                      <button
+                        type="button"
+                        onClick={() => commitStopwatchSeconds(stopwatchElapsed)}
+                        className="px-4 py-2 rounded-xl bg-amber-500/15 border border-amber-500/40 hover:bg-amber-500/25 text-amber-300 text-xs font-extrabold transition-colors cursor-pointer"
+                      >
+                        Upiši izmjereno vrijeme ({stopwatchElapsed}s)
+                      </button>
+                    )
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Description */}
+          <div>
+            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-1.5">
+              Upute za izvođenje
+            </h4>
+            <p className="text-sm text-slate-300 leading-relaxed bg-slate-950/40 p-3.5 rounded-xl border border-slate-800/50">
+              {exercise.description}
+            </p>
+          </div>
+
+          {/* Back Friendly Spondylitis Tip */}
+          <div className="bg-emerald-950/30 border border-emerald-500/30 rounded-2xl p-4">
+            <div className="flex items-center gap-2 text-emerald-400 font-bold text-xs mb-1">
+              <ShieldAlert className="w-4 h-4 shrink-0" />
+              <span>Savjet za leđa & spondiloartritis</span>
+            </div>
+            <p className="text-xs text-emerald-200/90 leading-relaxed">
+              {exercise.backFriendlyTip}
+            </p>
+          </div>
+
+          {/* Muscle Tags */}
+          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+            <span className="text-[11px] text-slate-500 font-medium mr-1">Target:</span>
+            {exercise.targetMuscles.map(m => (
+              <span
+                key={m}
+                className="text-[11px] text-slate-300 font-medium"
+              >
+                {m} <span className="text-slate-700">·</span>
+              </span>
+            ))}
+          </div>
+        </div>
+
+        {/* Footer Action */}
+        <div className="p-4 border-t border-slate-800/80 bg-slate-950">
+          <button
+            type="button"
+            onClick={() => {
+              if (isMaxHoldStopwatch) {
+                const finalElapsed = getLiveStopwatchElapsed();
+                if (finalElapsed > 0 && (isRunning || autoSavedSec === null || accumulatedReps === 0)) {
+                  commitStopwatchSeconds(finalElapsed);
+                }
+              }
+              setIsRunning(false);
+              setIsRestRunning(false);
+              onToggleComplete(exercise.id);
+              onClose();
+            }}
+            className={`w-full h-12 rounded-xl font-bold text-sm flex items-center justify-center gap-2 transition-all cursor-pointer ${
+              isCompleted
+                ? 'bg-slate-800 text-emerald-400 border border-emerald-500/40'
+                : 'bg-emerald-500 text-slate-950 hover:bg-emerald-400 shadow-lg shadow-emerald-500/10'
+            }`}
+          >
+            <CheckCircle2 className="w-5 h-5" />
+            <span>{isCompleted ? 'Označi kao ne-odrađeno' : 'Označi kao odrađeno'}</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

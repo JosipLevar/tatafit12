@@ -1,0 +1,1668 @@
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { onAuthStateChanged, User } from 'firebase/auth';
+import { auth } from './firebase';
+import {
+  deleteWorkoutLogFromCloud,
+  mergeCloudAndLocalData,
+  saveProfileToCloud,
+  saveWorkoutLogToCloud,
+  subscribeToCloudData,
+  syncAllWithCloud,
+} from './utils/cloudSync';
+import { Header } from './components/Header';
+import { BottomNav, NavTab } from './components/BottomNav';
+import { DailyWorkoutCard } from './components/DailyWorkoutCard';
+import { ExerciseModal } from './components/ExerciseModal';
+import { WorkoutCompletionModal, WorkoutCompletionExtras } from './components/WorkoutCompletionModal';
+import { BadgesLocker } from './components/BadgesLocker';
+import { ProgressionStats } from './components/ProgressionStats';
+import { DadGuideModal } from './components/DadGuideModal';
+import { AiCoachBox } from './components/AiCoachBox';
+import { IntervalTimerModal } from './components/IntervalTimerModal';
+import { BackupSyncModal } from './components/BackupSyncModal';
+import { ReadinessModal } from './components/ReadinessModal';
+import { XpStoreModal } from './components/XpStoreModal';
+import { BenchmarkModal } from './components/BenchmarkModal';
+import { ProfileSelectScreen } from './components/ProfileSelectScreen';
+
+import { 
+  DailyWorkout, 
+  EquipmentId,
+  ExerciseItem, 
+  UserProgression, 
+  WorkoutLog, 
+  Badge, 
+  WorkoutType, 
+  ExerciseReplacement,
+  TataWorkoutMode,
+  DailyReadiness,
+  BenchmarkResult,
+  ProfileId
+} from './types/workout';
+import { AdaptiveQueueCard } from './components/AdaptiveQueueCard';
+import { getWorkoutDatabase } from './data/workouts';
+import { normalizeUserEquipmentInventory } from './data/exerciseCatalog';
+import { getZagrebDateString, getZagrebYesterdayDateString } from './utils/dateUtils';
+import { generateDailyWorkout, getAdaptiveDailyPlan } from './utils/dailyWorkoutGenerator';
+import { adaptWorkoutForOwnedEquipment } from './utils/trainingQueueEngine';
+import { buildReliableWorkoutLog, scopeTodayStateToWorkout } from './utils/workoutLogging';
+import { 
+  loadProgression, 
+  saveProgression, 
+  loadWorkoutLogs, 
+  saveWorkoutLog,
+  replaceWorkoutLogs,
+  loadTodayState, 
+  saveTodayState, 
+  loadBadges,
+  syncUserDataWithServer,
+  getActiveProfileId,
+  setActiveProfileSession,
+  clearActiveProfileSession,
+  getProfileToken,
+  TodayState
+} from './utils/storage';
+import { 
+  processWorkoutCompletion, 
+  processWorkoutSkip, 
+  processRestDayLog,
+  recordBenchmarkResult,
+  reconcileProgressionAfterLogMove
+} from './utils/progressionEngine';
+import { getEffectiveDailyTarget, getWorkoutDurationInfo, transformExerciseForMode } from './utils/exerciseTarget';
+import { computeBenchmarkScaling } from './utils/benchmarkProgression';
+import { analyzeLoadAndJointReaction } from './utils/loadMonitor';
+import { Sparkles, Trophy } from 'lucide-react';
+
+function postProfileData(
+  profileId: ProfileId,
+  payload: {
+    progression: UserProgression;
+    workoutLogs: WorkoutLog[];
+    todayState: TodayState;
+    removedLogKeys?: string[];
+  }
+) {
+  const token = getProfileToken(profileId);
+  return fetch('/api/user-data', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { 'x-profile-token': token } : {}),
+    },
+    body: JSON.stringify({
+      profileId,
+      ...payload,
+    }),
+  }).catch(e => console.warn('Sync error:', e));
+}
+
+export default function App() {
+  const [activeProfileId, setActiveProfileId] = useState<ProfileId | null>(() => getActiveProfileId());
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState<boolean>(false);
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, user => {
+      setFirebaseUser(user);
+      setAuthReady(true);
+      if (user) {
+        setActiveProfileSession('joza', '', true);
+        setActiveProfileId('joza');
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  const handleLockOrSwitchProfile = () => {
+    clearActiveProfileSession();
+    setActiveProfileId(null);
+  };
+
+  if (!authReady && !activeProfileId) {
+    return (
+      <div className="min-h-screen bg-slate-950 text-slate-300 flex items-center justify-center">
+        <div className="text-xs font-semibold tracking-wide text-slate-400">
+          Učitavanje TataFit profila...
+        </div>
+      </div>
+    );
+  }
+
+  if (!activeProfileId) {
+    return <ProfileSelectScreen onAuthenticated={id => setActiveProfileId(id)} />;
+  }
+
+  return (
+    <TataFitDashboard
+      key={activeProfileId}
+      profileId={activeProfileId}
+      firebaseUser={firebaseUser}
+      authReady={authReady}
+      onSwitchProfile={handleLockOrSwitchProfile}
+    />
+  );
+}
+
+interface TataFitDashboardProps {
+  profileId: ProfileId;
+  firebaseUser: User | null;
+  authReady: boolean;
+  onSwitchProfile: () => void;
+}
+
+function TataFitDashboard({
+  profileId,
+  firebaseUser,
+  authReady,
+  onSwitchProfile,
+}: TataFitDashboardProps) {
+  const isHealthProfile = profileId === 'joza';
+  const [currentDateStr, setCurrentDateStr] = useState<string>(getZagrebDateString());
+  const [progression, setProgression] = useState<UserProgression>(() => loadProgression(profileId));
+  const [workoutLogs, setWorkoutLogs] = useState<WorkoutLog[]>(() => loadWorkoutLogs(profileId));
+  const [todayState, setTodayState] = useState<TodayState>(() => loadTodayState(currentDateStr, profileId));
+  const todayStateRef = useRef<TodayState>(todayState);
+  todayStateRef.current = todayState;
+  const [activeTab, setActiveTab] = useState<NavTab>('daily');
+  const [customWorkoutSwap, setCustomWorkoutSwap] = useState<WorkoutType | null>(todayState.customWorkoutSwap || null);
+  const [customAiWorkout, setCustomAiWorkout] = useState<DailyWorkout | null>(todayState.customAiWorkout || null);
+  const [exerciseReplacements, setExerciseReplacements] = useState<Record<string, ExerciseItem>>(todayState.exerciseReplacements || {});
+  const [tataWorkoutMode, setTataWorkoutMode] = useState<TataWorkoutMode>(
+    progression.preferences.activeTataMode || 'standard'
+  );
+  const cloudProfileWriteTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Modals
+  const [selectedExercise, setSelectedExercise] = useState<ExerciseItem | null>(null);
+  const [isExerciseModalOpen, setIsExerciseModalOpen] = useState<boolean>(false);
+  const [isCompletionModalOpen, setIsCompletionModalOpen] = useState<boolean>(false);
+  const [calendarCompletionTarget, setCalendarCompletionTarget] = useState<{
+    dateKey: string;
+    workout: DailyWorkout;
+    mode: TataWorkoutMode;
+  } | null>(null);
+  const [isDadGuideOpen, setIsDadGuideOpen] = useState<boolean>(false);
+  const [isTimerModalOpen, setIsTimerModalOpen] = useState<boolean>(false);
+  const [timerSectionId, setTimerSectionId] = useState<string | null>(null);
+  const [isBackupModalOpen, setIsBackupModalOpen] = useState<boolean>(false);
+  const [isReadinessModalOpen, setIsReadinessModalOpen] = useState<boolean>(false);
+  const [hasDismissedReadinessPrompt, setHasDismissedReadinessPrompt] = useState<boolean>(() => {
+    try {
+      return sessionStorage.getItem(`readiness_dismissed_${profileId}_${getZagrebDateString()}`) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [isXpStoreModalOpen, setIsXpStoreModalOpen] = useState<boolean>(false);
+  const [isBenchmarkModalOpen, setIsBenchmarkModalOpen] = useState<boolean>(false);
+  const [benchmarkTargetDateKey, setBenchmarkTargetDateKey] = useState<string | null>(null);
+  const [unlockedBadgeBanner, setUnlockedBadgeBanner] = useState<Badge | null>(null);
+
+  const scheduleCloudProfileSave = useCallback(
+    (nextProg: UserProgression, nextToday: TodayState, immediate = false) => {
+      if (!firebaseUser || !firebaseUser.emailVerified) return;
+      if (cloudProfileWriteTimer.current) {
+        clearTimeout(cloudProfileWriteTimer.current);
+      }
+      const run = () => {
+        saveProfileToCloud(firebaseUser, nextProg, nextToday).catch(err =>
+          console.warn('Cloud profile sync warning:', err)
+        );
+      };
+      if (immediate) {
+        run();
+      } else {
+        cloudProfileWriteTimer.current = setTimeout(run, 600);
+      }
+    },
+    [firebaseUser]
+  );
+
+  const applyMergedStateLocally = useCallback(
+    (merged: { progression: UserProgression; workoutLogs: WorkoutLog[]; todayState: TodayState }) => {
+      setProgression(merged.progression);
+      setWorkoutLogs(merged.workoutLogs);
+      setTodayState(merged.todayState);
+      setExerciseReplacements(merged.todayState.exerciseReplacements || {});
+      setCustomWorkoutSwap(merged.todayState.customWorkoutSwap || null);
+      setCustomAiWorkout(merged.todayState.customAiWorkout || null);
+      if (merged.progression.preferences?.activeTataMode) {
+        setTataWorkoutMode(merged.progression.preferences.activeTataMode);
+      }
+      try {
+        localStorage.setItem(`tatafit_${profileId}_progression_v1`, JSON.stringify(merged.progression));
+        localStorage.setItem(`tatafit_${profileId}_logs_v1`, JSON.stringify(merged.workoutLogs));
+        localStorage.setItem(`tatafit_${profileId}_today_v1`, JSON.stringify(merged.todayState));
+      } catch {}
+    },
+    [profileId]
+  );
+
+  const triggerManualCloudSync = useCallback(async (): Promise<boolean> => {
+    if (!firebaseUser || !firebaseUser.emailVerified) return false;
+    const merged = await syncAllWithCloud(
+      firebaseUser,
+      loadProgression(profileId),
+      loadWorkoutLogs(profileId),
+      loadTodayState(getZagrebDateString(), profileId)
+    );
+    applyMergedStateLocally(merged);
+    return true;
+  }, [firebaseUser, profileId, applyMergedStateLocally]);
+
+  // Sync with local Express fallback when not using Firebase Cloud, or with Firebase Firestore when authenticated
+  useEffect(() => {
+    if (!authReady) return;
+
+    if (!firebaseUser || !firebaseUser.emailVerified) {
+      syncUserDataWithServer(profileId).then(res => {
+        if (res.authInvalid) {
+          onSwitchProfile();
+          return;
+        }
+        if (res.synced) {
+          setProgression(res.progression);
+          setWorkoutLogs(res.workoutLogs);
+          setTodayState(res.todayState);
+          if (res.todayState.exerciseReplacements) {
+            setExerciseReplacements(res.todayState.exerciseReplacements);
+          }
+          if (res.todayState.customWorkoutSwap) {
+            setCustomWorkoutSwap(res.todayState.customWorkoutSwap);
+          }
+          if (res.todayState.customAiWorkout) {
+            setCustomAiWorkout(res.todayState.customAiWorkout);
+          }
+          if (res.progression.preferences?.activeTataMode) {
+            setTataWorkoutMode(res.progression.preferences.activeTataMode);
+          }
+        }
+      });
+      return;
+    }
+
+    let cancelled = false;
+    let unsubscribe: (() => void) | null = null;
+
+    syncAllWithCloud(
+      firebaseUser,
+      loadProgression(profileId),
+      loadWorkoutLogs(profileId),
+      loadTodayState(getZagrebDateString(), profileId)
+    )
+      .then(merged => {
+        if (cancelled) return;
+        applyMergedStateLocally(merged);
+
+        // Attach real-time Firestore listeners ONLY after auth is ready & verified
+        unsubscribe = subscribeToCloudData(
+          firebaseUser,
+          (cloudProg, cloudToday) => {
+            if (cancelled) return;
+            const liveMerged = mergeCloudAndLocalData(
+              loadProgression(profileId),
+              loadWorkoutLogs(profileId),
+              loadTodayState(getZagrebDateString(), profileId),
+              cloudProg,
+              [],
+              cloudToday
+            );
+            applyMergedStateLocally(liveMerged);
+          },
+          cloudLogs => {
+            if (cancelled) return;
+            const liveMerged = mergeCloudAndLocalData(
+              loadProgression(profileId),
+              loadWorkoutLogs(profileId),
+              loadTodayState(getZagrebDateString(), profileId),
+              null,
+              cloudLogs,
+              null
+            );
+            applyMergedStateLocally(liveMerged);
+          }
+        );
+      })
+      .catch(err => {
+        console.warn('Initial Firebase Cloud sync warning:', err);
+      });
+
+    return () => {
+      cancelled = true;
+      if (unsubscribe) unsubscribe();
+      if (cloudProfileWriteTimer.current) {
+        clearTimeout(cloudProfileWriteTimer.current);
+      }
+    };
+  }, [authReady, firebaseUser, profileId, applyMergedStateLocally]);
+
+  // Periodically check if date changed (at midnight Zagreb time)
+  useEffect(() => {
+    const interval = setInterval(() => {
+      const freshDate = getZagrebDateString();
+      if (freshDate !== currentDateStr) {
+        setCurrentDateStr(freshDate);
+        setHasDismissedReadinessPrompt(false);
+        const freshState = loadTodayState(freshDate, profileId);
+        setTodayState(freshState);
+        setCustomWorkoutSwap(freshState.customWorkoutSwap || null);
+        setCustomAiWorkout(freshState.customAiWorkout || null);
+        setExerciseReplacements(freshState.exerciseReplacements || {});
+      }
+    }, 10000);
+    return () => clearInterval(interval);
+  }, [currentDateStr, profileId]);
+
+  // Today's readiness assessment
+  const todayReadiness = progression.readinessHistory?.[currentDateStr];
+  const hasAssessedToday = !!todayReadiness;
+
+  // Auto-open morning readiness questionnaire when opening app if not yet assessed today
+  useEffect(() => {
+    if (!hasAssessedToday && !hasDismissedReadinessPrompt) {
+      const timer = setTimeout(() => {
+        setIsReadinessModalOpen(true);
+      }, 500);
+      return () => clearTimeout(timer);
+    }
+  }, [currentDateStr, hasAssessedToday, hasDismissedReadinessPrompt]);
+
+  const handleCloseReadinessModal = () => {
+    setIsReadinessModalOpen(false);
+    setHasDismissedReadinessPrompt(true);
+    try {
+      sessionStorage.setItem(`readiness_dismissed_${profileId}_${currentDateStr}`, 'true');
+    } catch {}
+  };
+
+  // Base generated workout & Phase 2 Adaptive Queue + Balance recommendation
+  const ownedEquipment = normalizeUserEquipmentInventory(progression.equipmentInventory);
+  const { workout: generatedWorkout, recommendation: dailyRecommendation } = getAdaptiveDailyPlan(
+    currentDateStr,
+    progression,
+    workoutLogs,
+    todayReadiness?.level,
+    todayReadiness,
+    tataWorkoutMode
+  );
+
+  // Find if today's workout has already been logged or completed
+  const todayLog = workoutLogs.find(
+    l => l.dateKey === currentDateStr && (l.status === 'completed' || l.status === 'skipped' || l.status === 'rest_day')
+  );
+  const isCurrentWorkoutAlreadyLogged = !!todayLog;
+
+  // Base planned workout (before per-exercise swaps/replacements)
+  const getPlannedBaseWorkout = (): DailyWorkout => {
+    if (todayLog && todayLog.status === 'completed') {
+      if (customAiWorkout && customAiWorkout.id === todayLog.workoutId) {
+        return {
+          ...customAiWorkout,
+          dateKey: currentDateStr,
+          title: todayLog.title || customAiWorkout.title,
+        };
+      }
+      const db = getWorkoutDatabase(progression);
+      const matched = db.find(w => w.id === todayLog.workoutId || w.type === todayLog.type) || generatedWorkout;
+      return {
+        ...matched,
+        id: todayLog.workoutId,
+        dateKey: currentDateStr,
+        title: todayLog.title || matched.title,
+        type: todayLog.type || matched.type,
+      };
+    }
+    if (customAiWorkout) {
+      return {
+        ...customAiWorkout,
+        dateKey: currentDateStr,
+      };
+    }
+    if (customWorkoutSwap) {
+      const db = getWorkoutDatabase(progression);
+      const swappedRaw = db.find(w => w.type === customWorkoutSwap) || generatedWorkout;
+      const swapped = adaptWorkoutForOwnedEquipment(swappedRaw, ownedEquipment);
+      return {
+        ...swapped,
+        id: `${swapped.id}_${currentDateStr}`,
+        dateKey: currentDateStr,
+        title: `${swapped.title} (Prilagođeno)`,
+        description: swapped.description,
+      };
+    }
+    return generatedWorkout;
+  };
+
+  const plannedBaseWorkout = getPlannedBaseWorkout();
+
+  // Allow dynamic AI Coach swap or completed workout display + apply per-exercise replacements
+  const getActiveWorkout = (baseWorkout: DailyWorkout): DailyWorkout => {
+    if (Object.keys(exerciseReplacements).length > 0) {
+      const updatedExercises = baseWorkout.exercises.map(ex => {
+        if (exerciseReplacements[ex.id]) {
+          return exerciseReplacements[ex.id];
+        }
+        return ex;
+      });
+
+      const updatedSections = baseWorkout.sections?.map(sec => ({
+        ...sec,
+        exercises: sec.exercises.map(ex => {
+          if (exerciseReplacements[ex.id]) {
+            return exerciseReplacements[ex.id];
+          }
+          return ex;
+        })
+      }));
+
+      return {
+        ...baseWorkout,
+        exercises: updatedExercises,
+        sections: updatedSections,
+      };
+    }
+
+    return baseWorkout;
+  };
+
+  const handleApplyExerciseReplacement = (replacement: ExerciseReplacement) => {
+    const updated = {
+      ...exerciseReplacements,
+      [replacement.originalExerciseId]: replacement.replacementExercise,
+    };
+    setExerciseReplacements(updated);
+    const base = todayStateRef.current;
+    const updatedState: TodayState = {
+      ...base,
+      dateKey: currentDateStr,
+      workoutId: plannedBaseWorkout.id,
+      completedExerciseIds: base.completedExerciseIds.filter(id => id !== replacement.originalExerciseId),
+      skippedExerciseIds: (base.skippedExerciseIds || []).filter(id => id !== replacement.originalExerciseId),
+      exerciseReplacements: updated,
+    };
+    todayStateRef.current = updatedState;
+    setTodayState(updatedState);
+    saveTodayState(updatedState, profileId);
+    scheduleCloudProfileSave(progression, updatedState);
+  };
+
+  const handleManualSwapExercise = (original: ExerciseItem, replacement: ExerciseItem) => {
+    const updated = {
+      ...exerciseReplacements,
+      [original.id]: replacement,
+    };
+    setExerciseReplacements(updated);
+    const base = todayStateRef.current;
+    const updatedState: TodayState = {
+      ...base,
+      dateKey: currentDateStr,
+      workoutId: plannedBaseWorkout.id,
+      completedExerciseIds: base.completedExerciseIds.filter(id => id !== original.id),
+      skippedExerciseIds: (base.skippedExerciseIds || []).filter(id => id !== original.id),
+      exerciseReplacements: updated,
+    };
+    todayStateRef.current = updatedState;
+    setTodayState(updatedState);
+    saveTodayState(updatedState, profileId);
+    scheduleCloudProfileSave(progression, updatedState);
+  };
+
+  const handleResetExercise = (exerciseId: string) => {
+    const copy = { ...exerciseReplacements };
+    const removedIds = new Set<string>([exerciseId]);
+    if (copy[exerciseId]?.id) {
+      removedIds.add(copy[exerciseId].id);
+    }
+    delete copy[exerciseId];
+    for (const [origId, repEx] of Object.entries(copy)) {
+      if (repEx.id === exerciseId) {
+        removedIds.add(repEx.id);
+        delete copy[origId];
+      }
+    }
+    setExerciseReplacements(copy);
+    const base = todayStateRef.current;
+    const updatedState: TodayState = {
+      ...base,
+      dateKey: currentDateStr,
+      workoutId: plannedBaseWorkout.id,
+      completedExerciseIds: base.completedExerciseIds.filter(id => !removedIds.has(id)),
+      skippedExerciseIds: (base.skippedExerciseIds || []).filter(id => !removedIds.has(id)),
+      exerciseReplacements: copy,
+    };
+    todayStateRef.current = updatedState;
+    setTodayState(updatedState);
+    saveTodayState(updatedState, profileId);
+    scheduleCloudProfileSave(progression, updatedState);
+  };
+
+  const handleApplyWorkoutSwap = (type: WorkoutType) => {
+    const db = getWorkoutDatabase(progression);
+    const targetSwapped = db.find(w => w.type === type);
+    setCustomWorkoutSwap(type);
+    setCustomAiWorkout(null);
+    setExerciseReplacements({});
+    const updatedState: TodayState = {
+      ...todayStateRef.current,
+      dateKey: currentDateStr,
+      workoutId: targetSwapped ? `${targetSwapped.id}_${currentDateStr}` : null,
+      completedExerciseIds: [],
+      skippedExerciseIds: [],
+      exerciseReps: {},
+      exerciseReplacements: {},
+      customWorkoutSwap: type,
+      customAiWorkout: null,
+      warmupCompleted: false,
+    };
+    todayStateRef.current = updatedState;
+    setTodayState(updatedState);
+    saveTodayState(updatedState, profileId);
+    scheduleCloudProfileSave(progression, updatedState);
+  };
+
+  const handleApplyCustomAiWorkout = (workout: DailyWorkout) => {
+    const datedWorkout: DailyWorkout = {
+      ...workout,
+      dateKey: currentDateStr,
+      isCustomAiWorkout: true,
+    };
+    setCustomAiWorkout(datedWorkout);
+    setCustomWorkoutSwap(null);
+    setExerciseReplacements({});
+    const updatedState: TodayState = {
+      ...todayStateRef.current,
+      dateKey: currentDateStr,
+      workoutId: datedWorkout.id,
+      completedExerciseIds: [],
+      skippedExerciseIds: [],
+      exerciseReps: {},
+      exerciseReplacements: {},
+      customWorkoutSwap: null,
+      customAiWorkout: datedWorkout,
+      warmupCompleted: false,
+    };
+    todayStateRef.current = updatedState;
+    setTodayState(updatedState);
+    saveTodayState(updatedState, profileId);
+    scheduleCloudProfileSave(progression, updatedState);
+  };
+
+  const handleResetWorkoutSwap = () => {
+    setCustomWorkoutSwap(null);
+    setCustomAiWorkout(null);
+    setExerciseReplacements({});
+    const updatedState: TodayState = {
+      ...todayStateRef.current,
+      dateKey: currentDateStr,
+      workoutId: generatedWorkout.id,
+      completedExerciseIds: [],
+      skippedExerciseIds: [],
+      exerciseReps: {},
+      exerciseReplacements: {},
+      customWorkoutSwap: null,
+      customAiWorkout: null,
+      warmupCompleted: false,
+    };
+    todayStateRef.current = updatedState;
+    setTodayState(updatedState);
+    saveTodayState(updatedState, profileId);
+    scheduleCloudProfileSave(progression, updatedState);
+  };
+
+  const handleSetWarmupCompleted = (completed: boolean) => {
+    const updatedState: TodayState = {
+      ...todayStateRef.current,
+      dateKey: currentDateStr,
+      workoutId: displayedWorkout.id,
+      warmupCompleted: completed,
+    };
+    todayStateRef.current = updatedState;
+    setTodayState(updatedState);
+    saveTodayState(updatedState, profileId);
+    scheduleCloudProfileSave(progression, updatedState);
+  };
+
+  const handleChangeTataMode = (mode: TataWorkoutMode) => {
+    setTataWorkoutMode(mode);
+    const updated = {
+      ...progression,
+      preferences: {
+        ...progression.preferences,
+        activeTataMode: mode,
+      },
+    };
+    setProgression(updated);
+    saveProgression(updated, profileId);
+    scheduleCloudProfileSave(updated, todayState);
+  };
+
+  const handleSaveReadiness = (readiness: DailyReadiness) => {
+    const recommendedMode = readiness.recommendedMode || 'standard';
+    setTataWorkoutMode(recommendedMode);
+
+    const shouldSplit = readiness.recommendedSplit !== undefined 
+      ? readiness.recommendedSplit 
+      : progression.preferences.dadMode;
+
+    const updated: UserProgression = {
+      ...progression,
+      preferences: {
+        ...progression.preferences,
+        activeTataMode: recommendedMode,
+        dadMode: shouldSplit,
+      },
+      readinessHistory: {
+        ...(progression.readinessHistory || {}),
+        [readiness.dateKey]: readiness,
+      },
+    };
+    setProgression(updated);
+    saveProgression(updated, profileId);
+    postProfileData(profileId, { progression: updated, workoutLogs, todayState });
+    scheduleCloudProfileSave(updated, todayState, true);
+  };
+
+  const handleLogRestDay = (targetDateKey?: string) => {
+    const effectiveDate = targetDateKey || currentDateStr;
+    const alreadyActive = workoutLogs.some(
+      l => l.dateKey === effectiveDate && (l.status === 'completed' || l.status === 'rest_day')
+    );
+    if (alreadyActive) return;
+
+    const newLog: WorkoutLog = {
+      dateKey: effectiveDate,
+      workoutId: `rest_${effectiveDate}`,
+      title: 'Pametan Odmor & Regeneracija',
+      type: 'recovery_choice',
+      status: 'rest_day',
+      completedAt: new Date().toISOString(),
+      durationMinutes: 0,
+      painRating: 1,
+      difficultyFeedback: 'just_right',
+      userNotes: 'Svjesno odabran dan odmora za regeneraciju zglobova i oporavak uz bebu.',
+      completedExerciseIds: [],
+    };
+
+    const updatedLogs = saveWorkoutLog(newLog, profileId);
+    setWorkoutLogs(updatedLogs);
+
+    const result = processRestDayLog('Pametan odmor uz bebu', progression, effectiveDate, updatedLogs);
+    setProgression(result.updatedProgression);
+    saveProgression(result.updatedProgression, profileId);
+
+    if (result.newlyUnlockedBadges.length > 0) {
+      const allBadges = loadBadges(profileId);
+      const firstUnlocked = allBadges.find(b => b.id === result.newlyUnlockedBadges[0]);
+      if (firstUnlocked) {
+        setUnlockedBadgeBanner(firstUnlocked);
+      }
+    }
+
+    postProfileData(profileId, {
+      progression: result.updatedProgression,
+      workoutLogs: updatedLogs,
+      todayState,
+    });
+    if (firebaseUser) {
+      saveProfileToCloud(firebaseUser, result.updatedProgression, todayState)
+        .then(() => saveWorkoutLogToCloud(firebaseUser, newLog, result.updatedProgression, todayState))
+        .catch(err => console.warn('Cloud rest day sync warning:', err));
+    }
+  };
+
+  const handleMoveTodayLogToYesterday = () => {
+    const yesterdayStr = getZagrebYesterdayDateString(currentDateStr);
+    const todayActiveLog = workoutLogs.find(
+      l => l.dateKey === currentDateStr && (l.status === 'completed' || l.status === 'rest_day')
+    );
+    if (!todayActiveLog) return;
+
+    const yesterdayOccupied = workoutLogs.some(
+      l => l.dateKey === yesterdayStr && (l.status === 'completed' || l.status === 'rest_day')
+    );
+    if (yesterdayOccupied) return;
+
+    const oldLogKey = `${todayActiveLog.dateKey}_${todayActiveLog.workoutId}`;
+    const movedWorkoutId = todayActiveLog.workoutId.includes(currentDateStr)
+      ? todayActiveLog.workoutId.replace(currentDateStr, yesterdayStr)
+      : `${todayActiveLog.workoutId}_${yesterdayStr}`;
+
+    const movedLog: WorkoutLog = {
+      ...todayActiveLog,
+      dateKey: yesterdayStr,
+      workoutId: movedWorkoutId,
+    };
+
+    const nextLogs = replaceWorkoutLogs(
+      [
+        movedLog,
+        ...workoutLogs.filter(
+          l =>
+            !(l.dateKey === currentDateStr && l.workoutId === todayActiveLog.workoutId) &&
+            !(l.dateKey === yesterdayStr && l.status === 'skipped')
+        ),
+      ],
+      profileId
+    );
+    setWorkoutLogs(nextLogs);
+
+    const reconciledProgression = reconcileProgressionAfterLogMove(
+      currentDateStr,
+      yesterdayStr,
+      movedLog,
+      nextLogs,
+      progression
+    );
+    setProgression(reconciledProgression);
+    saveProgression(reconciledProgression, profileId);
+
+    // Free up today's workout state so today immediately gets a fresh workout for the afternoon
+    const freshTodayState: TodayState = {
+      dateKey: currentDateStr,
+      workoutId: null,
+      completedExerciseIds: [],
+      skippedExerciseIds: [],
+      exerciseReps: {},
+      exerciseReplacements: {},
+      customWorkoutSwap: null,
+      customAiWorkout: null,
+      warmupCompleted: false,
+    };
+    todayStateRef.current = freshTodayState;
+    setTodayState(freshTodayState);
+    setCustomWorkoutSwap(null);
+    setCustomAiWorkout(null);
+    setExerciseReplacements({});
+    saveTodayState(freshTodayState, profileId);
+
+    postProfileData(profileId, {
+      progression: reconciledProgression,
+      workoutLogs: nextLogs,
+      todayState: freshTodayState,
+      removedLogKeys: [oldLogKey],
+    });
+
+    if (firebaseUser && firebaseUser.emailVerified) {
+      saveProfileToCloud(firebaseUser, reconciledProgression, freshTodayState)
+        .then(() => saveWorkoutLogToCloud(firebaseUser, movedLog, reconciledProgression, freshTodayState))
+        .then(() => deleteWorkoutLogFromCloud(firebaseUser, todayActiveLog))
+        .catch(err => console.warn('Cloud move-to-yesterday sync warning:', err));
+    }
+  };
+
+  const handleUpdateProgression = (updated: UserProgression) => {
+    setProgression(updated);
+    saveProgression(updated, profileId);
+    postProfileData(profileId, { progression: updated, workoutLogs, todayState });
+    scheduleCloudProfileSave(updated, todayState, true);
+  };
+
+  const handleUpdateEquipmentInventory = (equipment: EquipmentId[]) => {
+    const normalized = normalizeUserEquipmentInventory(equipment);
+    const updated: UserProgression = {
+      ...progression,
+      equipmentInventory: normalized,
+    };
+    setProgression(updated);
+    saveProgression(updated, profileId);
+    postProfileData(profileId, { progression: updated, workoutLogs, todayState: todayStateRef.current });
+    scheduleCloudProfileSave(updated, todayStateRef.current, true);
+  };
+
+  const displayedWorkout = getActiveWorkout(plannedBaseWorkout);
+
+  // Guard: keep TodayState strictly bound to the active displayedWorkout.id and strip any stale foreign IDs
+  // (prevents 25.11.2026 anomaly where IDs from a previous workout bled into a newly generated workout)
+  useEffect(() => {
+    if (isCurrentWorkoutAlreadyLogged) return;
+    const current = todayStateRef.current;
+    const { scopedState, didStripStaleIds } = scopeTodayStateToWorkout(
+      current,
+      displayedWorkout,
+      tataWorkoutMode,
+      !!todayReadiness?.isVolumeReduced
+    );
+    if (scopedState !== current) {
+      todayStateRef.current = scopedState;
+      setTodayState(scopedState);
+      saveTodayState(scopedState, profileId);
+      if (didStripStaleIds) {
+        scheduleCloudProfileSave(progression, scopedState);
+      }
+    }
+  }, [
+    displayedWorkout.id,
+    isCurrentWorkoutAlreadyLogged,
+    tataWorkoutMode,
+    todayReadiness?.isVolumeReduced,
+    currentDateStr,
+    profileId,
+  ]);
+
+  const adjustedDurationMin = getWorkoutDurationInfo(
+    displayedWorkout,
+    tataWorkoutMode,
+    !!todayReadiness?.isVolumeReduced
+  ).minutes;
+
+  // Handlers for exercise completion (uses todayStateRef to avoid stale overwrites on rapid back-to-back calls)
+  const commitTodayState = (next: TodayState) => {
+    const boundNext: TodayState = {
+      ...next,
+      dateKey: currentDateStr,
+      workoutId: next.workoutId ?? displayedWorkout.id,
+      skippedExerciseIds: next.skippedExerciseIds || [],
+    };
+    todayStateRef.current = boundNext;
+    setTodayState(boundNext);
+    saveTodayState(boundNext, profileId);
+    scheduleCloudProfileSave(progression, boundNext);
+  };
+
+  const handleToggleExercise = (exId: string) => {
+    const base = todayStateRef.current;
+    const isDone = base.completedExerciseIds.includes(exId);
+    const updatedIds = isDone
+      ? base.completedExerciseIds.filter(id => id !== exId)
+      : [...base.completedExerciseIds, exId];
+    const updatedSkipped = !isDone
+      ? (base.skippedExerciseIds || []).filter(id => id !== exId)
+      : (base.skippedExerciseIds || []);
+
+    commitTodayState({
+      ...base,
+      dateKey: currentDateStr,
+      workoutId: displayedWorkout.id,
+      completedExerciseIds: updatedIds,
+      skippedExerciseIds: updatedSkipped,
+    });
+  };
+
+  const handleToggleSkipExercise = (exId: string) => {
+    const base = todayStateRef.current;
+    const currentSkipped = base.skippedExerciseIds || [];
+    const isSkipped = currentSkipped.includes(exId);
+    const updatedSkipped = isSkipped
+      ? currentSkipped.filter(id => id !== exId)
+      : [...currentSkipped, exId];
+    const updatedCompleted = !isSkipped
+      ? base.completedExerciseIds.filter(id => id !== exId)
+      : base.completedExerciseIds;
+
+    commitTodayState({
+      ...base,
+      dateKey: currentDateStr,
+      workoutId: displayedWorkout.id,
+      completedExerciseIds: updatedCompleted,
+      skippedExerciseIds: updatedSkipped,
+    });
+  };
+
+  const handleCompleteSection = (exerciseIds: string[], targetState: boolean) => {
+    const base = todayStateRef.current;
+    let updatedIds = [...base.completedExerciseIds];
+    let updatedSkipped = [...(base.skippedExerciseIds || [])];
+    if (targetState) {
+      exerciseIds.forEach(id => {
+        if (!updatedIds.includes(id)) {
+          updatedIds.push(id);
+        }
+      });
+      updatedSkipped = updatedSkipped.filter(id => !exerciseIds.includes(id));
+    } else {
+      updatedIds = updatedIds.filter(id => !exerciseIds.includes(id));
+    }
+
+    commitTodayState({
+      ...base,
+      dateKey: currentDateStr,
+      workoutId: displayedWorkout.id,
+      completedExerciseIds: updatedIds,
+      skippedExerciseIds: updatedSkipped,
+    });
+  };
+
+  const handleSetExerciseResult = (exId: string, value: number, markCompleted = false) => {
+    const base = todayStateRef.current;
+    const clamped = Math.max(0, Math.min(9999, Math.round(value)));
+    const updatedReps = { ...base.exerciseReps, [exId]: clamped };
+    let updatedIds = base.completedExerciseIds;
+    let updatedSkipped = base.skippedExerciseIds || [];
+    if (markCompleted && clamped > 0 && !updatedIds.includes(exId)) {
+      updatedIds = [...updatedIds, exId];
+      updatedSkipped = updatedSkipped.filter(id => id !== exId);
+    }
+
+    commitTodayState({
+      ...base,
+      dateKey: currentDateStr,
+      workoutId: displayedWorkout.id,
+      completedExerciseIds: updatedIds,
+      skippedExerciseIds: updatedSkipped,
+      exerciseReps: updatedReps,
+    });
+  };
+
+  const handleUpdateAccumulatedReps = (exId: string, delta: number) => {
+    const base = todayStateRef.current;
+    const currentReps = base.exerciseReps[exId] || 0;
+    const newReps = Math.max(0, currentReps + delta);
+    const updatedReps = { ...base.exerciseReps, [exId]: newReps };
+
+    // Auto mark as done if effective daily target (sets * perSet) reached
+    let effectiveTarget: number | undefined;
+    if (selectedExercise?.id === exId) {
+      effectiveTarget = getEffectiveDailyTarget(selectedExercise);
+    } else if (exId.startsWith('full_bonus_')) {
+      effectiveTarget = 120;
+    } else {
+      const rawTargetEx =
+        displayedWorkout.exercises.find(e => e.id === exId) ||
+        displayedWorkout.microExercises?.find(e => e.id === exId);
+      if (rawTargetEx) {
+        const adapted = transformExerciseForMode(
+          rawTargetEx,
+          tataWorkoutMode,
+          !!todayReadiness?.isVolumeReduced,
+          displayedWorkout.type
+        );
+        effectiveTarget = getEffectiveDailyTarget(adapted);
+      }
+    }
+    let updatedIds = base.completedExerciseIds;
+    let updatedSkipped = base.skippedExerciseIds || [];
+
+    if (!exId.startsWith('bench_') && effectiveTarget && newReps >= effectiveTarget) {
+      if (!updatedIds.includes(exId)) {
+        updatedIds = [...updatedIds, exId];
+        updatedSkipped = updatedSkipped.filter(id => id !== exId);
+      }
+    }
+
+    commitTodayState({
+      ...base,
+      dateKey: currentDateStr,
+      workoutId: displayedWorkout.id,
+      completedExerciseIds: updatedIds,
+      skippedExerciseIds: updatedSkipped,
+      exerciseReps: updatedReps,
+    });
+  };
+
+  const handleToggleDadMode = () => {
+    const updated = {
+      ...progression,
+      preferences: {
+        ...progression.preferences,
+        dadMode: !progression.preferences.dadMode,
+      },
+    };
+    setProgression(updated);
+    saveProgression(updated, profileId);
+    scheduleCloudProfileSave(updated, todayState);
+  };
+
+  const handleSubmitLog = (
+    difficulty: 'too_easy' | 'just_right' | 'too_hard',
+    painRating: number,
+    userNotes: string,
+    extras?: WorkoutCompletionExtras
+  ) => {
+    const effectiveDate = calendarCompletionTarget?.dateKey || currentDateStr;
+    const isRetroactiveDate = effectiveDate !== currentDateStr;
+    const targetWorkout = calendarCompletionTarget?.workout || displayedWorkout;
+    const targetPlannedWorkout = calendarCompletionTarget?.workout || plannedBaseWorkout;
+    const targetMode = calendarCompletionTarget?.mode || tataWorkoutMode;
+    const targetVolumeReduced = !isRetroactiveDate && !!todayReadiness?.isVolumeReduced;
+    const targetDuration =
+      extras?.actualDurationMinutes ??
+      (calendarCompletionTarget
+        ? getWorkoutDurationInfo(targetWorkout, targetMode, false).minutes
+        : adjustedDurationMin);
+
+    const existingLogForDate = workoutLogs.find(
+      l => l.dateKey === effectiveDate && l.status === 'completed'
+    );
+    const isUpdatingExistingCompleted = Boolean(existingLogForDate);
+
+    const newLog = buildReliableWorkoutLog({
+      dateKey: effectiveDate,
+      plannedWorkout: targetPlannedWorkout,
+      activeWorkout: targetWorkout,
+      modeUsed: targetMode,
+      isVolumeReduced: targetVolumeReduced,
+      isRetroactiveDate,
+      todayState: todayStateRef.current,
+      exerciseReplacements: isRetroactiveDate ? {} : exerciseReplacements,
+      difficulty,
+      painRating,
+      userNotes,
+      durationMinutes: targetDuration,
+      extras,
+      existingCompletedLog: existingLogForDate,
+    });
+
+    const completedExIds = newLog.completedExerciseIds;
+
+    const updatedLogs = saveWorkoutLog(newLog, profileId);
+    setWorkoutLogs(updatedLogs);
+
+    // If marking a prior day's workout done changes today's unlogged workout, reset today's state cleanly
+    let nextTodayState = todayStateRef.current;
+    if (isRetroactiveDate && !isCurrentWorkoutAlreadyLogged) {
+      const nextGeneratedForToday = generateDailyWorkout(
+        currentDateStr,
+        progression,
+        updatedLogs,
+        todayReadiness?.level
+      );
+      if (nextGeneratedForToday.id !== generatedWorkout.id) {
+        nextTodayState = {
+          ...todayStateRef.current,
+          workoutId: nextGeneratedForToday.id,
+          warmupCompleted: false,
+          completedExerciseIds: [],
+          skippedExerciseIds: [],
+          exerciseReps: {},
+          exerciseReplacements: {},
+        };
+        todayStateRef.current = nextTodayState;
+        setTodayState(nextTodayState);
+        setExerciseReplacements({});
+        saveTodayState(nextTodayState, profileId);
+      }
+    }
+
+    if (isUpdatingExistingCompleted) {
+      postProfileData(profileId, {
+        progression,
+        workoutLogs: updatedLogs,
+        todayState: nextTodayState,
+      });
+      if (firebaseUser) {
+        saveProfileToCloud(firebaseUser, progression, nextTodayState)
+          .then(() => saveWorkoutLogToCloud(firebaseUser, newLog, progression, nextTodayState))
+          .catch(err => console.warn('Cloud sync warning:', err));
+      }
+      setCalendarCompletionTarget(null);
+      return;
+    }
+
+    // Run Progression Engine for effectiveDate (today or historical calendar date)
+    const result = processWorkoutCompletion(
+      targetWorkout.type,
+      targetWorkout.id,
+      difficulty,
+      painRating,
+      progression,
+      updatedLogs,
+      targetMode,
+      completedExIds,
+      effectiveDate,
+      extras?.metrics
+    );
+
+    setProgression(result.updatedProgression);
+    saveProgression(result.updatedProgression, profileId);
+
+    // Show badge popup if unlocked
+    if (result.newlyUnlockedBadges.length > 0) {
+      const allBadges = loadBadges(profileId);
+      const firstUnlocked = allBadges.find(b => b.id === result.newlyUnlockedBadges[0]);
+      if (firstUnlocked) {
+        setUnlockedBadgeBanner(firstUnlocked);
+      }
+    }
+
+    postProfileData(profileId, {
+      progression: result.updatedProgression,
+      workoutLogs: updatedLogs,
+      todayState: nextTodayState,
+    });
+    if (firebaseUser) {
+      saveProfileToCloud(firebaseUser, result.updatedProgression, nextTodayState)
+        .then(() =>
+          saveWorkoutLogToCloud(firebaseUser, newLog, result.updatedProgression, nextTodayState)
+        )
+        .catch(err => console.warn('Cloud workout sync warning:', err));
+    }
+    setCalendarCompletionTarget(null);
+  };
+
+  const handleSaveBenchmarkResult = (result: BenchmarkResult) => {
+    const effectiveDate = result.dateKey || benchmarkTargetDateKey || currentDateStr;
+    const isRetroactiveDate = effectiveDate !== currentDateStr;
+    const benchOutcome = recordBenchmarkResult({ ...result, dateKey: effectiveDate }, progression);
+
+    const alreadyLoggedOnEffectiveDate = workoutLogs.some(
+      l => l.dateKey === effectiveDate && (l.status === 'completed' || l.status === 'rest_day')
+    );
+
+    if ((displayedWorkout.type === 'benchmark' || isRetroactiveDate) && !alreadyLoggedOnEffectiveDate) {
+      const benchmarkExerciseIds = [
+        'bench_wall_sit',
+        'bench_plank',
+        'bench_max_pushups',
+        'bench_upper_back_hold',
+      ];
+
+      let nextTodayState = todayStateRef.current;
+      if (!isRetroactiveDate) {
+        nextTodayState = {
+          ...todayStateRef.current,
+          dateKey: currentDateStr,
+          workoutId: `monthly_benchmark_test_${effectiveDate}`,
+          completedExerciseIds: [...benchmarkExerciseIds],
+          skippedExerciseIds: [],
+        };
+        todayStateRef.current = nextTodayState;
+        setTodayState(nextTodayState);
+        saveTodayState(nextTodayState, profileId);
+      } else if (!isCurrentWorkoutAlreadyLogged && generatedWorkout.type === 'benchmark') {
+        // Marking yesterday's Benchmark done immediately unlocks a new workout for today
+        nextTodayState = {
+          ...todayStateRef.current,
+          workoutId: null,
+          warmupCompleted: false,
+          completedExerciseIds: [],
+          skippedExerciseIds: [],
+          exerciseReps: {},
+        };
+        todayStateRef.current = nextTodayState;
+        setTodayState(nextTodayState);
+        saveTodayState(nextTodayState, profileId);
+      }
+
+      const newLog: WorkoutLog = {
+        schemaVersion: 2,
+        dateKey: effectiveDate,
+        workoutId: `monthly_benchmark_test_${effectiveDate}`,
+        title: 'Mjesečni Benchmark: Test Snage & Izdržljivosti',
+        type: 'benchmark',
+        status: 'completed',
+        completedAt: new Date().toISOString(),
+        durationMinutes: 15,
+        painRating: 1,
+        difficultyFeedback: 'just_right',
+        userNotes: `Mjesečni Benchmark — Wall Sit: ${result.wallSitSeconds}s | Plank: ${result.plankSeconds}s | Sklekovi: ${result.maxPushups ?? 0} | W-Hold gornja leđa: ${result.upperBackHoldSeconds ?? 0}s. ${result.notes}`,
+        completedExerciseIds: benchmarkExerciseIds,
+        modeUsed: tataWorkoutMode,
+        plannedWorkoutId: `monthly_benchmark_test_${effectiveDate}`,
+        plannedTitle: 'Mjesečni Benchmark: Test Snage & Izdržljivosti',
+        plannedType: 'benchmark',
+        plannedExerciseIds: benchmarkExerciseIds,
+        performedExercises: [
+          {
+            exerciseId: 'bench_wall_sit',
+            name: 'Wall Sit (Maksimalni izdržaj)',
+            status: 'completed',
+            plannedSets: 1,
+            actualCount: result.wallSitSeconds,
+            isTimed: true,
+            activityType: 'strength',
+            primaryCategory: 'knee_dominant',
+          },
+          {
+            exerciseId: 'bench_plank',
+            name: 'Plank na podlakticama (Maksimalni izdržaj)',
+            status: 'completed',
+            plannedSets: 1,
+            actualCount: result.plankSeconds,
+            isTimed: true,
+            activityType: 'strength',
+            primaryCategory: 'anti_extension',
+          },
+          {
+            exerciseId: 'bench_max_pushups',
+            name: 'Maksimalni čisti sklekovi (AMRAP)',
+            status: 'completed',
+            plannedSets: 1,
+            actualCount: result.maxPushups ?? 0,
+            activityType: 'strength',
+            primaryCategory: 'horizontal_push',
+          },
+          {
+            exerciseId: 'bench_upper_back_hold',
+            name: 'Prone W-Hold (Maksimalni izdržaj)',
+            status: 'completed',
+            plannedSets: 1,
+            actualCount: result.upperBackHoldSeconds ?? 0,
+            isTimed: true,
+            activityType: 'strength',
+            primaryCategory: 'shoulder_stability',
+          },
+        ],
+      };
+
+      const updatedLogs = saveWorkoutLog(newLog, profileId);
+      setWorkoutLogs(updatedLogs);
+
+      const completionOutcome = processWorkoutCompletion(
+        'benchmark',
+        newLog.workoutId,
+        'just_right',
+        newLog.painRating,
+        benchOutcome.updatedProgression,
+        updatedLogs,
+        tataWorkoutMode,
+        benchmarkExerciseIds,
+        effectiveDate
+      );
+
+      setProgression(completionOutcome.updatedProgression);
+      saveProgression(completionOutcome.updatedProgression, profileId);
+
+      const allUnlockedIds = Array.from(
+        new Set([...benchOutcome.newlyUnlockedBadges, ...completionOutcome.newlyUnlockedBadges])
+      );
+      if (allUnlockedIds.length > 0) {
+        const allBadges = loadBadges(profileId);
+        const firstUnlocked = allBadges.find(b => b.id === allUnlockedIds[0]);
+        if (firstUnlocked) {
+          setUnlockedBadgeBanner(firstUnlocked);
+        }
+      }
+
+      postProfileData(profileId, {
+        progression: completionOutcome.updatedProgression,
+        workoutLogs: updatedLogs,
+        todayState: nextTodayState,
+      });
+      if (firebaseUser) {
+        saveProfileToCloud(firebaseUser, completionOutcome.updatedProgression, nextTodayState)
+          .then(() =>
+            saveWorkoutLogToCloud(
+              firebaseUser,
+              newLog,
+              completionOutcome.updatedProgression,
+              nextTodayState
+            )
+          )
+          .catch(err => console.warn('Cloud benchmark sync warning:', err));
+      }
+      setBenchmarkTargetDateKey(null);
+      return;
+    }
+
+    setProgression(benchOutcome.updatedProgression);
+    saveProgression(benchOutcome.updatedProgression, profileId);
+
+    if (benchOutcome.newlyUnlockedBadges.length > 0) {
+      const allBadges = loadBadges(profileId);
+      const firstUnlocked = allBadges.find(b => b.id === benchOutcome.newlyUnlockedBadges[0]);
+      if (firstUnlocked) {
+        setUnlockedBadgeBanner(firstUnlocked);
+      }
+    }
+
+    postProfileData(profileId, {
+      progression: benchOutcome.updatedProgression,
+      workoutLogs,
+      todayState,
+    });
+    scheduleCloudProfileSave(benchOutcome.updatedProgression, todayState, true);
+    setBenchmarkTargetDateKey(null);
+  };
+
+  const handleSkipWorkout = () => {
+    const plannedIds = plannedBaseWorkout.exercises.map(e => e.id);
+    const newLog: WorkoutLog = {
+      schemaVersion: 2,
+      dateKey: currentDateStr,
+      workoutId: displayedWorkout.id,
+      title: displayedWorkout.title,
+      type: displayedWorkout.type,
+      status: 'skipped',
+      completedAt: new Date().toISOString(),
+      durationMinutes: 0,
+      painRating: 3,
+      difficultyFeedback: 'just_right',
+      userNotes: 'Preskočen trening za danas.',
+      completedExerciseIds: [],
+      plannedWorkoutId: plannedBaseWorkout.id,
+      plannedTitle: plannedBaseWorkout.title,
+      plannedType: plannedBaseWorkout.type,
+      plannedExerciseIds: plannedIds,
+      skippedExerciseIds: plannedIds,
+    };
+
+    const updatedLogs = saveWorkoutLog(newLog, profileId);
+    setWorkoutLogs(updatedLogs);
+
+    const updatedProgression = processWorkoutSkip(displayedWorkout.type, progression);
+    setProgression(updatedProgression);
+    saveProgression(updatedProgression, profileId);
+
+    postProfileData(profileId, {
+      progression: updatedProgression,
+      workoutLogs: updatedLogs,
+      todayState,
+    });
+    if (firebaseUser) {
+      saveProfileToCloud(firebaseUser, updatedProgression, todayState)
+        .then(() => saveWorkoutLogToCloud(firebaseUser, newLog, updatedProgression, todayState))
+        .catch(err => console.warn('Cloud skip sync warning:', err));
+    }
+  };
+
+  const badges = loadBadges(profileId);
+  const unlockedBadgeCount = badges.filter(b => b.unlockedAt).length;
+  const loadAnalysis = analyzeLoadAndJointReaction(
+    workoutLogs,
+    progression.readinessHistory,
+    currentDateStr
+  );
+
+  const completionTargetDate = calendarCompletionTarget?.dateKey || currentDateStr;
+  const existingLogForCompletionModal = workoutLogs.find(
+    l => l.dateKey === completionTargetDate && l.status === 'completed'
+  );
+  const initialChallengeRepsForModal =
+    !calendarCompletionTarget
+      ? displayedWorkout.exercises.reduce(
+          (sum, ex) => sum + (todayState.exerciseReps[ex.id] || 0),
+          0
+        )
+      : undefined;
+
+  return (
+    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col pb-20 font-sans">
+      {/* Header */}
+      <Header
+        profileId={profileId}
+        progression={progression}
+        todayReadiness={todayReadiness}
+        cloudUserEmail={firebaseUser?.email || null}
+        onOpenReadinessModal={() => setIsReadinessModalOpen(true)}
+        onOpenDadGuide={() => setIsDadGuideOpen(true)}
+        onOpenBackupSync={() => setIsBackupModalOpen(true)}
+        onOpenXpStore={() => setIsXpStoreModalOpen(true)}
+        onSwitchProfile={onSwitchProfile}
+      />
+
+      {/* Main Container */}
+      <main className="flex-1 max-w-4xl w-full mx-auto p-4 sm:p-6 space-y-5">
+        {/* Newly Unlocked Badge Celebratory Banner */}
+        {unlockedBadgeBanner && (
+          <div className="bg-gradient-to-r from-amber-500 via-emerald-500 to-amber-500 p-0.5 rounded-3xl shadow-xl animate-in zoom-in-95 duration-300">
+            <div className="bg-slate-900 rounded-[22px] p-4 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-2xl bg-amber-500/20 text-amber-400 flex items-center justify-center shrink-0">
+                  <Trophy className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="flex items-center gap-1.5">
+                    <Sparkles className="w-4 h-4 text-amber-400" />
+                    <span className="text-xs font-bold text-amber-400 uppercase tracking-wider">
+                      Novi Bedž Otključan!
+                    </span>
+                  </div>
+                  <h4 className="text-sm font-extrabold text-white">
+                    {unlockedBadgeBanner.title}
+                  </h4>
+                  <p className="text-xs text-slate-300">
+                    {unlockedBadgeBanner.description}
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setUnlockedBadgeBanner(null)}
+                className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-300 shrink-0"
+              >
+                Super!
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Tab 1: Daily Workout (Focused & Clean) */}
+        {activeTab === 'daily' && (() => {
+          const yesterdayStr = getZagrebYesterdayDateString(currentDateStr);
+          const yesterdayHasActiveLog = workoutLogs.some(
+            l => l.dateKey === yesterdayStr && (l.status === 'completed' || l.status === 'rest_day')
+          );
+          const canMoveTodayToYesterday =
+            Boolean(todayLog && (todayLog.status === 'completed' || todayLog.status === 'rest_day')) &&
+            !yesterdayHasActiveLog;
+          const yesterdayDateLabel = `${yesterdayStr.slice(8, 10)}.${yesterdayStr.slice(5, 7)}.`;
+
+          return (
+            <div className="space-y-4">
+              <AdaptiveQueueCard
+                recommendation={dailyRecommendation}
+                activeWorkoutType={displayedWorkout.type}
+                isSwappedByUser={Boolean(customWorkoutSwap || customAiWorkout)}
+                isWorkoutAlreadyLogged={isCurrentWorkoutAlreadyLogged}
+                onSelectWorkoutType={handleApplyWorkoutSwap}
+                onResetToRecommended={handleResetWorkoutSwap}
+                onLogRestDay={() => handleLogRestDay()}
+              />
+
+              <DailyWorkoutCard
+                workout={displayedWorkout}
+                completedExerciseIds={todayState.completedExerciseIds}
+                exerciseReps={todayState.exerciseReps}
+                onSelectExercise={ex => {
+                  setSelectedExercise(ex);
+                  setIsExerciseModalOpen(true);
+                }}
+                onToggleExercise={handleToggleExercise}
+                onCompleteWorkout={() => {
+                  setCalendarCompletionTarget(null);
+                  setIsCompletionModalOpen(true);
+                }}
+                onSkipWorkout={handleSkipWorkout}
+                isDadMode={progression.preferences.dadMode}
+                isWorkoutAlreadyLogged={isCurrentWorkoutAlreadyLogged}
+                todayLog={todayLog}
+                onOpenTimer={secId => {
+                  setTimerSectionId(secId || null);
+                  setIsTimerModalOpen(true);
+                }}
+                onCompleteSection={handleCompleteSection}
+                onSwapExercise={handleManualSwapExercise}
+                onResetExercise={handleResetExercise}
+                exerciseReplacements={exerciseReplacements}
+                tataWorkoutMode={tataWorkoutMode}
+                onChangeTataWorkoutMode={handleChangeTataMode}
+                todayReadiness={todayReadiness}
+                onOpenBenchmarkModal={() => {
+                  setBenchmarkTargetDateKey(null);
+                  setIsBenchmarkModalOpen(true);
+                }}
+                onLogRestDay={() => handleLogRestDay()}
+                onToggleDadMode={handleToggleDadMode}
+                customWorkoutSwap={customWorkoutSwap || (customAiWorkout ? customAiWorkout.type : null)}
+                onResetWorkoutSwap={handleResetWorkoutSwap}
+                isWarmupCompleted={Boolean(todayState.warmupCompleted)}
+                onSetWarmupCompleted={handleSetWarmupCompleted}
+                canMoveTodayToYesterday={canMoveTodayToYesterday}
+                yesterdayDateLabel={yesterdayDateLabel}
+                onMoveTodayLogToYesterday={handleMoveTodayLogToYesterday}
+                ownedEquipment={ownedEquipment}
+                skippedExerciseIds={todayState.skippedExerciseIds || []}
+                onToggleSkipExercise={handleToggleSkipExercise}
+              />
+            </div>
+          );
+        })()}
+
+        {/* Tab 2: Dedicated AI Trener Chat */}
+        {activeTab === 'coach' && (
+          <AiCoachBox
+            profileId={profileId}
+            onApplyWorkoutSwap={handleApplyWorkoutSwap}
+            onApplyCustomAiWorkout={handleApplyCustomAiWorkout}
+            currentStreak={progression.currentStreak}
+            currentDateStr={currentDateStr}
+            currentWorkout={{
+              id: displayedWorkout.id,
+              title: displayedWorkout.title,
+              type: displayedWorkout.type,
+              exercises: displayedWorkout.exercises,
+            }}
+            todayReadiness={todayReadiness}
+            activeTataMode={tataWorkoutMode}
+            isDadMode={progression.preferences.dadMode}
+            recentWorkouts={workoutLogs.slice(0, 7)}
+            benchmarkSummary={computeBenchmarkScaling(progression).aiPromptSummary}
+            loadMonitorContext={loadAnalysis.aiLoadContext}
+            equipmentInventory={normalizeUserEquipmentInventory(progression.equipmentInventory)}
+            onApplyExerciseReplacement={handleApplyExerciseReplacement}
+            appliedReplacementIds={Object.keys(exerciseReplacements)}
+            onNavigateToDaily={() => setActiveTab('daily')}
+          />
+        )}
+
+        {/* Tab 3: Badges */}
+        {activeTab === 'badges' && (
+          <BadgesLocker badges={badges} progression={progression} />
+        )}
+
+        {/* Tab 4: History, Interactive Calendar & Integrated Dad Guide */}
+        {activeTab === 'history' && (
+          <ProgressionStats
+            progression={progression}
+            logs={workoutLogs}
+            todayReadinessLevel={todayReadiness?.level}
+            activeTataMode={tataWorkoutMode}
+            onSelectExercise={ex => {
+              setSelectedExercise(ex);
+              setIsExerciseModalOpen(true);
+            }}
+            onRequestCompleteDate={(dateKey, workout, mode) => {
+              setCalendarCompletionTarget({ dateKey, workout, mode });
+              setIsCompletionModalOpen(true);
+            }}
+            onRequestBenchmarkDate={dateKey => {
+              setBenchmarkTargetDateKey(dateKey);
+              setIsBenchmarkModalOpen(true);
+            }}
+            onLogRestDayForDate={dateKey => handleLogRestDay(dateKey)}
+            onMoveTodayLogToYesterday={handleMoveTodayLogToYesterday}
+            onOpenDadGuide={() => setIsDadGuideOpen(true)}
+            onOpenBackupSync={() => setIsBackupModalOpen(true)}
+            onUpdateEquipmentInventory={handleUpdateEquipmentInventory}
+          />
+        )}
+      </main>
+
+      {/* Bottom Thumb Navigation */}
+      <BottomNav
+        activeTab={activeTab}
+        onTabChange={setActiveTab}
+        unlockedBadgeCount={unlockedBadgeCount}
+      />
+
+      {/* Modals */}
+      <ExerciseModal
+        exercise={selectedExercise}
+        isOpen={isExerciseModalOpen}
+        onClose={() => setIsExerciseModalOpen(false)}
+        isCompleted={selectedExercise ? todayState.completedExerciseIds.includes(selectedExercise.id) : false}
+        onToggleComplete={handleToggleExercise}
+        accumulatedReps={selectedExercise ? todayState.exerciseReps[selectedExercise.id] || 0 : 0}
+        onUpdateAccumulatedReps={handleUpdateAccumulatedReps}
+        onSetExerciseResult={handleSetExerciseResult}
+      />
+
+      <WorkoutCompletionModal
+        workout={calendarCompletionTarget?.workout || displayedWorkout}
+        displayDurationMin={
+          calendarCompletionTarget
+            ? getWorkoutDurationInfo(
+                calendarCompletionTarget.workout,
+                calendarCompletionTarget.mode,
+                false
+              ).minutes
+            : adjustedDurationMin
+        }
+        targetDateKey={completionTargetDate}
+        existingLog={existingLogForCompletionModal}
+        plannedDistanceKm={progression.runningDistanceKm}
+        plannedSteps={progression.walkingStepsTarget}
+        initialChallengeReps={initialChallengeRepsForModal}
+        isOpen={isCompletionModalOpen}
+        onClose={() => {
+          setIsCompletionModalOpen(false);
+          setCalendarCompletionTarget(null);
+        }}
+        onSubmitLog={handleSubmitLog}
+      />
+
+      <DadGuideModal
+        isOpen={isDadGuideOpen}
+        onClose={() => setIsDadGuideOpen(false)}
+        profileId={profileId}
+      />
+
+      <IntervalTimerModal
+        isOpen={isTimerModalOpen}
+        onClose={() => setIsTimerModalOpen(false)}
+        workout={displayedWorkout}
+        initialSectionId={timerSectionId}
+        tataWorkoutMode={tataWorkoutMode}
+        isVolumeReduced={!!todayReadiness?.isVolumeReduced}
+        onRecordBenchmarkSeconds={(exId, sec) => handleSetExerciseResult(exId, sec, true)}
+      />
+
+      <BackupSyncModal
+        isOpen={isBackupModalOpen}
+        onClose={() => setIsBackupModalOpen(false)}
+        profileId={profileId}
+        progression={progression}
+        workoutLogs={workoutLogs}
+        firebaseUser={firebaseUser}
+        onTriggerCloudSync={triggerManualCloudSync}
+        onDataRestored={() => {
+          const restoredProg = loadProgression(profileId);
+          const restoredLogs = loadWorkoutLogs(profileId);
+          const ts = loadTodayState(currentDateStr, profileId);
+          setProgression(restoredProg);
+          setWorkoutLogs(restoredLogs);
+          setTodayState(ts);
+          setExerciseReplacements(ts.exerciseReplacements || {});
+          setCustomWorkoutSwap(ts.customWorkoutSwap || null);
+          setCustomAiWorkout(ts.customAiWorkout || null);
+          if (firebaseUser) {
+            triggerManualCloudSync().catch(err => console.warn('Cloud restore sync warning:', err));
+          }
+        }}
+      />
+
+      <ReadinessModal
+        isOpen={isReadinessModalOpen}
+        onClose={handleCloseReadinessModal}
+        currentReadiness={todayReadiness}
+        todayWorkoutTitle={displayedWorkout.title}
+        loadMonitorContext={loadAnalysis.aiLoadContext}
+        isHealthProfile={isHealthProfile}
+        onSave={handleSaveReadiness}
+      />
+
+      <XpStoreModal
+        isOpen={isXpStoreModalOpen}
+        onClose={() => setIsXpStoreModalOpen(false)}
+        progression={progression}
+        onUpdateProgression={handleUpdateProgression}
+      />
+
+      <BenchmarkModal
+        isOpen={isBenchmarkModalOpen}
+        onClose={() => {
+          setIsBenchmarkModalOpen(false);
+          setBenchmarkTargetDateKey(null);
+        }}
+        progression={progression}
+        todayExerciseReps={
+          !benchmarkTargetDateKey || benchmarkTargetDateKey === currentDateStr
+            ? todayState.exerciseReps
+            : undefined
+        }
+        targetDateKey={benchmarkTargetDateKey || currentDateStr}
+        onSaveBenchmarkResult={handleSaveBenchmarkResult}
+      />
+    </div>
+  );
+}
