@@ -23,6 +23,7 @@ import { BackupSyncModal } from './components/BackupSyncModal';
 import { ReadinessModal } from './components/ReadinessModal';
 import { XpStoreModal } from './components/XpStoreModal';
 import { BenchmarkModal } from './components/BenchmarkModal';
+import { TataModeModal } from './components/TataModeModal';
 import { ProfileSelectScreen } from './components/ProfileSelectScreen';
 
 import { 
@@ -78,7 +79,13 @@ import {
 import { getEffectiveDailyTarget, getWorkoutDurationInfo, transformExerciseForMode } from './utils/exerciseTarget';
 import { computeBenchmarkScaling } from './utils/benchmarkProgression';
 import { analyzeLoadAndJointReaction } from './utils/loadMonitor';
-import { Sparkles, Trophy } from 'lucide-react';
+import {
+  deriveMicroCompletionStatus,
+  formatMicroCompletionStatusHr,
+  getTodayTataModeLogs,
+  isStandaloneTataModeLog,
+} from './utils/tataModeEngine';
+import { Sparkles, Trophy, Zap } from 'lucide-react';
 
 function postProfileData(
   profileId: ProfileId,
@@ -241,6 +248,7 @@ function TataFitDashboard({
   const [isXpStoreModalOpen, setIsXpStoreModalOpen] = useState<boolean>(false);
   const [isBenchmarkModalOpen, setIsBenchmarkModalOpen] = useState<boolean>(false);
   const [benchmarkTargetDateKey, setBenchmarkTargetDateKey] = useState<string | null>(null);
+  const [isTataModeModalOpen, setIsTataModeModalOpen] = useState<boolean>(false);
   const [unlockedBadgeBanner, setUnlockedBadgeBanner] = useState<Badge | null>(null);
 
   const scheduleCloudProfileSave = useCallback(
@@ -431,11 +439,16 @@ function TataFitDashboard({
     tataWorkoutMode
   );
 
-  // Find if today's workout has already been logged or completed
+  // Find if today's main workout has already been logged or completed
+  // (Standalone Tata Mode micro-sessions NEVER occupy or block the main daily workout slot)
   const todayLog = workoutLogs.find(
-    l => l.dateKey === currentDateStr && (l.status === 'completed' || l.status === 'skipped' || l.status === 'rest_day')
+    l =>
+      l.dateKey === currentDateStr &&
+      !isStandaloneTataModeLog(l) &&
+      (l.status === 'completed' || l.status === 'skipped' || l.status === 'rest_day')
   );
   const isCurrentWorkoutAlreadyLogged = !!todayLog;
+  const todayTataModeLogs = getTodayTataModeLogs(workoutLogs, currentDateStr);
 
   // Base planned workout (before per-exercise swaps/replacements)
   const getPlannedBaseWorkout = (): DailyWorkout => {
@@ -764,12 +777,18 @@ function TataFitDashboard({
   const handleMoveTodayLogToYesterday = () => {
     const yesterdayStr = getZagrebYesterdayDateString(currentDateStr);
     const todayActiveLog = workoutLogs.find(
-      l => l.dateKey === currentDateStr && (l.status === 'completed' || l.status === 'rest_day')
+      l =>
+        l.dateKey === currentDateStr &&
+        !isStandaloneTataModeLog(l) &&
+        (l.status === 'completed' || l.status === 'rest_day')
     );
     if (!todayActiveLog) return;
 
     const yesterdayOccupied = workoutLogs.some(
-      l => l.dateKey === yesterdayStr && (l.status === 'completed' || l.status === 'rest_day')
+      l =>
+        l.dateKey === yesterdayStr &&
+        !isStandaloneTataModeLog(l) &&
+        (l.status === 'completed' || l.status === 'rest_day')
     );
     if (yesterdayOccupied) return;
 
@@ -1111,7 +1130,10 @@ function TataFitDashboard({
         : adjustedDurationMin);
 
     const existingLogForDate = workoutLogs.find(
-      l => l.dateKey === effectiveDate && l.status === 'completed'
+      l =>
+        l.dateKey === effectiveDate &&
+        !isStandaloneTataModeLog(l) &&
+        l.status === 'completed'
     );
     const isUpdatingExistingCompleted = Boolean(existingLogForDate);
 
@@ -1230,7 +1252,10 @@ function TataFitDashboard({
     const benchOutcome = recordBenchmarkResult({ ...result, dateKey: effectiveDate }, progression);
 
     const alreadyLoggedOnEffectiveDate = workoutLogs.some(
-      l => l.dateKey === effectiveDate && (l.status === 'completed' || l.status === 'rest_day')
+      l =>
+        l.dateKey === effectiveDate &&
+        !isStandaloneTataModeLog(l) &&
+        (l.status === 'completed' || l.status === 'rest_day')
     );
 
     if ((displayedWorkout.type === 'benchmark' || isRetroactiveDate) && !alreadyLoggedOnEffectiveDate) {
@@ -1448,9 +1473,31 @@ function TataFitDashboard({
     currentDateStr
   );
 
+  // Save standalone Tata Mode micro-session directly into WorkoutLog v2 + cloud sync
+  // WITHOUT mutating legacy XP/progression or shifting the A/B/C/D strength queue.
+  const handleSaveTataModeLog = (microLog: WorkoutLog) => {
+    const updatedLogs = saveWorkoutLog(microLog, profileId);
+    setWorkoutLogs(updatedLogs);
+
+    postProfileData(profileId, {
+      progression,
+      workoutLogs: updatedLogs,
+      todayState: todayStateRef.current,
+    });
+
+    if (firebaseUser) {
+      saveWorkoutLogToCloud(firebaseUser, microLog, progression, todayStateRef.current).catch(err =>
+        console.warn('Cloud Tata Mode sync warning:', err)
+      );
+    }
+  };
+
   const completionTargetDate = calendarCompletionTarget?.dateKey || currentDateStr;
   const existingLogForCompletionModal = workoutLogs.find(
-    l => l.dateKey === completionTargetDate && l.status === 'completed'
+    l =>
+      l.dateKey === completionTargetDate &&
+      !isStandaloneTataModeLog(l) &&
+      l.status === 'completed'
   );
   const initialChallengeRepsForModal =
     !calendarCompletionTarget
@@ -1514,7 +1561,10 @@ function TataFitDashboard({
         {activeTab === 'daily' && (() => {
           const yesterdayStr = getZagrebYesterdayDateString(currentDateStr);
           const yesterdayHasActiveLog = workoutLogs.some(
-            l => l.dateKey === yesterdayStr && (l.status === 'completed' || l.status === 'rest_day')
+            l =>
+              l.dateKey === yesterdayStr &&
+              !isStandaloneTataModeLog(l) &&
+              (l.status === 'completed' || l.status === 'rest_day')
           );
           const canMoveTodayToYesterday =
             Boolean(todayLog && (todayLog.status === 'completed' || todayLog.status === 'rest_day')) &&
@@ -1532,6 +1582,41 @@ function TataFitDashboard({
                 onResetToRecommended={handleResetWorkoutSwap}
                 onLogRestDay={() => handleLogRestDay()}
               />
+
+              {/* Tata Mode Quick Micro-Session Launcher (3–15 min) */}
+              <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start sm:items-center gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center shrink-0">
+                    <Zap className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-sm font-extrabold text-white">
+                        Tata Mode (3–15 min)
+                      </h3>
+                      {todayTataModeLogs.length > 0 && (
+                        <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                          Danas: {todayTataModeLogs.length}× ·{' '}
+                          {formatMicroCompletionStatusHr(
+                            deriveMicroCompletionStatus(todayTataModeLogs[0])
+                          )}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Kratki mikro-trening po tvojoj kućnoj opremi. Ne pomiče A/B/C/D redoslijed snage.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsTataModeModalOpen(true)}
+                  className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors shrink-0 shadow-md shadow-emerald-500/15"
+                >
+                  <Zap className="w-3.5 h-3.5" />
+                  Pokreni Tata Mode
+                </button>
+              </div>
 
               <DailyWorkoutCard
                 workout={displayedWorkout}
@@ -1781,6 +1866,18 @@ function TataFitDashboard({
         }
         targetDateKey={benchmarkTargetDateKey || currentDateStr}
         onSaveBenchmarkResult={handleSaveBenchmarkResult}
+      />
+
+      <TataModeModal
+        isOpen={isTataModeModalOpen}
+        onClose={() => setIsTataModeModalOpen(false)}
+        dateKey={currentDateStr}
+        workoutLogs={workoutLogs}
+        ownedEquipment={ownedEquipment}
+        progression={progression}
+        balanceReport={dailyRecommendation.balanceReport}
+        todayReadiness={todayReadiness}
+        onSaveTataModeLog={handleSaveTataModeLog}
       />
     </div>
   );

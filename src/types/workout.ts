@@ -614,6 +614,68 @@ export interface ExerciseProgressionRecommendation {
   reasonHr: string;
 }
 
+// ============================================================================
+// TATAFIT 2.0 – PHASE 4 (KORAK 2): TATA MODE MICRO-SESSIONS
+// ============================================================================
+
+export type TataModeCategoryId =
+  | 'mobility_reset'
+  | 'spine_hip_reset'
+  | 'upper_micro'
+  | 'lower_micro'
+  | 'core_stability'
+  | 'cardio_micro'
+  | 'movement_skills_micro';
+
+export type TataModeDurationMin = 3 | 5 | 8 | 10 | 15;
+
+/**
+ * Derived strictly via Option A from existing WorkoutLog v2 fields
+ * (`performedExercises` statuses + `sessionConfirmedWithoutExerciseTracking`),
+ * requiring ZERO new persisted fields in WorkoutLog or Firestore rules.
+ */
+export type MicroCompletionStatus = 'full' | 'partial' | 'interrupted' | 'unconfirmed';
+
+export type TataModeFinishMode = 'complete' | 'interrupted';
+
+export interface TataModeCategoryDefinition {
+  id: TataModeCategoryId;
+  titleHr: string;
+  shortLabelHr: string;
+  subtitleHr: string;
+  mappedWorkoutType: WorkoutType;
+  accentColor: 'emerald' | 'teal' | 'sky' | 'amber' | 'violet' | 'rose' | 'indigo';
+  primaryBalanceFocus: string[];
+  /** True when category is gentle/recovery-oriented (preferred under red readiness or pain) */
+  isGentleCategory: boolean;
+}
+
+export interface TataModeSessionPlan {
+  /** Unique workoutId starting with `tata_micro_`, guaranteed <= 128 chars */
+  sessionId: string;
+  dateKey: string;
+  categoryId: TataModeCategoryId;
+  categoryTitleHr: string;
+  durationMin: TataModeDurationMin;
+  mappedWorkoutType: WorkoutType;
+  titleHr: string;
+  descriptionHr: string;
+  /** Short Croatian explanation of why these exercises were prioritized */
+  selectionReasonHr: string;
+  /** Optional safety note shown when readiness/pain regressed or guarded exercises */
+  safetyNoteHr?: string;
+  /** Whether conservative regressions were applied due to readiness or recent pain */
+  conservativeGuardActive: boolean;
+  /** Initial planned exercises before any user swap inside the modal */
+  plannedExercises: ExerciseItem[];
+  /** Currently active exercises (after any swaps) */
+  activeExercises: ExerciseItem[];
+  /** Map of originalExerciseId -> replacement ExerciseItem for honest replacement logging */
+  exerciseReplacements: Record<string, ExerciseItem>;
+  /** Recommended rest hint in Croatian */
+  pacingHintHr: string;
+}
+
 
 
 

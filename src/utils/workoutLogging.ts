@@ -229,6 +229,13 @@ export interface BuildReliableWorkoutLogParams {
    * Even when true, NO unticked exercise is EVER fabricated as 'completed'.
    */
   sessionConfirmedWithoutExerciseTracking?: boolean;
+  /**
+   * Optional flag (default `false`) used by Tata Mode interrupted micro-sessions:
+   * when `true` and >=1 exercise is confirmed, unticked exercises that were NOT explicitly
+   * skipped remain `'unconfirmed'` instead of being auto-converted to `'skipped'`.
+   * Preserves 100% existing behavior for all callers when omitted or `false`.
+   */
+  preserveUnconfirmedOnPartial?: boolean;
 }
 
 export interface WorkoutLogExecutionSummary {
@@ -388,6 +395,7 @@ export function buildReliableWorkoutLog(params: BuildReliableWorkoutLogParams): 
     exerciseCompletedSets,
     exerciseFeedback,
     sessionConfirmedWithoutExerciseTracking = false,
+    preserveUnconfirmedOnPartial = false,
   } = params;
 
   const isUpdatingExistingCompleted = Boolean(existingCompletedLog);
@@ -476,13 +484,19 @@ export function buildReliableWorkoutLog(params: BuildReliableWorkoutLogParams): 
     } else if (wasExplicitlySkipped) {
       status = 'skipped';
       skippedIds.push(ex.id);
-    } else if (hasExplicitSessionTicks && !isSessionExplicitlyConfirmed) {
-      // Standard partial finish (without whole-session confirmation): unticked rows are skipped
+    } else if (
+      hasExplicitSessionTicks &&
+      !isSessionExplicitlyConfirmed &&
+      !preserveUnconfirmedOnPartial
+    ) {
+      // Standard partial finish (without whole-session confirmation or interrupted preservation):
+      // unticked rows are recorded as skipped
       status = 'skipped';
       skippedIds.push(ex.id);
     } else {
       // Case A (explicit session confirm with 0 ticks), Case B (finish with 0 ticks),
-      // or Case C (explicit session confirm with partial ticks): unticked remain 'unconfirmed' (NEVER 'completed')
+      // Case C (explicit session confirm with partial ticks), or interrupted Tata Mode micro-session:
+      // unticked remain 'unconfirmed' (NEVER 'completed')
       status = 'unconfirmed';
     }
 
