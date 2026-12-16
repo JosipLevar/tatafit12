@@ -330,21 +330,37 @@ export function sanitizeWorkoutLogForFirestore(
     docData.skippedExerciseIds = cleanSkippedIds;
   }
   if (Array.isArray(log.performedExercises)) {
-    const cleanPerformed = log.performedExercises.slice(0, 30).map((item: PerformedExerciseRecord) =>
-      stripUndefinedDeep({
+    const cleanPerformed = log.performedExercises.slice(0, 30).map((item: PerformedExerciseRecord) => {
+      const safeStatus =
+        item.status === 'completed' ||
+        item.status === 'skipped' ||
+        item.status === 'replaced' ||
+        item.status === 'unconfirmed'
+          ? item.status
+          : 'unconfirmed';
+      const safeQuality =
+        item.executionQuality === 'clean' ||
+        item.executionQuality === 'solid' ||
+        item.executionQuality === 'compromised'
+          ? item.executionQuality
+          : undefined;
+      return stripUndefinedDeep({
         exerciseId: String(item.exerciseId || '').slice(0, 120),
         originalExerciseId: item.originalExerciseId ? String(item.originalExerciseId).slice(0, 120) : undefined,
         name: String(item.name || '').slice(0, 140),
-        status: item.status === 'skipped' ? 'skipped' : 'completed',
+        status: safeStatus,
         plannedSets: typeof item.plannedSets === 'number' ? clampNum(item.plannedSets, 0, 50, 1) : undefined,
+        completedSets: typeof item.completedSets === 'number' ? clampNum(item.completedSets, 0, 50, 0) : undefined,
         plannedReps: item.plannedReps ? String(item.plannedReps).slice(0, 80) : undefined,
         actualCount: typeof item.actualCount === 'number' ? clampNum(item.actualCount, 0, 100000, 0) : undefined,
+        rpe: typeof item.rpe === 'number' ? clampNum(item.rpe, 1, 10, 7) : undefined,
+        executionQuality: safeQuality,
         isTimed: typeof item.isTimed === 'boolean' ? item.isTimed : undefined,
         wasReplaced: typeof item.wasReplaced === 'boolean' ? item.wasReplaced : undefined,
         activityType: item.activityType ? String(item.activityType).slice(0, 24) : undefined,
         primaryCategory: item.primaryCategory ? String(item.primaryCategory).slice(0, 40) : undefined,
-      })
-    );
+      });
+    });
     docData.performedExercises = cleanPerformed;
   }
   if (Array.isArray(log.replacedExercises) && log.replacedExercises.length > 0) {

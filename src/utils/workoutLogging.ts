@@ -208,6 +208,115 @@ export interface BuildReliableWorkoutLogParams {
   durationMinutes: number;
   extras?: ReliableLogExtras;
   existingCompletedLog?: WorkoutLog;
+  /**
+   * Optional explicit flag when user confirms the session as a whole (e.g. retroactive calendar entry)
+   * without tracking individual exercises. Even when true, NO individual exercise is fabricated as 'completed'.
+   */
+  sessionConfirmedWithoutExerciseTracking?: boolean;
+}
+
+export interface WorkoutLogExecutionSummary {
+  completeness:
+    | 'all_exercises_confirmed'
+    | 'partial_exercises_confirmed'
+    | 'session_confirmed_without_exercise_details'
+    | 'no_confirmed_exercises'
+    | 'legacy_unstructured';
+  confirmedCount: number;
+  skippedCount: number;
+  unconfirmedCount: number;
+  replacedCount: number;
+  hasReplacements: boolean;
+}
+
+/**
+ * Classifies how reliably individual exercises were recorded in a WorkoutLog.
+ * Cleanly separates:
+ * 1) all exercises explicitly confirmed,
+ * 2) partial exercises confirmed,
+ * 3) session confirmed without per-exercise tracking (e.g. cardio metrics / unconfirmed rows),
+ * 4) session saved with zero confirmed exercises,
+ * 5) legacy pre-v2 log without structured `performedExercises`.
+ */
+export function classifyWorkoutLogExecution(log: WorkoutLog): WorkoutLogExecutionSummary {
+  const replacedCount = Array.isArray(log.replacedExercises) ? log.replacedExercises.length : 0;
+
+  if (!Array.isArray(log.performedExercises)) {
+    const legacyCompletedCount = Array.isArray(log.completedExerciseIds)
+      ? log.completedExerciseIds.length
+      : 0;
+    return {
+      completeness: 'legacy_unstructured',
+      confirmedCount: legacyCompletedCount,
+      skippedCount: Array.isArray(log.skippedExerciseIds) ? log.skippedExerciseIds.length : 0,
+      unconfirmedCount: 0,
+      replacedCount,
+      hasReplacements: replacedCount > 0,
+    };
+  }
+
+  let confirmedCount = 0;
+  let skippedCount = 0;
+  let unconfirmedCount = 0;
+  let hasReplacedRow = replacedCount > 0;
+
+  for (const row of log.performedExercises) {
+    if (row.wasReplaced) hasReplacedRow = true;
+    if (row.status === 'completed') confirmedCount += 1;
+    else if (row.status === 'skipped') skippedCount += 1;
+    else if (row.status === 'unconfirmed') unconfirmedCount += 1;
+  }
+
+  const totalRows = log.performedExercises.length;
+  const hasVerifiedSessionMetrics = Boolean(
+    (typeof log.metrics?.actualDistanceKm === 'number' && log.metrics.actualDistanceKm > 0) ||
+      (typeof log.metrics?.actualSteps === 'number' && log.metrics.actualSteps > 0)
+  );
+
+  if (totalRows > 0 && confirmedCount === totalRows) {
+    return {
+      completeness: 'all_exercises_confirmed',
+      confirmedCount,
+      skippedCount,
+      unconfirmedCount,
+      replacedCount,
+      hasReplacements: hasReplacedRow,
+    };
+  }
+
+  if (confirmedCount > 0) {
+    return {
+      completeness: 'partial_exercises_confirmed',
+      confirmedCount,
+      skippedCount,
+      unconfirmedCount,
+      replacedCount,
+      hasReplacements: hasReplacedRow,
+    };
+  }
+
+  if (unconfirmedCount > 0 && (hasVerifiedSessionMetrics || skippedCount === 0)) {
+    // Distinguish pure unconfirmed session (e.g. retroactive / session-only confirm) vs explicitly zero-performed
+    return {
+      completeness: hasVerifiedSessionMetrics
+        ? 'session_confirmed_without_exercise_details'
+        : 'no_confirmed_exercises',
+      confirmedCount: 0,
+      skippedCount,
+      unconfirmedCount,
+      replacedCount,
+      hasReplacements: hasReplacedRow,
+    };
+  }
+
+  return {
+    completeness: 'no_confirmed_exercises',
+    confirmedCount: 0,
+    skippedCount,
+    unconfirmedCount,
+    replacedCount,
+    hasReplacements: hasReplacedRow,
+  };
 }
 
 /**
@@ -215,7 +324,11 @@ export interface BuildReliableWorkoutLogParams {
  * - Planned workout (plannedWorkoutId, plannedTitle, plannedType, plannedExerciseIds)
  * - Actual performed workout (completedExerciseIds, skippedExerciseIds, performedExercises, replacedExercises)
  *
- * Guarantees that foreign/stale exercise IDs from another workout can NEVER enter the log.
+ * CRITICAL INTEGRITY INVARIANTS (Phase 2.1):
+ * - Foreign/stale exercise IDs from another workout can NEVER enter the log.
+ * - If the user marked ZERO exercises as completed, NO exercise is ever auto-marked `completed`
+ *   (completedExerciseIds stays `[]`; explicitly skipped exercises get `'skipped'`, unticked get `'unconfirmed'`).
+ * - Replaced exercises are always recorded with their actual replacement metadata & `originalExerciseId`.
  */
 export function buildReliableWorkoutLog(params: BuildReliableWorkoutLogParams): WorkoutLog {
   const {
@@ -303,10 +416,11 @@ export function buildReliableWorkoutLog(params: BuildReliableWorkoutLogParams): 
   const explicitlySkippedSet = new Set(validExplicitSkippedIds);
   const tickedSet = new Set(validTickedIds);
 
-  // Determine actual completed vs skipped exercises:
-  // - If user ticked >= 1 valid exercise in today's session, honor their exact ticks (unticked -> skipped).
-  // - If retroactive log or user clicked "Završi trening" directly without ticking individual boxes,
-  //   count all active exercises except any explicitly skipped ones as completed.
+  // Strict per-exercise truthfulness (Phase 2.1):
+  // - Only explicitly ticked exercises receive status 'completed'.
+  // - If user ticked >= 1 exercise, unticked exercises in that session are marked 'skipped'.
+  // - If user ticked ZERO exercises (whether same-day Finish without ticking or retroactive session log),
+  //   NEVER auto-mark any exercise 'completed': explicitly skipped get 'skipped', others get 'unconfirmed'.
   const hasExplicitSessionTicks = validTickedIds.length > 0;
 
   const completedIds: string[] = [];
@@ -315,15 +429,18 @@ export function buildReliableWorkoutLog(params: BuildReliableWorkoutLogParams): 
 
   for (const ex of activeExercises) {
     const wasExplicitlySkipped = explicitlySkippedSet.has(ex.id);
-    const isCompleted = hasExplicitSessionTicks
-      ? tickedSet.has(ex.id)
-      : !wasExplicitlySkipped;
+    const isConfirmedCompleted = tickedSet.has(ex.id);
 
-    const status: 'completed' | 'skipped' = isCompleted ? 'completed' : 'skipped';
-    if (isCompleted) {
+    let status: PerformedExerciseRecord['status'];
+    if (isConfirmedCompleted) {
+      status = 'completed';
       completedIds.push(ex.id);
-    } else {
+    } else if (wasExplicitlySkipped || hasExplicitSessionTicks) {
+      status = 'skipped';
       skippedIds.push(ex.id);
+    } else {
+      // Zero exercises were ticked in this session -> record honestly as 'unconfirmed' (NEVER 'completed')
+      status = 'unconfirmed';
     }
 
     const originalPlanned = replacementByNewId.get(ex.id);
@@ -339,6 +456,7 @@ export function buildReliableWorkoutLog(params: BuildReliableWorkoutLogParams): 
       name: ex.name,
       status,
       plannedSets: ex.sets,
+      ...(isConfirmedCompleted && typeof ex.sets === 'number' ? { completedSets: ex.sets } : {}),
       plannedReps: ex.reps,
       ...(actualCount !== undefined && actualCount > 0 ? { actualCount } : {}),
       ...(ex.isTimed ? { isTimed: true } : {}),
@@ -380,7 +498,7 @@ export function buildReliableWorkoutLog(params: BuildReliableWorkoutLogParams): 
 /**
  * Non-destructive backward-compatible reader for legacy logs (pre-Phase 1).
  * Never mutates stored records; synthesizes safe fallback planned/performed fields in memory
- * so future Balance Engine & analytics code can treat legacy and v2 logs uniformly.
+ * so Balance Engine & analytics code can treat legacy and v2 logs uniformly without inventing exercises.
  */
 export function normalizeWorkoutLog(log: WorkoutLog): WorkoutLog {
   const completedIds = Array.isArray(log.completedExerciseIds) ? log.completedExerciseIds : [];

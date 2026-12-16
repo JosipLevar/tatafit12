@@ -226,42 +226,56 @@ const NON_STRENGTH_WORKOUT_TYPES = new Set<WorkoutType>([
 
 /**
  * Determines which main Strength Queue slot (A / B / C / D) a completed log ACTUALLY
- * fulfilled, strictly based on the actually performed exercises.
+ * fulfilled, strictly based on the ACTUALLY PERFORMED exercises.
  *
- * Guarantees:
- * - Cardio (walking, running, tabata, shadow boxing) & Mobility (Spine & Hip, recovery)
- *   and Movement Skills NEVER advance the main Strength Queue (returns null).
- * - Single skipped/micro snippets (< 1.1 strength units) do not falsely advance a full slot.
- * - If a user swapped Lower Body for Upper Body, classifies according to what was ACTUALLY done!
+ * Guarantees (Phase 2.1):
+ * - Cardio (walking, running, tabata, shadow boxing), Mobility (Spine & Hip, recovery),
+ *   Movement Skills, and Benchmark NEVER advance the main Strength Queue (returns null).
+ * - Micro workouts (`modeUsed === 'micro'` or `sessionScale === 'micro_session'`) NEVER
+ *   automatically advance a full main Strength Queue slot (their exercise work is still
+ *   honestly credited in Training Balance Engine!).
+ * - Unconfirmed sessions, single-exercise snippets, or logs with insufficient/ambiguous data
+ *   NEVER fabricate a slot from `log.type` (no `WORKOUT_ROLE_MAPPINGS[log.type]` fallback!).
+ * - If a user swapped Lower Body for Upper Body exercises, classification matches what was ACTUALLY done.
  */
 export function classifyActualStrengthSlot(
   analyzed: AnalyzedLogExecution
 ): StrengthQueueSlot | null {
   const { log, exercises, sessionScale, strengthUnits } = analyzed;
 
-  // Cardio, mobility, recovery, movement skill, and benchmark logs do not advance strength queue
+  // 1. Cardio, mobility, recovery, movement skill, and benchmark logs do not advance strength queue
   if (NON_STRENGTH_WORKOUT_TYPES.has(log.type)) {
     return null;
   }
 
-  // Single-exercise partial skips or tiny micro doses don't count as completing a full main strength slot
-  if (sessionScale === 'single_activity' || strengthUnits < 1.1) {
+  // 2. Micro workouts never auto-advance a full main Strength Queue slot
+  if (sessionScale === 'micro_session' || log.modeUsed === 'micro') {
+    return null;
+  }
+
+  // 3. Unconfirmed, single-activity, or insufficient strength data must never invent a slot
+  if (
+    sessionScale === 'single_activity' ||
+    exercises.length < 2 ||
+    strengthUnits < 1.35
+  ) {
     return null;
   }
 
   let lowerUnits = 0;
   let upperUnits = 0;
   let trunkUnits = 0;
-  let cardioOrMobilityUnits = 0;
+  let nonStrengthUnits = 0;
 
   for (const ex of exercises) {
     const { meta, doseFactor } = ex;
     if (
       meta.activityType === 'cardio' ||
       meta.activityType === 'mobility' ||
-      meta.activityType === 'recovery'
+      meta.activityType === 'recovery' ||
+      meta.activityType === 'skill'
     ) {
-      cardioOrMobilityUnits += doseFactor;
+      nonStrengthUnits += doseFactor;
       continue;
     }
 
@@ -282,26 +296,27 @@ export function classifyActualStrengthSlot(
     }
   }
 
-  // If the actual completed exercises were mostly cardio/mobility despite a strength wrapper, do not advance strength queue
-  if (cardioOrMobilityUnits > lowerUnits + upperUnits + trunkUnits) {
+  // 4. If actual completed exercises were mostly cardio/mobility/recovery/skill, do not advance strength queue
+  if (nonStrengthUnits > lowerUnits + upperUnits + trunkUnits) {
     return null;
   }
 
-  // Full body if both lower and upper received solid actual strength work
-  if (lowerUnits >= 1.15 && upperUnits >= 1.15) {
+  // 5. Classify strictly from actual performed work (NO fallback to planned log.type!)
+  if (lowerUnits >= 1.0 && upperUnits >= 1.0) {
     return 'C';
   }
-  if (lowerUnits >= 1.1 && lowerUnits >= upperUnits * 1.25) {
+  if (lowerUnits >= 1.2 && lowerUnits >= upperUnits * 1.25) {
     return 'A';
   }
-  if (upperUnits >= 1.1 && upperUnits >= lowerUnits * 1.25) {
+  if (upperUnits >= 1.2 && upperUnits >= lowerUnits * 1.25) {
     return 'B';
   }
-  if (trunkUnits >= 1.1 && lowerUnits < 0.8 && upperUnits < 0.8) {
+  if (trunkUnits >= 1.2 && lowerUnits < 0.8 && upperUnits < 0.8) {
     return 'D';
   }
 
-  return WORKOUT_ROLE_MAPPINGS[log.type]?.strengthSlot ?? null;
+  // Insufficient or ambiguous evidence -> do NOT invent a slot!
+  return null;
 }
 
 /**

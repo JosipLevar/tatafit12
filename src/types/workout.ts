@@ -49,7 +49,8 @@ export type EquipmentId =
   | 'dumbbells'
   | 'pullup_bar'
   | 'bench'
-  | 'gymnastic_rings';
+  | 'gymnastic_rings'
+  | 'band_anchor';
 
 export type BalanceCategory =
   | 'horizontal_push'
@@ -136,6 +137,8 @@ export interface ExerciseMetadata {
   conservativeProgression?: boolean;
   /** True when the exercise contributes to resilience/mobility without counting as primary strength hypertrophy work. */
   isResilienceSupport?: boolean;
+  /** True when safe and biomechanically valid execution requires a fixed external band anchor (door anchor / sturdy post). */
+  requiresAnchor?: boolean;
 }
 
 export interface ExerciseItem {
@@ -226,14 +229,26 @@ export interface WorkoutMetrics {
   soreAreas?: string[];             // npr. ['Stopala/Ahilova', 'Desni kuk']
 }
 
+export type PerformedExerciseStatus = 'completed' | 'skipped' | 'replaced' | 'unconfirmed';
+
+export type WorkoutLoggingCompleteness =
+  | 'all_exercises_confirmed'
+  | 'partial_exercises_confirmed'
+  | 'session_confirmed_without_exercise_details'
+  | 'no_confirmed_exercises'
+  | 'legacy_unstructured';
+
 export interface PerformedExerciseRecord {
   exerciseId: string;
   originalExerciseId?: string;
   name: string;
-  status: 'completed' | 'skipped' | 'replaced';
+  status: PerformedExerciseStatus;
   plannedSets?: number;
+  completedSets?: number;
   plannedReps?: string;
   actualCount?: number;
+  rpe?: number;
+  executionQuality?: 'clean' | 'solid' | 'compromised';
   isTimed?: boolean;
   wasReplaced?: boolean;
   activityType?: ActivityType;
@@ -482,6 +497,7 @@ export interface TrainingBalanceReport {
     singleActivity: number;
     restDays: number;
     skipped: number;
+    unconfirmedSessions: number;
     legacyWithoutDetails: number;
   };
   recentPainAlerts: string[];

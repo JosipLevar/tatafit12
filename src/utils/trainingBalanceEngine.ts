@@ -8,6 +8,7 @@ import {
   EquipmentId,
   EquipmentLimitationNotice,
   ExerciseMetadata,
+  PerformedExerciseRecord,
   PullingAuditSummary,
   SessionScale,
   TrainingBalanceReport,
@@ -127,13 +128,15 @@ export interface AnalyzedLogExecution {
   sessionWeight: number;
   exercises: ExtractedExerciseExecution[];
   isLegacyWithoutDetails: boolean;
+  /** True for v2 logs where zero individual exercises were confirmed (all unconfirmed/skipped). */
+  isUnconfirmedSession: boolean;
   /** Distinct domains genuinely trained by the actual completed exercises in this log. */
   activeDomains: Set<DevelopmentDomain>;
   /** True only when actual completed strength exercises qualify as meaningful strength work. */
   hasStrengthWork: boolean;
   /** Total strength-exercise work units in this log (excluding walking/pure cardio/pure recovery). */
   strengthUnits: number;
-  /** Per-domain share for this session (bounded 0..sessionWeight). */
+  /** Per-domain share for this session (bounded 0..sessionCeiling). */
   domainCredits: Partial<Record<DevelopmentDomain, number>>;
 }
 
@@ -146,8 +149,58 @@ function round2(val: number): number {
 }
 
 /**
- * Classifies a completed log's scale (full, abbreviated, micro, single_activity) strictly
- * from actual performed/completed data — never blindly from the planned title.
+ * Parses a conservative numeric reference per set from a plannedReps string (e.g. "10-12" -> 11, "30s" -> 30).
+ * Returns null if not reliably numeric so we never guess/invent target reps.
+ */
+function parseReferencePerSet(plannedReps?: string): number | null {
+  if (!plannedReps) return null;
+  const cleaned = plannedReps.toLowerCase().trim();
+  const rangeMatch = cleaned.match(/(\d+)\s*[-–]\s*(\d+)/);
+  if (rangeMatch) {
+    const lo = Number(rangeMatch[1]);
+    const hi = Number(rangeMatch[2]);
+    if (Number.isFinite(lo) && Number.isFinite(hi) && hi >= lo && lo > 0) {
+      return (lo + hi) / 2;
+    }
+  }
+  const singleMatch = cleaned.match(/(\d+)/);
+  if (singleMatch) {
+    const val = Number(singleMatch[1]);
+    if (Number.isFinite(val) && val > 0) {
+      return val;
+    }
+  }
+  return null;
+}
+
+function getRpeIntensityModifier(rpe?: number): number {
+  if (typeof rpe !== 'number' || Number.isNaN(rpe)) return 1.0;
+  if (rpe >= 9) return 1.15;
+  if (rpe >= 8) return 1.1;
+  if (rpe >= 7) return 1.0;
+  if (rpe >= 6) return 0.95;
+  return 0.85;
+}
+
+function getExecutionQualityModifier(
+  quality?: 'clean' | 'solid' | 'compromised',
+  painRating?: number
+): number {
+  let mod = 1.0;
+  if (quality === 'clean') mod = 1.08;
+  else if (quality === 'compromised') mod = 0.82;
+  if (typeof painRating === 'number' && painRating >= 4) {
+    mod = Math.min(mod, 0.9);
+  }
+  return mod;
+}
+
+/**
+ * Classifies a completed log's scale purely from ACTUALLY COMPLETED exercise count and mode —
+ * NEVER from workout title or plannedExerciseIds.length.
+ *
+ * IMPORTANT (Phase 2.1): `sessionWeight` is used ONLY as a gentle upper ceiling on whole-domain
+ * session equivalents (`domainCredits`), NOT as a multiplier that penalizes individual exercise doses.
  */
 export function classifySessionScale(log: WorkoutLog): {
   scale: SessionScale;
@@ -158,57 +211,139 @@ export function classifySessionScale(log: WorkoutLog): {
     ? performed.filter(p => p.status === 'completed').length
     : (log.completedExerciseIds || []).length;
 
-  const plannedCount =
-    (log.plannedExerciseIds && log.plannedExerciseIds.length > 0
-      ? log.plannedExerciseIds.length
-      : performed
-      ? performed.length
-      : completedCount) || 0;
+  const hasVerifiedCardioMetrics =
+    (log.type === 'walking_challenge' &&
+      typeof log.metrics?.actualSteps === 'number' &&
+      log.metrics.actualSteps > 0) ||
+    (log.type === 'running' &&
+      typeof log.metrics?.actualDistanceKm === 'number' &&
+      log.metrics.actualDistanceKm > 0);
+
+  if (completedCount === 0) {
+    if (hasVerifiedCardioMetrics) {
+      return { scale: 'full_session', sessionWeight: 1.0 };
+    }
+    return { scale: 'single_activity', sessionWeight: 0 };
+  }
 
   if (log.modeUsed === 'micro') {
-    return { scale: 'micro_session', sessionWeight: 0.45 };
+    // Gentle domain-session ceiling: 1 quality micro exercise <= 0.65, 2+ quality micro exercises <= 0.85
+    return {
+      scale: 'micro_session',
+      sessionWeight: completedCount >= 2 ? 0.85 : 0.65,
+    };
   }
 
-  if (plannedCount >= 3 && completedCount === 1) {
-    return { scale: 'single_activity', sessionWeight: 0.35 };
-  }
-
-  if (plannedCount >= 2 && completedCount > 0) {
-    const ratio = completedCount / plannedCount;
-    if (ratio < 0.35) {
-      return { scale: 'single_activity', sessionWeight: 0.35 };
+  if (completedCount === 1) {
+    if (
+      log.type === 'walking_challenge' ||
+      log.type === 'running' ||
+      log.type === 'shadow_boxing'
+    ) {
+      return { scale: 'full_session', sessionWeight: 1.0 };
     }
-    if (ratio < 0.75) {
-      return { scale: 'abbreviated_session', sessionWeight: 0.65 };
-    }
+    return { scale: 'single_activity', sessionWeight: 0.65 };
   }
 
-  if (completedCount === 1 && log.durationMinutes > 0 && log.durationMinutes <= 8) {
-    return { scale: 'micro_session', sessionWeight: 0.45 };
-  }
-
-  if (
-    completedCount === 1 &&
-    log.type !== 'walking_challenge' &&
-    log.type !== 'running' &&
-    log.type !== 'shadow_boxing'
-  ) {
-    return { scale: 'single_activity', sessionWeight: 0.45 };
-  }
-
-  if (log.durationMinutes > 0 && log.durationMinutes <= 8 && completedCount <= 2) {
-    return { scale: 'micro_session', sessionWeight: 0.45 };
+  if (completedCount === 2) {
+    return { scale: 'abbreviated_session', sessionWeight: 0.85 };
   }
 
   return { scale: 'full_session', sessionWeight: 1.0 };
 }
 
 /**
+ * Computes the program exposure dose for a single ACTUALLY COMPLETED exercise record.
+ * Primacy is given to real performed dose:
+ * - completed sets (fallback to plannedSets when status === 'completed'),
+ * - actual reps or duration (when logged),
+ * - RPE / intensity (exercise-level or session-level),
+ * - execution quality (when logged).
+ *
+ * Skipped / unconfirmed / replaced rows ALWAYS return 0.
+ * Program indicator only — NOT a validated physiological norm.
+ */
+export function computePerformedExerciseDose(
+  pe: PerformedExerciseRecord,
+  log: WorkoutLog,
+  meta: ExerciseMetadata
+): number {
+  if (pe.status !== 'completed') return 0;
+
+  const effectiveSets =
+    typeof pe.completedSets === 'number' && pe.completedSets > 0
+      ? pe.completedSets
+      : typeof pe.plannedSets === 'number' && pe.plannedSets > 0
+      ? pe.plannedSets
+      : undefined;
+
+  let setsFactor: number;
+  if (meta.activityType === 'cardio' && (effectiveSets === 1 || effectiveSets === undefined)) {
+    if (
+      pe.exerciseId === 'walk_morning' ||
+      pe.exerciseId === 'walk_afternoon' ||
+      pe.exerciseId === 'walk_evening'
+    ) {
+      setsFactor =
+        typeof pe.actualCount === 'number' && pe.actualCount > 0
+          ? clamp(pe.actualCount / 3500, 0.28, 0.85)
+          : 0.42;
+    } else if (pe.exerciseId === 'walk_micro_5min' || pe.exerciseId === 'run_micro_600m') {
+      setsFactor =
+        typeof pe.actualCount === 'number' && pe.actualCount > 0
+          ? clamp(pe.actualCount / 600, 0.35, 0.85)
+          : 0.45;
+    } else if (pe.exerciseId === 'run_main_distance') {
+      if (typeof log.metrics?.actualDistanceKm === 'number' && log.metrics.actualDistanceKm > 0) {
+        setsFactor = clamp(log.metrics.actualDistanceKm / 1.3, 0.65, 1.35);
+      } else if (typeof pe.actualCount === 'number' && pe.actualCount > 0) {
+        setsFactor = clamp(pe.actualCount / 1300, 0.65, 1.35);
+      } else {
+        setsFactor = 1.0;
+      }
+    } else {
+      setsFactor = 0.85;
+    }
+  } else {
+    setsFactor =
+      effectiveSets !== undefined ? clamp(effectiveSets / 3, 0.4, 1.35) : 0.9;
+  }
+
+  // Gentle volume adjustment when actual reps/duration is explicitly logged
+  let volumeMod = 1.0;
+  if (
+    meta.activityType !== 'cardio' &&
+    typeof pe.actualCount === 'number' &&
+    pe.actualCount > 0
+  ) {
+    const refPerSet = parseReferencePerSet(pe.plannedReps);
+    const setsForRef = effectiveSets ?? 3;
+    if (refPerSet !== null) {
+      // Compare against expected total across sets; if actualCount looks like per-set or total, handle conservatively
+      const expectedTotal = refPerSet * setsForRef;
+      const ratio =
+        pe.actualCount < refPerSet * 1.4 && setsForRef >= 2 && pe.actualCount >= refPerSet * 0.6
+          ? pe.actualCount / refPerSet
+          : pe.actualCount / expectedTotal;
+      volumeMod = clamp(0.65 + ratio * 0.35, 0.72, 1.22);
+    } else if (pe.isTimed) {
+      // Timed fallback around 90s total work (e.g. 3x30s)
+      volumeMod = clamp(0.75 + (pe.actualCount / 90) * 0.25, 0.75, 1.2);
+    }
+  }
+
+  const intensityMod = getRpeIntensityModifier(pe.rpe ?? log.rpe);
+  const qualityMod = getExecutionQualityModifier(pe.executionQuality, log.painRating);
+
+  return round2(clamp(setsFactor * volumeMod * intensityMod * qualityMod, 0.25, 1.65));
+}
+
+/**
  * Extracts strictly the ACTUALLY PERFORMED exercises from a completed WorkoutLog.
- * - Schema v2: uses performedExercises where status === 'completed' (skipped exercises -> 0;
+ * - Schema v2: uses performedExercises where status === 'completed' (skipped/unconfirmed -> 0;
  *   replaced exercises -> replacement exercise metadata!).
- * - Legacy v1: uses completedExerciseIds conservatively without fabricating rep counts.
- * - Empty legacy logs: never invents muscle groups from the workout title!
+ * - Legacy v1: uses completedExerciseIds conservatively without fabricating rep counts or RPE.
+ * - Empty/unconfirmed logs: NEVER invents muscle groups from the workout title or planned exercise list!
  */
 export function analyzeCompletedLogExecution(
   log: WorkoutLog,
@@ -219,55 +354,22 @@ export function analyzeCompletedLogExecution(
   if (daysAgo < 0) return null; // Ignore any future-dated logs relative to asOfDate
 
   const { scale, sessionWeight } = classifySessionScale(log);
-  const intensityFactor =
-    typeof log.rpe === 'number'
-      ? log.rpe >= 8
-        ? 1.12
-        : log.rpe <= 5
-        ? 0.85
-        : 1.0
-      : 1.0;
+  const intensityFactor = getRpeIntensityModifier(log.rpe);
 
   const extracted: ExtractedExerciseExecution[] = [];
   let isLegacyWithoutDetails = false;
+  let isUnconfirmedSession = false;
 
-  if (Array.isArray(log.performedExercises) && log.performedExercises.length > 0) {
-    const completedRows = log.performedExercises.filter(pe => pe.status === 'completed');
+  const hasStructuredPerformed = Array.isArray(log.performedExercises) && log.performedExercises.length > 0;
+
+  if (hasStructuredPerformed) {
+    const completedRows = log.performedExercises!.filter(pe => pe.status === 'completed');
+    if (completedRows.length === 0) {
+      isUnconfirmedSession = true;
+    }
     for (const pe of completedRows) {
       const meta = getExerciseMetadata(pe.exerciseId);
-      let baseSetFactor: number;
-      if (meta.activityType === 'cardio' && (pe.plannedSets === 1 || pe.plannedSets === undefined)) {
-        if (scale === 'micro_session') {
-          baseSetFactor = 0.45;
-        } else if (
-          pe.exerciseId === 'walk_morning' ||
-          pe.exerciseId === 'walk_afternoon' ||
-          pe.exerciseId === 'walk_evening'
-        ) {
-          baseSetFactor = 0.42;
-        } else if (
-          pe.exerciseId === 'run_main_distance' &&
-          typeof log.metrics?.actualDistanceKm === 'number' &&
-          log.metrics.actualDistanceKm > 0
-        ) {
-          baseSetFactor = clamp(log.metrics.actualDistanceKm / 1.3, 0.75, 1.35);
-        } else {
-          baseSetFactor = 1.0;
-        }
-      } else {
-        baseSetFactor =
-          typeof pe.plannedSets === 'number' && pe.plannedSets > 0
-            ? clamp(pe.plannedSets / 3, 0.35, 1.45)
-            : scale === 'micro_session'
-            ? 0.5
-            : 1.0;
-      }
-
-      if (scale === 'micro_session') {
-        baseSetFactor = Math.min(baseSetFactor, 0.55);
-      }
-
-      const doseFactor = round2(baseSetFactor * intensityFactor);
+      const doseFactor = computePerformedExerciseDose(pe, log, meta);
       const actualCount =
         typeof pe.actualCount === 'number' && pe.actualCount > 0 ? pe.actualCount : null;
 
@@ -276,12 +378,16 @@ export function analyzeCompletedLogExecution(
         meta,
         doseFactor,
         actualCount,
-        hasVerifiedVolume: actualCount !== null || typeof pe.plannedSets === 'number',
+        hasVerifiedVolume:
+          actualCount !== null ||
+          typeof pe.completedSets === 'number' ||
+          typeof pe.plannedSets === 'number',
       });
     }
   } else if (Array.isArray(log.completedExerciseIds) && log.completedExerciseIds.length > 0) {
-    const conservativeDose =
-      scale === 'micro_session' ? 0.5 : scale === 'single_activity' ? 0.65 : 0.85;
+    // Legacy v1 log without performedExercises: conservative dose independent of planned count,
+    // never inventing rep/set numbers.
+    const conservativeDose = 0.85;
     for (const exId of log.completedExerciseIds) {
       const meta = getExerciseMetadata(exId);
       extracted.push({
@@ -293,9 +399,15 @@ export function analyzeCompletedLogExecution(
       });
     }
   } else {
-    isLegacyWithoutDetails = true;
-    // Only if verified cardio metrics (steps or distance) exist on an old cardio log,
-    // credit aerobic_conditioning conservatively; NEVER fabricate strength muscle volume from a title!
+    isLegacyWithoutDetails = log.schemaVersion !== 2;
+    if (log.schemaVersion === 2) {
+      isUnconfirmedSession = true;
+    }
+  }
+
+  // Only if ZERO individual exercises were confirmed, allow verified cardio metrics (steps/distance)
+  // to credit aerobic_conditioning honestly — NEVER fabricate strength/muscle volume from a title!
+  if (extracted.length === 0) {
     const hasVerifiedWalking =
       log.type === 'walking_challenge' &&
       typeof log.metrics?.actualSteps === 'number' &&
@@ -307,7 +419,7 @@ export function analyzeCompletedLogExecution(
 
     if (hasVerifiedWalking) {
       const meta = getExerciseMetadata('walk_morning');
-      const stepFactor = clamp((log.metrics!.actualSteps! / 10000), 0.35, 1.25);
+      const stepFactor = clamp(log.metrics!.actualSteps! / 10000, 0.35, 1.25);
       extracted.push({
         exerciseId: 'walk_morning',
         meta,
@@ -317,7 +429,7 @@ export function analyzeCompletedLogExecution(
       });
     } else if (hasVerifiedRunning) {
       const meta = getExerciseMetadata('run_main_distance');
-      const distFactor = clamp(log.metrics!.actualDistanceKm! / 1.5, 0.45, 1.4);
+      const distFactor = clamp(log.metrics!.actualDistanceKm! / 1.3, 0.55, 1.4);
       extracted.push({
         exerciseId: 'run_main_distance',
         meta,
@@ -436,6 +548,7 @@ export function analyzeCompletedLogExecution(
     sessionWeight,
     exercises: extracted,
     isLegacyWithoutDetails,
+    isUnconfirmedSession,
     activeDomains,
     hasStrengthWork: strengthUnits >= 0.75,
     strengthUnits: round2(strengthUnits),
@@ -478,7 +591,7 @@ function getPullEquipmentLimitations(ownedEquipment: EquipmentId[]): {
       category: 'vertical_pull',
       labelHr: 'Vertikalno povlačenje (lat)',
       noteHr:
-        'Bez šipke za zgibove, karika ili otvorene elastične trake vertikalno povlačenje snage nije potpuno dostupno kod kuće. Označeno kao ograničenje opreme (ne predlažu se neizvedivi zgibovi).',
+        'Bez šipke za zgibove, karika ili sigurnog gornjeg sidrišta za jaču traku, pravo vertikalno povlačenje snage nije dostupno kod kuće (otvorena lagana traka bez sidrišta služi za kontrolu lopatica, ne kao ekvivalent zgibova). Označeno kao ograničenje opreme.',
     });
   }
 
@@ -512,6 +625,7 @@ export function computeTrainingBalance(
     singleActivity: 0,
     restDays: 0,
     skipped: 0,
+    unconfirmedSessions: 0,
     legacyWithoutDetails: 0,
   };
 
@@ -537,7 +651,9 @@ export function computeTrainingBalance(
       if (analyzed) {
         analyzedCompleted.push(analyzed);
         if (daysAgo <= 6) {
-          if (analyzed.isLegacyWithoutDetails) {
+          if (analyzed.isUnconfirmedSession && analyzed.exercises.length === 0) {
+            sessionBreakdown7d.unconfirmedSessions += 1;
+          } else if (analyzed.isLegacyWithoutDetails) {
             sessionBreakdown7d.legacyWithoutDetails += 1;
           } else if (analyzed.sessionScale === 'full_session') {
             sessionBreakdown7d.full += 1;
@@ -734,17 +850,17 @@ export function computeTrainingBalance(
     const isPullCat =
       cfg.category === 'horizontal_pull' || cfg.category === 'vertical_pull';
 
+    // Program management thresholds (program indicators, NOT scientific physiological norms).
+    // For pulling categories (horizontal_pull / vertical_pull), status is evaluated strictly
+    // against TRUE pulling strength (`truePullingUnits7d`) so scapular control can never inflate it to 'balanced'.
+    const statusBasisUnits = isPullCat ? round2(bucket.truePullingUnits7d) : workUnits7d;
+
     let status: CategoryCoverageStatus;
-    if (isPullCat && bucket.truePullingUnits7d < 0.45) {
-      status = bucket.truePullingUnits7d === 0 && daysSince === null ? 'neglected' : 'underrepresented';
-      if (daysSince === null || daysSince >= 7) {
-        status = 'neglected';
-      }
-    } else if (workUnits7d >= cfg.highThreshold7d) {
+    if (statusBasisUnits >= cfg.highThreshold7d) {
       status = 'high_recent';
-    } else if (workUnits7d >= cfg.targetUnits7d * 0.7) {
+    } else if (statusBasisUnits >= cfg.targetUnits7d * 0.7) {
       status = 'balanced';
-    } else if (workUnits7d > 0.15 || (daysSince !== null && daysSince < 7)) {
+    } else if (statusBasisUnits > 0.15 || (daysSince !== null && daysSince < 7)) {
       status = 'underrepresented';
     } else {
       status = 'neglected';

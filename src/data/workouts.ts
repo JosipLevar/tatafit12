@@ -1930,21 +1930,21 @@ const ALTERNATIVE_EXERCISE_POOL: PoolExerciseTemplate[] = [
   },
   {
     familyKey: 'band_overhead_pull_apart',
-    categories: ['upper_back'],
+    categories: ['upper_back', 'mobility'],
     build: (base) => ({
       id: `${base.id}_alt_band_overhead_pull_apart`,
-      name: 'Vertikalno povlačenje trake iznad glave (Band Lat Pulldown)',
-      croatianName: 'Povlačenje otvorene trake iznad glave prema prsima (12-15 pon.)',
+      name: 'Razvlačenje trake iznad glave (Overhead Band Pull-Apart)',
+      croatianName: 'Razvlačenje otvorene trake iznad glave za lopatice (12-15 pon.)',
       sets: base.sets,
       reps: '12-15 ponavljanja',
       targetCount: 15,
       tempo: '2s spuštanje laktova prema rebrima, 2s zadrška, 3s gore',
       restSeconds: base.restSeconds || 45,
       description:
-        'Stani ili sjedi uspravno sa stisnutim trbuhom. Drži otvorenu elastičnu traku iznad glave uz laganu napetost, povlači laktove prema dolje i uz tijelo (lat pulldown putanja) dok traka ne prođe ispred gornjih prsa bez izvijanja lumbalnog dijela.',
+        'Stani ili sjedi uspravno sa stisnutim trbuhom. Drži otvorenu elastičnu traku iznad glave u obje ruke (bez sidrišta), razvlači je u stranu i spuštaj laktove prema dolje ispred prsa bez izvijanja lumbalnog dijela.',
       backFriendlyTip:
-        'Cilja vertikalno povlačenje i donji trapez bez šipke za zgibove, uz neutralnu kralježnicu.',
-      targetMuscles: ['Latissimus', 'Donji trapez', 'Stražnje rame', 'Biceps'],
+        'Sigurna kućna vježba bez sidrišta za kontrolu lopatica i donji trapez (nije zamjena za puno vertikalno povlačenje na šipci).',
+      targetMuscles: ['Donji trapez', 'Stražnje rame', 'Romboidi', 'Torakalna kontrola'],
     }),
   },
   {
@@ -1952,17 +1952,17 @@ const ALTERNATIVE_EXERCISE_POOL: PoolExerciseTemplate[] = [
     categories: ['upper_back', 'mobility'],
     build: (base) => ({
       id: `${base.id}_alt_band_face_pull`,
-      name: 'Band Face Pull (Vanjska rotacija i povlačenje prema licu)',
-      croatianName: 'Face Pull otvorenom trakom za stražnje rame i lopatice (15 pon.)',
+      name: 'Band Face Pull (Zahtijeva sigurno sidrište)',
+      croatianName: 'Face Pull trakom na fiksnom sidrištu (15 pon.)',
       sets: base.sets,
       reps: '15 ponavljanja',
       targetCount: 15,
       tempo: '2s povlačenje prema čelu uz vanjsku rotaciju, 2s stisak',
       restSeconds: base.restSeconds || 40,
       description:
-        'Drži otvorenu elastičnu traku ispred sebe (ili sidrište oko stabilnog stupa/kvake) i povlači krajeve prema ušima/čelu tako da palčevi pokazuju unazad i laktovi ostanu u visini ramena.',
+        'Usidri otvorenu traku na provjereno fiksno sidrište (door anchor ili stabilni stup) u visini lica i povlači krajeve prema ušima/čelu tako da palčevi pokazuju unazad i laktovi ostanu u visini ramena.',
       backFriendlyTip:
-        'Izvanredna vježba za zdravlje rotatorne manšete, stražnje rame i protutežu sklekovima.',
+        'Izvoditi isključivo uz sigurno sidrište. Bez sidrišta koristiti Band Pull-Apart.',
       targetMuscles: ['Stražnje rame', 'Vanjski rotatori ramena', 'Romboidi', 'Srednji trapez'],
     }),
   },

@@ -52,6 +52,7 @@ export const ALL_TOGGLEABLE_EQUIPMENT_IDS: EquipmentId[] = [
   'pullup_bar',
   'bench',
   'gymnastic_rings',
+  'band_anchor',
 ];
 
 export const EQUIPMENT_CATALOG: EquipmentCatalogItem[] = [
@@ -80,7 +81,7 @@ export const EQUIPMENT_CATALOG: EquipmentCatalogItem[] = [
     id: 'light_open_band',
     name: 'Light Open Resistance Band',
     croatianName: 'Otvorena elastična traka (mali otpor)',
-    description: 'Pull-apart, face pull, kontrolirano veslanje, aktivacija lopatica i ruku.',
+    description: 'Pull-apart, kontrolirano sjedeće veslanje preko stopala, biceps pregib i kontrola lopatica (bez sidrišta).',
     defaultOwned: true,
   },
   {
@@ -130,6 +131,13 @@ export const EQUIPMENT_CATALOG: EquipmentCatalogItem[] = [
     name: 'Training Bench',
     croatianName: 'Klupa za vježbanje',
     description: 'Otključava stabilno povišenje za veslanja, potiske i step-up varijante.',
+    defaultOwned: false,
+  },
+  {
+    id: 'band_anchor',
+    name: 'Secure Band Anchor (Door Anchor / Sturdy Post)',
+    croatianName: 'Sigurno sidrište za traku (door anchor / stabilni stup)',
+    description: 'Otključava sigurni Face Pull i usidrena povlačenja bez rizika proklizavanja trake.',
     defaultOwned: false,
   },
 ];
@@ -1769,7 +1777,7 @@ export const EXERCISE_METADATA_REGISTRY: Record<string, ExerciseMetadata> = {
   }),
 
   // =========================================================================
-  // 16. STANDARDIZED ALTERNATIVES + LIGHT OPEN BAND EXERCISES (OWNED GEAR!)
+  // 16. STANDARDIZED ALTERNATIVES + LIGHT OPEN BAND EXERCISES (ANCHOR-AUDITED)
   // =========================================================================
   band_seated_row: meta('band_seated_row', {
     canonicalFamily: 'band_row',
@@ -1786,12 +1794,18 @@ export const EXERCISE_METADATA_REGISTRY: Record<string, ExerciseMetadata> = {
     pullClassification: 'pulling_strength',
     requiredEquipment: ['light_open_band'],
     optionalEquipment: ['yoga_mat'],
+    requiresAnchor: false,
     difficultyLevel: 'beginner',
     recommendedSets: '3-4',
     recommendedRepsOrDuration: '15-20 sporih ponavljanja (2s pauza na kraju)',
     regressions: ['band_pull_apart', 'iso_towel_row_upper_back'],
     progressions: ['equip_heavy_band_row', 'equip_pullup_bar_inverted_row'],
-    specialNotes: 'Dinamičko horizontalno povlačenje s otvorenom elastičnom trakom (skrati hvat za jači otpor + 2s vršna kontrakcija).',
+    specialNotes:
+      'Izvedivo bez vanjskog sidrišta: u sjedu prebaci sredinu otvorene trake preko sredine stopala (svod stopala / tenisice) i povlači laktove uz rebra. Broji se kao pravo horizontalno povlačenje snage.',
+    limitations: [
+      'Držati stopala u dorzifleksiji (prsti prema sebi) ili u tenisicama i namotati traku preko sredine stopala da ne sklizne.',
+      'Lagana otvorena traka ima gornju granicu otpora — za jaču progresiju snage povlačenja koristi kraći hvat, spor tempo i pauzu u kontrakciji ili jaču opremu u budućnosti.',
+    ],
   }),
 
   band_pull_apart: meta('band_pull_apart', {
@@ -1805,12 +1819,14 @@ export const EXERCISE_METADATA_REGISTRY: Record<string, ExerciseMetadata> = {
     activityType: 'strength',
     pullClassification: 'scapular_control',
     requiredEquipment: ['light_open_band'],
+    requiresAnchor: false,
     difficultyLevel: 'beginner',
     recommendedSets: '3',
     recommendedRepsOrDuration: '15-20 kontroliranih ponavljanja',
     regressions: ['core_wall_angels_pair'],
-    progressions: ['band_face_pull', 'band_seated_row'],
-    specialNotes: 'Idealno za otvorenu traku malog otpora; primarno kontrola lopatica i stražnje rame.',
+    progressions: ['band_seated_row'],
+    specialNotes:
+      'Potpuno sigurno bez sidrišta (drži se izravno u obje ruke ispred prsa). Primarno kontrola lopatica i stražnje rame — ne broji se kao puna snaga povlačenja.',
     isResilienceSupport: true,
   }),
 
@@ -1818,44 +1834,56 @@ export const EXERCISE_METADATA_REGISTRY: Record<string, ExerciseMetadata> = {
     canonicalFamily: 'band_face_pull',
     primaryCategory: 'shoulder_stability',
     secondaryCategories: [
-      { category: 'horizontal_pull', weight: 0.45 },
+      { category: 'horizontal_pull', weight: 0.35 },
       { category: 'elbow_flexion', weight: 0.2 },
     ],
-    developmentDomains: ['strength_muscular', 'spine_thoracic_resilience'],
-    movementPattern: 'horizontal_pull',
+    developmentDomains: ['spine_thoracic_resilience', 'strength_muscular'],
+    movementPattern: 'scapular_stabilization',
     primaryMuscles: ['Stražnje rame', 'Vanjski rotatori ramena', 'Srednji trapez'],
     secondaryMuscles: ['Romboidi', 'Biceps'],
     activityType: 'strength',
     pullClassification: 'scapular_control',
-    requiredEquipment: ['light_open_band'],
+    requiredEquipment: ['light_open_band', 'band_anchor'],
+    requiresAnchor: true,
     difficultyLevel: 'beginner',
     recommendedSets: '3',
     recommendedRepsOrDuration: '15-18 ponavljanja',
-    regressions: ['band_pull_apart'],
+    regressions: ['band_pull_apart', 'back_trap_raise'],
     progressions: ['band_seated_row'],
-    specialNotes: 'Odlično za zdravlje ramena, vanjsku rotaciju i balans nakon potisaka.',
+    specialNotes:
+      'ZAHTIJEVA SIGURNO SIDRIŠTE (door anchor / stabilni stup) u visini prsa/lica. Bez sidrišta se ne preporučuje; sigurna alternativa bez sidrišta je Band Pull-Apart. Broji se kao kontrola lopatica i vanjska rotacija.',
+    limitations: [
+      'Zahtijeva fiksno, provjereno sidrište (door anchor ili stabilni stup) — nikada ne kačiti na nesigurne kvake zbog rizika proklizavanja trake prema licu.',
+    ],
+    isResilienceSupport: true,
   }),
 
   band_overhead_pull_apart: meta('band_overhead_pull_apart', {
-    canonicalFamily: 'band_lat_pulldown',
-    primaryCategory: 'vertical_pull',
+    canonicalFamily: 'band_overhead_pull_apart',
+    primaryCategory: 'shoulder_stability',
     secondaryCategories: [
-      { category: 'shoulder_stability', weight: 0.6 },
+      { category: 'vertical_pull', weight: 0.45 },
       { category: 'spine_thoracic_mobility', weight: 0.25 },
     ],
-    developmentDomains: ['strength_muscular', 'spine_thoracic_resilience'],
-    movementPattern: 'vertical_pull',
-    primaryMuscles: ['Latissimus dorsi', 'Donji trapez', 'Teres major'],
-    secondaryMuscles: ['Romboidi', 'Stražnje rame'],
+    developmentDomains: ['spine_thoracic_resilience', 'strength_muscular'],
+    movementPattern: 'scapular_stabilization',
+    primaryMuscles: ['Donji trapez', 'Stražnje rame', 'Romboidi'],
+    secondaryMuscles: ['Latissimus dorsi', 'Torakalni ekstenzori'],
     activityType: 'strength',
-    pullClassification: 'pulling_strength',
+    pullClassification: 'scapular_control',
     requiredEquipment: ['light_open_band'],
+    requiresAnchor: false,
     difficultyLevel: 'beginner',
     recommendedSets: '3',
-    recommendedRepsOrDuration: '12-16 sporih ponavljanja (spuštanje trake do prsa)',
-    regressions: ['core_wall_angels_pair'],
+    recommendedRepsOrDuration: '12-16 sporih ponavljanja (spuštanje trake prema prsima)',
+    regressions: ['core_wall_angels_pair', 'band_pull_apart'],
     progressions: ['equip_pullup_bar_pullup'],
-    specialNotes: 'Kućno vertikalno povlačenje s otvorenom trakom bez šipke — spuštaj laktove prema rebrima uz aktivni stisak latisimusa.',
+    specialNotes:
+      'Izvedivo bez sidrišta (otvorena traka se drži u obje ruke iznad glave). Budući da bez gornjeg sidrišta nema pravog vertikalnog otpora prema gore, ova vježba pripada kontroli lopatica (scapular_control), a NE punoj snazi vertikalnog povlačenja.',
+    limitations: [
+      'Bez gornjeg sidrišta ili šipke za zgibove služi za aktivaciju donjeg trapeza i položaj lopatica, ne kao puna zamjena za vertikalno povlačenje snage.',
+    ],
+    isResilienceSupport: true,
   }),
 
   band_biceps_curl: meta('band_biceps_curl', {
@@ -1869,12 +1897,14 @@ export const EXERCISE_METADATA_REGISTRY: Record<string, ExerciseMetadata> = {
     activityType: 'strength',
     pullClassification: 'none',
     requiredEquipment: ['light_open_band'],
+    requiresAnchor: false,
     difficultyLevel: 'beginner',
     recommendedSets: '3',
     recommendedRepsOrDuration: '15-20 sporih ponavljanja (3s spuštanje)',
     regressions: ['upper_towel_biceps_curl'],
     progressions: ['equip_db_one_arm_row'],
-    specialNotes: 'Stani jednim ili oba stopala na sredinu otvorene trake za doziranje otpora.',
+    specialNotes:
+      'Izvedivo bez vanjskog sidrišta: stani punim stopalima čvrsto na sredinu otvorene trake na podlozi/podu i pregibaj podlaktice. Broji se kao izolacija pregiba lakta (elbow_flexion), ne kao povlačenje leđa.',
   }),
 
   // =========================================================================
@@ -2618,7 +2648,13 @@ function inferFallbackMetadata(exercise: ExerciseItem | string): ExerciseMetadat
   if (text.includes('band') && (text.includes('row') || text.includes('veslanj'))) {
     return { ...EXERCISE_METADATA_REGISTRY.band_seated_row, id };
   }
-  if (text.includes('pull-apart') || text.includes('pull apart') || text.includes('face pull')) {
+  if (text.includes('face pull') || text.includes('face_pull')) {
+    return { ...EXERCISE_METADATA_REGISTRY.band_face_pull, id };
+  }
+  if (text.includes('overhead') && (text.includes('pull-apart') || text.includes('pull apart') || text.includes('band'))) {
+    return { ...EXERCISE_METADATA_REGISTRY.band_overhead_pull_apart, id };
+  }
+  if (text.includes('pull-apart') || text.includes('pull apart')) {
     return { ...EXERCISE_METADATA_REGISTRY.band_pull_apart, id };
   }
   if (text.includes('y-t-w') || text.includes('ytw') || text.includes('y_t_w') || text.includes('y-w') || text.includes('w-t') || text.includes('cobra') || text.includes('wall angel') || text.includes('lopatic')) {
@@ -2779,6 +2815,10 @@ export function isExerciseCompatibleWithEquipment(
       : 'requiredEquipment' in exerciseOrMeta
       ? exerciseOrMeta
       : getExerciseMetadata(exerciseOrMeta);
+
+  if (metaObj.requiresAnchor && !effectiveSet.has('band_anchor')) {
+    return false;
+  }
 
   return metaObj.requiredEquipment.every(eq => effectiveSet.has(eq));
 }
