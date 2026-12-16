@@ -264,6 +264,10 @@ export function sanitizeWorkoutLogForFirestore(
             ? clampNum(item.rpe, 1, 10, 7)
             : undefined,
         executionQuality: safeQuality,
+        painRating:
+          typeof item.painRating === 'number' && !Number.isNaN(item.painRating)
+            ? clampNum(item.painRating, 1, 5, 1)
+            : undefined,
         isTimed: typeof item.isTimed === 'boolean' ? item.isTimed : undefined,
         wasReplaced: typeof item.wasReplaced === 'boolean' ? item.wasReplaced : undefined,
         activityType: item.activityType ? String(item.activityType).slice(0, 24) : undefined,
@@ -329,6 +333,9 @@ export function deserializeWorkoutLogFromFirestore(d: Record<string, unknown>): 
             : {}),
           ...(typeof raw.rpe === 'number' && !Number.isNaN(raw.rpe) ? { rpe: raw.rpe } : {}),
           ...(safeQuality ? { executionQuality: safeQuality } : {}),
+          ...(typeof raw.painRating === 'number' && !Number.isNaN(raw.painRating)
+            ? { painRating: raw.painRating }
+            : {}),
           ...(typeof raw.isTimed === 'boolean' ? { isTimed: raw.isTimed } : {}),
           ...(typeof raw.wasReplaced === 'boolean' ? { wasReplaced: raw.wasReplaced } : {}),
           ...(typeof raw.activityType === 'string'

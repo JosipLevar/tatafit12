@@ -254,6 +254,15 @@ export type WorkoutLoggingCompleteness =
   | 'no_confirmed_exercises'
   | 'legacy_unstructured';
 
+export interface ExerciseExecutionFeedback {
+  /** Explicitly selected per-exercise RPE (1–10); undefined when user did not rate this exercise. */
+  rpe?: number;
+  /** Explicitly selected execution quality; undefined when user did not rate this exercise. */
+  executionQuality?: 'clean' | 'solid' | 'compromised';
+  /** Explicitly confirmed per-exercise pain/discomfort rating (1 = pain-free, 2 = mild, 3+ = discomfort); undefined when not confirmed. */
+  painRating?: number;
+}
+
 export interface PerformedExerciseRecord {
   exerciseId: string;
   originalExerciseId?: string;
@@ -265,6 +274,8 @@ export interface PerformedExerciseRecord {
   actualCount?: number;
   rpe?: number;
   executionQuality?: 'clean' | 'solid' | 'compromised';
+  /** Explicitly confirmed per-exercise pain/discomfort rating (1–5); NEVER inferred from session default 1. */
+  painRating?: number;
   isTimed?: boolean;
   wasReplaced?: boolean;
   activityType?: ActivityType;

@@ -76,6 +76,8 @@ function makeVerifiedCompletedLog(
     painRating?: number;
     difficulty?: 'too_easy' | 'just_right' | 'too_hard';
     rpe?: number;
+    exerciseRpe?: number;
+    exercisePainRating?: number;
     executionQuality?: 'clean' | 'solid' | 'compromised';
     soreAreas?: string[];
     exerciseReplacements?: Record<string, ExerciseItem>;
@@ -112,7 +114,25 @@ function makeVerifiedCompletedLog(
     }
   }
 
-  const built = buildReliableWorkoutLog({
+  const exerciseFeedback: Record<
+    string,
+    { rpe?: number; executionQuality?: 'clean' | 'solid' | 'compromised'; painRating?: number }
+  > = {};
+  if (
+    opts.exerciseRpe !== undefined ||
+    opts.executionQuality !== undefined ||
+    opts.exercisePainRating !== undefined
+  ) {
+    for (const id of targetIds) {
+      exerciseFeedback[id] = {
+        ...(opts.exerciseRpe !== undefined ? { rpe: opts.exerciseRpe } : {}),
+        ...(opts.executionQuality !== undefined ? { executionQuality: opts.executionQuality } : {}),
+        ...(opts.exercisePainRating !== undefined ? { painRating: opts.exercisePainRating } : {}),
+      };
+    }
+  }
+
+  return buildReliableWorkoutLog({
     dateKey,
     plannedWorkout: planned,
     activeWorkout: active,
@@ -133,15 +153,8 @@ function makeVerifiedCompletedLog(
       ...(opts.omitRpe ? {} : { rpe: opts.rpe ?? 7 }),
       ...(opts.soreAreas ? { metrics: { soreAreas: opts.soreAreas } } : {}),
     },
+    ...(Object.keys(exerciseFeedback).length > 0 ? { exerciseFeedback } : {}),
   });
-
-  if (opts.executionQuality && Array.isArray(built.performedExercises)) {
-    built.performedExercises = built.performedExercises.map(rec =>
-      rec.status === 'completed' ? { ...rec, executionQuality: opts.executionQuality } : rec
-    );
-  }
-
-  return built;
 }
 
 describe('Phase 3 — 1 & 2: Rolling Strength Program A / B / C / D Structure & Optionality', () => {
@@ -383,21 +396,51 @@ describe('Phase 3 — 6, 7 & 8: Split Mobility Programs, ID Preservation & Jeffe
     const evalPain = evaluateExerciseProgression(jc, [painLog], '2026-12-16');
     assert.equal(evalPain.action, 'hold_or_regress');
 
-    // 2 pain-free sessions -> NOT enough yet (requires >= 3 spanning >= 14 days)
-    const clean1 = makeVerifiedCompletedLog('spine_thoracic', '2026-12-01', { painRating: 1, rpe: 5.5 });
-    const clean2 = makeVerifiedCompletedLog('spine_thoracic', '2026-12-08', { painRating: 1, rpe: 6 });
+    // 2 verified pain-free sessions -> NOT enough yet (requires >= 3 spanning >= 14 days)
+    const clean1 = makeVerifiedCompletedLog('spine_thoracic', '2026-12-01', {
+      painRating: 1,
+      exerciseRpe: 5.5,
+      executionQuality: 'clean',
+      exercisePainRating: 1,
+    });
+    const clean2 = makeVerifiedCompletedLog('spine_thoracic', '2026-12-08', {
+      painRating: 1,
+      exerciseRpe: 6,
+      executionQuality: 'clean',
+      exercisePainRating: 1,
+    });
     const evalTwo = evaluateExerciseProgression(jc, [clean1, clean2], '2026-12-16');
     assert.equal(evalTwo.action, 'maintain');
 
-    // 3 pain-free low-RPE sessions within only 6 days -> still maintain (needs >= 14 days span)
-    const cleanClose1 = makeVerifiedCompletedLog('spine_thoracic', '2026-12-10', { painRating: 1, rpe: 5.5 });
-    const cleanClose2 = makeVerifiedCompletedLog('spine_thoracic', '2026-12-12', { painRating: 1, rpe: 5.5 });
-    const cleanClose3 = makeVerifiedCompletedLog('spine_thoracic', '2026-12-15', { painRating: 1, rpe: 6 });
+    // 3 verified pain-free low-RPE sessions within only 6 days -> still maintain (needs >= 14 days span)
+    const cleanClose1 = makeVerifiedCompletedLog('spine_thoracic', '2026-12-10', {
+      painRating: 1,
+      exerciseRpe: 5.5,
+      executionQuality: 'clean',
+      exercisePainRating: 1,
+    });
+    const cleanClose2 = makeVerifiedCompletedLog('spine_thoracic', '2026-12-12', {
+      painRating: 1,
+      exerciseRpe: 5.5,
+      executionQuality: 'solid',
+      exercisePainRating: 1,
+    });
+    const cleanClose3 = makeVerifiedCompletedLog('spine_thoracic', '2026-12-15', {
+      painRating: 1,
+      exerciseRpe: 6,
+      executionQuality: 'clean',
+      exercisePainRating: 1,
+    });
     const evalClose = evaluateExerciseProgression(jc, [cleanClose1, cleanClose2, cleanClose3], '2026-12-16');
     assert.equal(evalClose.action, 'maintain');
 
-    // 3 pain-free low-RPE sessions spanning >= 14 days -> conservative tempo/breath refinement (never load increase)
-    const clean3 = makeVerifiedCompletedLog('spine_thoracic', '2026-12-15', { painRating: 1, rpe: 6 });
+    // 3 verified pain-free low-RPE sessions spanning >= 14 days -> conservative tempo/breath refinement (never load increase)
+    const clean3 = makeVerifiedCompletedLog('spine_thoracic', '2026-12-15', {
+      painRating: 1,
+      exerciseRpe: 6,
+      executionQuality: 'clean',
+      exercisePainRating: 1,
+    });
     const evalReady = evaluateExerciseProgression(jc, [clean1, clean2, clean3], '2026-12-16');
     assert.equal(evalReady.action, 'small_progression');
     assert.match(evalReady.suggestionHr, /bez dodavanja opterećenja|tempo|kontrole/i);
@@ -605,11 +648,12 @@ describe('Phase 3 — 11, 12, 13 & 14: Evidence Integrity, Replacements, Progres
     const evalHard = evaluateExerciseProgression('band_seated_row', [logHard], '2026-12-16');
     assert.equal(evalHard.action, 'hold_or_regress');
 
-    // Clean, pain-free, controlled RPE <= 7.5 with verified volume -> earned small_progression
+    // Clean, pain-free, controlled exercise-level RPE <= 7.5 with verified volume -> earned small_progression
     const logClean = makeVerifiedCompletedLog('strength_b', '2026-12-14', {
-      rpe: 7,
+      exerciseRpe: 7,
       difficulty: 'just_right',
       painRating: 1,
+      exercisePainRating: 1,
       executionQuality: 'clean',
     });
     const evalClean = evaluateExerciseProgression('band_seated_row', [logClean], '2026-12-16');

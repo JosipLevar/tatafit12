@@ -387,7 +387,7 @@ export function classifyActualStrengthSlot(
 export function computeStrengthQueueState(
   workoutLogs: WorkoutLog[],
   asOfDate: string,
-  balanceReport?: TrainingBalanceReport
+  _balanceReport?: TrainingBalanceReport
 ): StrengthQueueState {
   // Strictly prior logs for recommending what comes next on asOfDate
   const priorLogs = workoutLogs
@@ -424,8 +424,11 @@ export function computeStrengthQueueState(
       slotLastDates[slot] = log.dateKey;
     }
 
+    // Phase 3.1 (Korekcija B): Count ONLY verified main strength workouts classified as A, B, or C
+    // within the rolling 7-day window. Mobility, cardio, micro, unconfirmed, and D itself NEVER
+    // increment the core main-strength count used for optional D eligibility.
     const daysAgo = diffDaysBetweenDateKeys(asOfDate, log.dateKey);
-    if (daysAgo >= 1 && daysAgo <= 7) {
+    if ((slot === 'A' || slot === 'B' || slot === 'C') && daysAgo >= 1 && daysAgo <= 7) {
       strengthCompletedCount7d += 1;
     }
   }
@@ -451,12 +454,24 @@ export function computeStrengthQueueState(
     }
   }
 
-  const effectiveStrength7d =
-    balanceReport?.domains.strength_muscular.sessions7d ?? strengthCompletedCount7d;
+  // Phase 3.1 (Korekcija B): Strictly use verified A/B/C main strength session count in rolling 7d
+  // (NEVER balanceReport.domains.strength_muscular.sessions7d, which includes partial credit from
+  // mobility exercises such as back_adapted_split_squat).
+  const verifiedMainStrengthCount7d = strengthCompletedCount7d;
 
-  // Determine next natural slot in the rolling A -> B -> C cycle (or optional D once 3/7d met)
+  // Determine next natural slot in the rolling A -> B -> C cycle:
+  // 1) After optional D, ALWAYS resume whichever core slot in A/B/C was trained longest ago (NEVER repeat D).
+  // 2) Only when >= 3 verified A/B/C main strength workouts are completed in rolling 7d, D becomes eligible.
+  // 3) Otherwise continue the natural A -> B -> C progression.
   let nextNaturalSlot: StrengthQueueSlot;
-  if (effectiveStrength7d >= 2.75) {
+  if (lastCompletedSlot === 'D') {
+    const coreSlots: StrengthQueueSlot[] = ['A', 'B', 'C'];
+    nextNaturalSlot = coreSlots.sort((s1, s2) => {
+      const d1 = slotLastDates[s1] || '0000-00-00';
+      const d2 = slotLastDates[s2] || '0000-00-00';
+      return d1.localeCompare(d2);
+    })[0];
+  } else if (verifiedMainStrengthCount7d >= 3) {
     nextNaturalSlot = 'D';
   } else if (!lastCompletedSlot) {
     nextNaturalSlot = 'A';
@@ -464,16 +479,8 @@ export function computeStrengthQueueState(
     nextNaturalSlot = 'B';
   } else if (lastCompletedSlot === 'B') {
     nextNaturalSlot = 'C';
-  } else if (lastCompletedSlot === 'C') {
-    nextNaturalSlot = 'A';
   } else {
-    // After optional D, resume whichever of A/B/C was trained longest ago
-    const coreSlots: StrengthQueueSlot[] = ['A', 'B', 'C'];
-    nextNaturalSlot = coreSlots.sort((s1, s2) => {
-      const d1 = slotLastDates[s1] || '0000-00-00';
-      const d2 = slotLastDates[s2] || '0000-00-00';
-      return d1.localeCompare(d2);
-    })[0];
+    nextNaturalSlot = 'A';
   }
 
   return {
@@ -481,8 +488,8 @@ export function computeStrengthQueueState(
     lastCompletedDate,
     lastCompletedWorkoutType,
     nextNaturalSlot,
-    strengthSessions7d: effectiveStrength7d,
-    strengthCompletedCount7d,
+    strengthSessions7d: verifiedMainStrengthCount7d,
+    strengthCompletedCount7d: verifiedMainStrengthCount7d,
     slotLastDates,
     consecutiveRestDays,
     hasTrainingDebt: false,
@@ -858,6 +865,11 @@ export function computeAdaptiveRecommendation(
     const sameTypeYesterdayPenalty = yesterdayLog?.type === wType ? 24 : 0;
 
     // 3. Rolling Queue slot alignment
+    // Phase 3.1 (Korekcija B): Optional Trening D is eligible ONLY when >= 3 verified A/B/C main
+    // strength workouts are completed in rolling 7d AND the previous completed slot was NOT D.
+    const isCoreStrengthTargetMet = queueState.strengthCompletedCount7d >= 3;
+    const isOptionalDEligible = isCoreStrengthTargetMet && queueState.lastCompletedSlot !== 'D';
+
     let queueBonus = 0;
     if (mapping.advancesStrengthQueue && mapping.strengthSlot) {
       // Prefer the reconstructed Phase 3 A/B/C/D templates over legacy templates of the same slot
@@ -865,19 +877,22 @@ export function computeAdaptiveRecommendation(
         queueBonus += 6;
       }
 
-      if (queueState.strengthSessions7d < 2.75) {
+      if (!isOptionalDEligible) {
         if (mapping.strengthSlot === queueState.nextNaturalSlot) {
           queueBonus += 14;
         } else if (mapping.strengthSlot === 'A' && lowerNeglected) {
           // Strong balance override when legs are genuinely neglected
           queueBonus += 18;
         } else if (mapping.strengthSlot === 'D') {
-          queueBonus -= 8; // Keep D strictly optional until core A/B/C are covered
+          // Hard guard: keep D strictly optional and NEVER auto-recommended until 3 verified A/B/C
+          // main strength sessions are completed (and never immediately after D).
+          queueBonus -= 22;
         }
       } else {
-        // 3 strength sessions already achieved in rolling 7d -> optional D or non-strength pillars shine
-        if (mapping.strengthSlot === 'D') queueBonus += 9;
-        else queueBonus -= 8;
+        // 3 verified A/B/C main strength sessions achieved in rolling 7d -> optional D or non-strength pillars shine
+        if (wType === 'strength_d') queueBonus += 18;
+        else if (mapping.strengthSlot === 'D') queueBonus += 10;
+        else queueBonus -= 14;
       }
 
       // Within legacy Slot B/C templates, preserve prior tie-breakers
@@ -897,7 +912,7 @@ export function computeAdaptiveRecommendation(
       }
 
       if (wType === 'hip_mobility') {
-        if (queueState.strengthSessions7d >= 2.5 && hipLow) {
+        if (isCoreStrengthTargetMet && hipLow) {
           queueBonus += 13;
         } else if (hipLow && !lowerNeglected) {
           queueBonus += 7;
@@ -905,7 +920,7 @@ export function computeAdaptiveRecommendation(
       } else if (wType === 'spine_thoracic') {
         if (isHealthProfile && backDaysSince !== null && backDaysSince > 7) {
           queueBonus += 16;
-        } else if (queueState.strengthSessions7d >= 2.5 && spineLow) {
+        } else if (isCoreStrengthTargetMet && spineLow) {
           queueBonus += 13;
         } else if (spineLow && !lowerNeglected) {
           queueBonus += 7;
@@ -914,19 +929,19 @@ export function computeAdaptiveRecommendation(
         // Kept for legacy compatibility, slightly behind split hip_mobility / spine_thoracic pillars
         if (isHealthProfile && backDaysSince !== null && backDaysSince > 7) {
           queueBonus += 12;
-        } else if (queueState.strengthSessions7d >= 2.5 && hipLow && spineLow) {
+        } else if (isCoreStrengthTargetMet && hipLow && spineLow) {
           queueBonus += 10;
         }
       } else if (wType === 'walking_challenge' || wType === 'running') {
         if (
-          queueState.strengthSessions7d >= 2.75 &&
+          isCoreStrengthTargetMet &&
           balanceReport.domains.cardiovascular_fitness.sessions7d < 1.5
         ) {
           queueBonus += 10;
         }
       } else if (wType === 'animal_flow') {
         if (
-          queueState.strengthSessions7d >= 2.5 &&
+          isCoreStrengthTargetMet &&
           balanceReport.domains.movement_skills.sessions7d < 0.8
         ) {
           queueBonus += 9;
@@ -967,7 +982,7 @@ export function computeAdaptiveRecommendation(
       shortReasonHr = `Prilagodba potrebna (oprema: ${feasibility.incompatibleExerciseNames.length} vj.)`;
     } else if (mapping.strengthSlot === 'A' && lowerNeglected) {
       shortReasonHr = 'Noge i stražnji lanac su prioritet u 7d';
-    } else if (mapping.strengthSlot === queueState.nextNaturalSlot && queueState.strengthSessions7d < 2.75) {
+    } else if (mapping.strengthSlot === queueState.nextNaturalSlot && !isOptionalDEligible) {
       shortReasonHr = `Sljedeći u redu snage (${mapping.strengthSlot})`;
     } else if (mapping.strengthSlot === 'D') {
       shortReasonHr = 'Opcionalni 4. trening (nula duga ako preskočiš)';

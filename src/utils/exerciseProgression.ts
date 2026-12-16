@@ -7,13 +7,20 @@ import {
 } from '../types/workout';
 import { getExerciseMetadata } from '../data/exerciseCatalog';
 
-interface VerifiedExerciseExposure {
+export interface VerifiedExerciseExposure {
   dateKey: string;
   completedSets: number | null;
   actualCount: number | null;
+  /** Strictly exercise-level RPE from `PerformedExerciseRecord.rpe`; NEVER copied from session `log.rpe`. */
   rpe: number | null;
+  /** Session-level RPE kept strictly separate from exercise-level RPE (context/safety only). */
+  sessionRpe: number | null;
+  /** Strictly exercise-level quality (`clean` | `solid` | `compromised`); `null` when not explicitly recorded. */
   executionQuality: 'clean' | 'solid' | 'compromised' | null;
-  painRating: number | null;
+  /** Strictly exercise-level explicitly confirmed pain rating (1–5); NEVER inferred from default session painRating=1. */
+  exercisePainRating: number | null;
+  /** Global session pain rating (1–5); used ONLY as conservative stop/regress signal, never as pain-free confirmation. */
+  sessionPainRating: number | null;
   difficultyFeedback: 'too_easy' | 'just_right' | 'too_hard';
   soreAreas: string[];
   isTimed: boolean;
@@ -71,14 +78,17 @@ function hasRelevantSoreArea(soreAreas: string[], meta: ExerciseMetadata): boole
 /**
  * Extracts strictly verified historical exposures of `targetExerciseId` from workout logs.
  *
- * Strict Integrity Rules (Phase 3 / Section 6):
+ * Strict Integrity Rules (Phase 3 + Corrective Phase 3.1):
  * - Only `status === 'completed'` workout logs are inspected.
  * - For structured v2 logs (`performedExercises` present):
  *   - ONLY records where `rec.status === 'completed'` AND `rec.exerciseId === targetExerciseId` count.
  *   - `skipped`, `unconfirmed`, and `replaced` records are NEVER credited.
  *   - If an exercise was replaced (`originalExerciseId === targetExerciseId`), progression credit
  *     goes ONLY to the replacement exercise ID, NEVER to the original exercise ID.
- * - Never fabricates `completedSets` from `plannedSets` and never fabricates `rpe`.
+ * - NEVER copies session `log.rpe` into exercise-level `rpe`! If `rec.rpe` is missing, `rpe` MUST remain `null`.
+ * - NEVER treats default session `log.painRating === 1` as confirmed exercise-level pain-free execution;
+ *   `exercisePainRating` comes strictly from `rec.painRating`, while `sessionPainRating` is kept separate.
+ * - NEVER fabricates `completedSets` from `plannedSets` or `executionQuality` when absent.
  */
 export function extractVerifiedExerciseExposures(
   targetExerciseId: string,
@@ -97,16 +107,25 @@ export function extractVerifiedExerciseExposures(
       continue;
     }
 
+    const sessionRpe =
+      typeof log.rpe === 'number' && !Number.isNaN(log.rpe) ? log.rpe : null;
+    const sessionPainRating =
+      typeof log.painRating === 'number' && !Number.isNaN(log.painRating) ? log.painRating : null;
+    const soreAreas = Array.isArray(log.metrics?.soreAreas) ? log.metrics!.soreAreas : [];
+
     if (Array.isArray(log.performedExercises) && log.performedExercises.length > 0) {
       for (const rec of log.performedExercises) {
         if (rec.status !== 'completed') continue;
         if (rec.exerciseId !== targetExerciseId) continue;
 
-        const rpe =
-          typeof rec.rpe === 'number' && !Number.isNaN(rec.rpe)
-            ? rec.rpe
-            : typeof log.rpe === 'number' && !Number.isNaN(log.rpe)
-            ? log.rpe
+        // Phase 3.1: STRICTLY exercise-level RPE (NEVER fall back to log.rpe!)
+        const exerciseRpe =
+          typeof rec.rpe === 'number' && !Number.isNaN(rec.rpe) ? rec.rpe : null;
+
+        // Phase 3.1: STRICTLY exercise-level confirmed pain rating (NEVER copy default session painRating!)
+        const exercisePainRating =
+          typeof rec.painRating === 'number' && !Number.isNaN(rec.painRating)
+            ? rec.painRating
             : null;
 
         exposures.push({
@@ -119,19 +138,22 @@ export function extractVerifiedExerciseExposures(
             typeof rec.actualCount === 'number' && !Number.isNaN(rec.actualCount)
               ? rec.actualCount
               : null,
-          rpe,
+          rpe: exerciseRpe,
+          sessionRpe,
           executionQuality: rec.executionQuality ?? null,
-          painRating: typeof log.painRating === 'number' ? log.painRating : null,
+          exercisePainRating,
+          sessionPainRating,
           difficultyFeedback: log.difficultyFeedback,
-          soreAreas: Array.isArray(log.metrics?.soreAreas) ? log.metrics!.soreAreas : [],
+          soreAreas,
           isTimed: Boolean(rec.isTimed),
         });
       }
       continue;
     }
 
-    // Legacy v1 log fallback: only if explicitly in completedExerciseIds and NOT in skipped/replaced
-    const wasSkipped = Array.isArray(log.skippedExerciseIds) && log.skippedExerciseIds.includes(targetExerciseId);
+    // Legacy v1 log fallback: safe backward-compatible reading with NO fabricated exercise-level RPE, quality, or pain confirmation
+    const wasSkipped =
+      Array.isArray(log.skippedExerciseIds) && log.skippedExerciseIds.includes(targetExerciseId);
     const wasReplacedOriginal =
       Array.isArray(log.replacedExercises) &&
       log.replacedExercises.some(r => r.originalExerciseId === targetExerciseId);
@@ -146,11 +168,13 @@ export function extractVerifiedExerciseExposures(
         dateKey: log.dateKey,
         completedSets: null,
         actualCount: null,
-        rpe: typeof log.rpe === 'number' && !Number.isNaN(log.rpe) ? log.rpe : null,
+        rpe: null,
+        sessionRpe,
         executionQuality: null,
-        painRating: typeof log.painRating === 'number' ? log.painRating : null,
+        exercisePainRating: null,
+        sessionPainRating,
         difficultyFeedback: log.difficultyFeedback,
-        soreAreas: Array.isArray(log.metrics?.soreAreas) ? log.metrics!.soreAreas : [],
+        soreAreas,
         isTimed: false,
       });
     }
@@ -160,20 +184,24 @@ export function extractVerifiedExerciseExposures(
 }
 
 /**
- * Transparent, deterministic, rule-based progression evaluator for a single exercise.
+ * Transparent, deterministic, evidence-strict progression evaluator for a single exercise (Phase 3.1).
  *
  * Rules:
- * 1. Missing verified history -> `maintain_insufficient_data` (never fabricates or assumes progression).
- * 2. Conservative exercises (Jefferson Curl `back_jefferson_curl` / `conservativeProgression: true`):
- *    - Separate ultra-conservative rule: NEVER increases load or pushes reps aggressively.
- *    - Any pain >= 2, compromised form, RPE >= 7.5, or back soreness -> `hold_or_regress`.
- *    - Requires >= 3 verified pain-free (`painRating === 1`), clean/solid, low-RPE (<= 6.5) exposures
- *      spanning >= 14 days just to suggest a micro-refinement of tempo/control.
- * 3. General exercises:
- *    - Pain >= 3, compromised execution, `too_hard`, RPE >= 9, or relevant joint soreness -> `hold_or_regress`.
- *    - Missing BOTH verified effort (`rpe` / `too_easy`) OR verified volume (`completedSets` / `actualCount`) -> `maintain_insufficient_data`.
- *    - Clean/solid execution + pain <= 2 + appropriate intensity (RPE <= 7.5 or `too_easy`) + verified volume -> `small_progression`.
- *    - Productive working effort (RPE 8–8.5, solid/clean, pain <= 2) -> `maintain`.
+ * 1. Missing verified history -> `maintain_insufficient_data`.
+ * 2. Negative / stop / regress signals (conservative: EITHER exercise-level OR global session-level):
+ *    - Conservative exercises (Jefferson Curl / `conservativeProgression: true`):
+ *      exercisePainRating >= 2 OR sessionPainRating >= 2 OR compromised quality OR `too_hard`
+ *      OR exerciseRpe >= 7.5 OR relevant back soreness -> `hold_or_regress`.
+ *    - General exercises:
+ *      exercisePainRating >= 3 OR sessionPainRating >= 3 OR compromised quality OR `too_hard`
+ *      OR exerciseRpe >= 9 OR relevant joint soreness -> `hold_or_regress`.
+ * 3. Positive progression (`small_progression`) NEVER fabricates or guesses from session defaults:
+ *    - Requires explicit exercise-level `rpe` (session `log.rpe` and `difficultyFeedback === 'too_easy'` NEVER suffice).
+ *    - Requires explicit `executionQuality` (`'clean'` or `'solid'`; `null` NEVER passes).
+ *    - Requires explicit exercise-level confirmed pain rating (`exercisePainRating`; default session `painRating === 1` NEVER suffices).
+ *    - Requires verified volume (`completedSets` or `actualCount`).
+ *    - For Jefferson Curl: requires >= 3 qualifying exposures over >= 14 days with explicit `exercisePainRating === 1`,
+ *      no elevated `sessionPainRating`, `executionQuality` in (`clean`, `solid`), and `exerciseRpe <= 6.5`.
  */
 export function evaluateExerciseProgression(
   exerciseOrId: ExerciseItem | string,
@@ -204,7 +232,7 @@ export function evaluateExerciseProgression(
       lastCompletedSets: null,
       suggestionHr: isConservative
         ? 'Konzervativni start: vlastita težina, spori tempo 4-2-4 i strogo bezbolni opseg.'
-        : 'Zadrži zadani plan i zabilježi stvarne serije/ponavljanja i RPE za buduću progresiju.',
+        : 'Zadrži zadani plan i zabilježi stvarne serije/ponavljanja, RPE i kvalitetu izvedbe za buduću progresiju.',
       reasonHr: 'Nema prethodno potvrđenog zapisa ove vježbe u povijesti treninga.',
     };
   }
@@ -216,7 +244,7 @@ export function evaluateExerciseProgression(
     evidenceSessionsCount: exposures.length,
     lastPerformedDate: latest.dateKey,
     lastRpe: latest.rpe,
-    lastPainRating: latest.painRating,
+    lastPainRating: latest.exercisePainRating,
     lastExecutionQuality: latest.executionQuality,
     lastActualCount: latest.actualCount,
     lastCompletedSets: latest.completedSets,
@@ -227,7 +255,8 @@ export function evaluateExerciseProgression(
   // =========================================================================
   if (isConservative) {
     const hasPainOrStrain =
-      (latest.painRating !== null && latest.painRating >= 2) ||
+      (latest.exercisePainRating !== null && latest.exercisePainRating >= 2) ||
+      (latest.sessionPainRating !== null && latest.sessionPainRating >= 2) ||
       latest.executionQuality === 'compromised' ||
       latest.difficultyFeedback === 'too_hard' ||
       (latest.rpe !== null && latest.rpe >= 7.5) ||
@@ -244,13 +273,31 @@ export function evaluateExerciseProgression(
       };
     }
 
+    const latestHasExplicitEvidence =
+      (latest.completedSets !== null || latest.actualCount !== null) &&
+      latest.rpe !== null &&
+      (latest.executionQuality === 'clean' || latest.executionQuality === 'solid') &&
+      latest.exercisePainRating !== null;
+
+    if (!latestHasExplicitEvidence) {
+      return {
+        ...baseFields,
+        action: 'maintain_insufficient_data',
+        suggestionHr:
+          'Zadrži vlastitu težinu, 2×6–8 ponavljanja i tempo 4-2-4 — za procjenu napretka unesi RPE vježbe, kvalitetu izvedbe i potvrdu bezbolnosti.',
+        reasonHr:
+          'Konzervativno pravilo za Jefferson Curl: nedostaju eksplicitni podaci na razini vježbe (RPE, kvaliteta izvedbe ili potvrda bezbolnosti) — nikad se ne pretpostavlja napredak.',
+      };
+    }
+
     const recentThree = exposures.slice(0, 3);
-    const hasThreeCleanLowRpe =
+    const hasThreeExplicitCleanPainFreeLowRpe =
       recentThree.length >= 3 &&
       recentThree.every(
         e =>
-          e.painRating === 1 &&
-          e.executionQuality !== 'compromised' &&
+          e.exercisePainRating === 1 &&
+          (e.sessionPainRating === null || e.sessionPainRating === 1) &&
+          (e.executionQuality === 'clean' || e.executionQuality === 'solid') &&
           e.difficultyFeedback !== 'too_hard' &&
           e.rpe !== null &&
           e.rpe <= 6.5 &&
@@ -262,14 +309,14 @@ export function evaluateExerciseProgression(
         ? daysBetweenDateKeys(recentThree[recentThree.length - 1].dateKey, recentThree[0].dateKey)
         : 0;
 
-    if (hasThreeCleanLowRpe && spanDays >= 14) {
+    if (hasThreeExplicitCleanPainFreeLowRpe && spanDays >= 14) {
       return {
         ...baseFields,
         action: 'small_progression',
         suggestionHr:
           'Mikro-progresija kontrole: zadrži vlastitu težinu i 6–8 ponavljanja, dodaj 1s duži mirni izdah u donjoj točki bez forsiranja dubine.',
         reasonHr:
-          'Konzervativno pravilo: 3 uzastopne potpuno bezbolne sesije (bol 1/5, RPE ≤ 6.5) kroz najmanje 14 dana.',
+          'Konzervativno pravilo: 3 uzastopne eksplicitno potvrđene bezbolne sesije (vježba bol 1/5, kvaliteta čisto/solidno, RPE ≤ 6.5) kroz najmanje 14 dana.',
       };
     }
 
@@ -279,15 +326,16 @@ export function evaluateExerciseProgression(
       suggestionHr:
         'Zadrži vlastitu težinu, 2×6–8 ponavljanja i tempo 4-2-4 bez dodavanja opterećenja.',
       reasonHr:
-        'Konzervativno pravilo za Jefferson Curl: progresija se predlaže tek nakon ≥3 potpuno bezbolne sesije niskog RPE-a kroz ≥14 dana.',
+        'Konzervativno pravilo za Jefferson Curl: progresija se predlaže tek nakon ≥3 eksplicitno potvrđene bezbolne sesije niskog RPE-a kroz ≥14 dana.',
     };
   }
 
   // =========================================================================
-  // GENERAL EVIDENCE-BASED PROGRESSION RULES
+  // GENERAL EVIDENCE-BASED PROGRESSION RULES (STRICT PHASE 3.1 INTEGRITY)
   // =========================================================================
   const hasNegativeSignal =
-    (latest.painRating !== null && latest.painRating >= 3) ||
+    (latest.exercisePainRating !== null && latest.exercisePainRating >= 3) ||
+    (latest.sessionPainRating !== null && latest.sessionPainRating >= 3) ||
     latest.executionQuality === 'compromised' ||
     latest.difficultyFeedback === 'too_hard' ||
     (latest.rpe !== null && latest.rpe >= 9) ||
@@ -305,24 +353,28 @@ export function evaluateExerciseProgression(
   }
 
   const hasVerifiedVolume = latest.completedSets !== null || latest.actualCount !== null;
-  const hasEffortSignal = latest.rpe !== null || latest.difficultyFeedback === 'too_easy';
+  const hasExerciseRpe = latest.rpe !== null;
+  const hasExplicitQuality =
+    latest.executionQuality === 'clean' || latest.executionQuality === 'solid';
+  const hasConfirmedPainStatus = latest.exercisePainRating !== null;
 
-  if (!hasVerifiedVolume || !hasEffortSignal) {
+  if (!hasVerifiedVolume || !hasExerciseRpe || !hasExplicitQuality || !hasConfirmedPainStatus) {
     return {
       ...baseFields,
       action: 'maintain_insufficient_data',
       suggestionHr:
-        'Zadrži trenutni plan — unesi stvarne serije/ponavljanja i RPE kako bi sustav mogao pouzdano predložiti pomak.',
+        'Zadrži trenutni plan — unesi stvarne serije/ponavljanja, RPE vježbe, kvalitetu izvedbe i status bezbolnosti za pouzdanu progresiju.',
       reasonHr:
-        'Nedovoljno zabilježenih podataka (nedostaje stvarni volumen ili RPE/intenzitet) — progresija se nikad ne nagađa.',
+        'Nedovoljno eksplicitnih podataka na razini vježbe (volumen, RPE vježbe, kvaliteta izvedbe ili potvrda boli) — progresija se nikad ne nagađa iz sesijskih zadanih vrijednosti.',
     };
   }
 
   const readyForSmallStep =
-    (latest.painRating === null || latest.painRating <= 2) &&
-    latest.executionQuality !== 'compromised' &&
+    latest.exercisePainRating! <= 2 &&
+    (latest.sessionPainRating === null || latest.sessionPainRating <= 2) &&
+    (latest.executionQuality === 'clean' || latest.executionQuality === 'solid') &&
     latest.difficultyFeedback !== 'too_hard' &&
-    ((latest.rpe !== null && latest.rpe <= 7.5) || latest.difficultyFeedback === 'too_easy');
+    latest.rpe! <= 7.5;
 
   if (readyForSmallStep) {
     let suggestionHr: string;
@@ -344,7 +396,7 @@ export function evaluateExerciseProgression(
       ...baseFields,
       action: 'small_progression',
       suggestionHr,
-      reasonHr: `Kvalitetna izvedba bez jake boli (${latest.rpe !== null ? `RPE ${latest.rpe}` : 'lagan osjećaj'}) uz potvrđen stvarni volumen.`,
+      reasonHr: `Eksplicitno potvrđena kvalitetna izvedba (${latest.executionQuality}, RPE ${latest.rpe}, bol ${latest.exercisePainRating}/5) uz potvrđen stvarni volumen.`,
     };
   }
 
@@ -353,7 +405,7 @@ export function evaluateExerciseProgression(
     action: 'maintain',
     suggestionHr:
       'Zadrži trenutni broj serija i ponavljanja — cilj je učvrstiti kontrolu na ovom intenzitetu.',
-    reasonHr: `Zadnja izvedba bila je u produktivnoj zoni napora (${latest.rpe !== null ? `RPE ${latest.rpe}` : 'taman'}) — zadrži razinu prije sljedećeg pomaka.`,
+    reasonHr: `Zadnja izvedba bila je u produktivnoj zoni napora (RPE ${latest.rpe}, ${latest.executionQuality}) — zadrži razinu prije sljedećeg pomaka.`,
   };
 }
 
@@ -375,7 +427,7 @@ export function applyTransparentProgressionToWorkout(
     const rec = evaluateExerciseProgression(ex, logs, asOfDate);
     recommendations[ex.id] = rec;
 
-    // Only attach dynamic history note when we have verified past exposure or conservative guidance
+    // Only attach dynamic history note when we have verified past exposure
     if (rec.evidenceSessionsCount === 0) {
       return ex;
     }

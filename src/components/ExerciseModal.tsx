@@ -15,7 +15,7 @@ import {
   VolumeX,
   TrendingUp,
 } from 'lucide-react';
-import { ExerciseItem } from '../types/workout';
+import { ExerciseExecutionFeedback, ExerciseItem } from '../types/workout';
 import { useWakeLock } from '../hooks/useWakeLock';
 import { soundEffects } from '../utils/soundEffects';
 import {
@@ -33,6 +33,8 @@ interface ExerciseModalProps {
   accumulatedReps?: number;
   onUpdateAccumulatedReps?: (exerciseId: string, delta: number) => void;
   onSetExerciseResult?: (exerciseId: string, value: number) => void;
+  feedback?: ExerciseExecutionFeedback;
+  onUpdateFeedback?: (exerciseId: string, nextFeedback: ExerciseExecutionFeedback) => void;
 }
 
 export const ExerciseModal: React.FC<ExerciseModalProps> = ({
@@ -44,6 +46,8 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
   accumulatedReps = 0,
   onUpdateAccumulatedReps,
   onSetExerciseResult,
+  feedback,
+  onUpdateFeedback,
 }) => {
   // Isometric work timer state (countdown for fixed holds, count-up from 0:00 for max-hold benchmarks)
   const [secondsLeft, setSecondsLeft] = useState<number>(0);
@@ -828,6 +832,142 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
                   <span>{exercise.metadata.progressions.slice(0, 2).join(' · ')}</span>
                 </div>
               )}
+            </div>
+          )}
+
+          {/* Optional Per-Exercise Feedback (Phase 3.1 — strictly unselected by default) */}
+          {onUpdateFeedback && (
+            <div className="bg-slate-950/60 border border-slate-800/80 rounded-2xl p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
+                  Procjena ove vježbe (opcionalno)
+                </span>
+                {(feedback?.rpe !== undefined ||
+                  feedback?.executionQuality !== undefined ||
+                  feedback?.painRating !== undefined) && (
+                  <button
+                    type="button"
+                    onClick={() => onUpdateFeedback(exercise.id, {})}
+                    className="text-[10px] font-semibold text-slate-400 hover:text-slate-200 cursor-pointer"
+                  >
+                    Očisti
+                  </button>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-500 leading-snug">
+                Opcionalno — služi samo za točnu progresiju ove vježbe. Ništa nije unaprijed odabrano.
+              </p>
+
+              {/* Per-exercise RPE */}
+              <div className="space-y-1">
+                <span className="text-[10px] font-semibold text-slate-400 block">
+                  RPE vježbe {feedback?.rpe !== undefined ? `(${feedback.rpe}/10)` : '· nije odabrano'}
+                </span>
+                <div className="grid grid-cols-6 gap-1">
+                  {[5, 6, 7, 8, 9, 10].map(val => {
+                    const active = feedback?.rpe === val;
+                    return (
+                      <button
+                        key={val}
+                        type="button"
+                        data-testid={`exercise-rpe-${val}`}
+                        aria-pressed={active}
+                        onClick={() =>
+                          onUpdateFeedback(exercise.id, {
+                            ...feedback,
+                            rpe: active ? undefined : val,
+                          })
+                        }
+                        className={`py-1.5 rounded-lg border text-xs font-mono font-bold transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-amber-500/20 border-amber-400 text-amber-300'
+                            : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        {val}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Execution Quality */}
+              <div className="space-y-1">
+                <span className="text-[10px] font-semibold text-slate-400 block">
+                  Kvaliteta izvedbe
+                </span>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { value: 'clean', label: 'Čisto', activeClass: 'bg-emerald-500/20 border-emerald-400 text-emerald-300' },
+                      { value: 'solid', label: 'Solidno', activeClass: 'bg-sky-500/20 border-sky-400 text-sky-300' },
+                      { value: 'compromised', label: 'Kompromit.', activeClass: 'bg-rose-500/20 border-rose-400 text-rose-300' },
+                    ] as const
+                  ).map(opt => {
+                    const active = feedback?.executionQuality === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        data-testid={`exercise-quality-${opt.value}`}
+                        aria-pressed={active}
+                        onClick={() =>
+                          onUpdateFeedback(exercise.id, {
+                            ...feedback,
+                            executionQuality: active ? undefined : opt.value,
+                          })
+                        }
+                        className={`py-1.5 px-2 rounded-lg border text-[11px] font-bold transition-colors cursor-pointer ${
+                          active
+                            ? opt.activeClass
+                            : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Per-exercise pain confirmation */}
+              <div className="space-y-1">
+                <span className="text-[10px] font-semibold text-slate-400 block">
+                  Osjećaj zglobova / leđa tijekom vježbe
+                </span>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { value: 1, label: 'Bez boli', activeClass: 'bg-emerald-500/20 border-emerald-400 text-emerald-300' },
+                      { value: 2, label: 'Blaga (2)', activeClass: 'bg-amber-500/20 border-amber-400 text-amber-300' },
+                      { value: 3, label: 'Nelagoda (3+)', activeClass: 'bg-rose-500/20 border-rose-400 text-rose-300' },
+                    ] as const
+                  ).map(opt => {
+                    const active = feedback?.painRating === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        data-testid={`exercise-pain-${opt.value}`}
+                        aria-pressed={active}
+                        onClick={() =>
+                          onUpdateFeedback(exercise.id, {
+                            ...feedback,
+                            painRating: active ? undefined : opt.value,
+                          })
+                        }
+                        className={`py-1.5 px-2 rounded-lg border text-[11px] font-bold transition-colors cursor-pointer ${
+                          active
+                            ? opt.activeClass
+                            : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
           )}
 

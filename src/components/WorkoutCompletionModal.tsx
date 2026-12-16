@@ -51,7 +51,7 @@ export function dispatchWorkoutCompletionSubmit(
   ) => void
 ): WorkoutCompletionExtras {
   const extras: WorkoutCompletionExtras = {
-    rpe: input.rpe,
+    ...(input.rpe !== undefined ? { rpe: input.rpe } : {}),
     actualDurationMinutes: input.actualDurationMinutes,
     challengeRepsCompleted: input.challengeRepsCompleted,
     metrics: input.metrics,
@@ -59,6 +59,23 @@ export function dispatchWorkoutCompletionSubmit(
   };
   onSubmitLog(input.difficulty, input.painRating, input.notes, extras);
   return extras;
+}
+
+/**
+ * Pure helper computing initial session RPE state for WorkoutCompletionModal.
+ * For new workouts RPE is ALWAYS `undefined` (never pre-selected to 7 or 5).
+ * When editing an existing completed log, preserves ONLY a previously recorded RPE.
+ */
+export function getInitialCompletionModalRpe(existingLog?: WorkoutLog): number | undefined {
+  if (
+    existingLog &&
+    existingLog.status === 'completed' &&
+    typeof existingLog.rpe === 'number' &&
+    !Number.isNaN(existingLog.rpe)
+  ) {
+    return existingLog.rpe;
+  }
+  return undefined;
 }
 
 export interface WorkoutCompletionModalProps {
@@ -117,7 +134,8 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
   const [difficulty, setDifficulty] = useState<'too_easy' | 'just_right' | 'too_hard'>('just_right');
   const [painRating, setPainRating] = useState<number>(1);
   const [notes, setNotes] = useState<string>('');
-  const [rpe, setRpe] = useState<number | undefined>(7);
+  // Phase 3.1: Session RPE is NEVER pre-selected as a measured value; starts undefined unless user picks it.
+  const [rpe, setRpe] = useState<number | undefined>(() => getInitialCompletionModalRpe(existingLog));
 
   // Explicit whole-session confirmation: ALWAYS defaults to false (never auto-set to true)
   const [sessionConfirmedWithoutExerciseTracking, setSessionConfirmedWithoutExerciseTracking] =
@@ -161,7 +179,7 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
       setDifficulty(existingLog.difficultyFeedback || 'just_right');
       setPainRating(existingLog.painRating || 1);
       setNotes(existingLog.userNotes || '');
-      setRpe(existingLog.rpe ?? 7);
+      setRpe(getInitialCompletionModalRpe(existingLog));
       setSoreAreas(existingLog.metrics?.soreAreas || []);
       setVolumeVsPlan(existingLog.metrics?.volumeVsPlan || 'as_planned');
       setSessionConfirmedWithoutExerciseTracking(
@@ -205,7 +223,7 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
       setDifficulty('just_right');
       setPainRating(1);
       setNotes('');
-      setRpe(effectiveType === 'recovery_choice' ? 5 : 7);
+      setRpe(undefined);
       setSoreAreas([]);
       setVolumeVsPlan('as_planned');
       setSessionConfirmedWithoutExerciseTracking(false);
@@ -622,16 +640,20 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
             </div>
           </div>
 
-          {/* Compact RPE Scale (5-10) */}
+          {/* Compact Session RPE Scale (5-10, strictly optional — never pre-selected) */}
           <div>
             <div className="flex items-center justify-between mb-1.5">
               <label className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
                 <Gauge className="w-3.5 h-3.5 text-amber-400" />
-                <span>Osjećaj napora (RPE)</span>
+                <span>Osjećaj napora sesije (RPE)</span>
               </label>
-              {rpe && (
+              {rpe !== undefined ? (
                 <span className="text-[11px] font-mono font-bold text-amber-300">
                   {rpe}/10 · {selectedRpeHint}
+                </span>
+              ) : (
+                <span className="text-[11px] text-slate-500">
+                  Opcionalno · nije odabrano
                 </span>
               )}
             </div>
@@ -640,6 +662,8 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
                 <button
                   key={opt.value}
                   type="button"
+                  data-testid={`session-rpe-${opt.value}`}
+                  aria-pressed={rpe === opt.value}
                   onClick={() => setRpe(rpe === opt.value ? undefined : opt.value)}
                   className={`h-9 rounded-xl font-mono font-bold text-xs border transition-all cursor-pointer ${
                     rpe === opt.value

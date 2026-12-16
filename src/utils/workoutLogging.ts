@@ -1,5 +1,6 @@
 import {
   DailyWorkout,
+  ExerciseExecutionFeedback,
   ExerciseItem,
   PerformedExerciseRecord,
   ReplacedExerciseLogEntry,
@@ -216,6 +217,13 @@ export interface BuildReliableWorkoutLogParams {
    */
   exerciseCompletedSets?: Record<string, number>;
   /**
+   * Optional per-exercise execution feedback explicitly entered by the user
+   * (per-exercise RPE, execution quality, and confirmed exercise pain rating).
+   * Values are attached ONLY to confirmed `'completed'` exercises and are NEVER
+   * copied or inferred from global session `extras.rpe` or session `painRating`.
+   */
+  exerciseFeedback?: Record<string, ExerciseExecutionFeedback>;
+  /**
    * Optional explicit flag when user confirms the session as a whole (e.g. retroactive calendar entry
    * or explicit "Potvrdi cijelu sesiju" action) without tracking individual exercises.
    * Even when true, NO unticked exercise is EVER fabricated as 'completed'.
@@ -378,6 +386,7 @@ export function buildReliableWorkoutLog(params: BuildReliableWorkoutLogParams): 
     extras,
     existingCompletedLog,
     exerciseCompletedSets,
+    exerciseFeedback,
     sessionConfirmedWithoutExerciseTracking = false,
   } = params;
 
@@ -495,6 +504,33 @@ export function buildReliableWorkoutLog(params: BuildReliableWorkoutLogParams): 
         ? Math.round(rawExplicitSets)
         : undefined;
 
+    // Phase 3.1: Attach per-exercise feedback ONLY when explicitly provided for a completed exercise.
+    // NEVER infer or copy from session extras.rpe or global session painRating.
+    const rawExFeedback = isConfirmedCompleted ? exerciseFeedback?.[ex.id] : undefined;
+    const explicitExRpe =
+      rawExFeedback &&
+      typeof rawExFeedback.rpe === 'number' &&
+      Number.isFinite(rawExFeedback.rpe) &&
+      rawExFeedback.rpe >= 1 &&
+      rawExFeedback.rpe <= 10
+        ? rawExFeedback.rpe
+        : undefined;
+    const explicitExQuality =
+      rawExFeedback &&
+      (rawExFeedback.executionQuality === 'clean' ||
+        rawExFeedback.executionQuality === 'solid' ||
+        rawExFeedback.executionQuality === 'compromised')
+        ? rawExFeedback.executionQuality
+        : undefined;
+    const explicitExPain =
+      rawExFeedback &&
+      typeof rawExFeedback.painRating === 'number' &&
+      Number.isFinite(rawExFeedback.painRating) &&
+      rawExFeedback.painRating >= 1 &&
+      rawExFeedback.painRating <= 5
+        ? Math.round(rawExFeedback.painRating)
+        : undefined;
+
     performedExercises.push({
       exerciseId: ex.id,
       ...(originalPlanned ? { originalExerciseId: originalPlanned.id } : {}),
@@ -506,6 +542,9 @@ export function buildReliableWorkoutLog(params: BuildReliableWorkoutLogParams): 
       ...(actualCount !== undefined && actualCount > 0 ? { actualCount } : {}),
       ...(ex.isTimed ? { isTimed: true } : {}),
       ...(originalPlanned ? { wasReplaced: true } : {}),
+      ...(explicitExRpe !== undefined ? { rpe: explicitExRpe } : {}),
+      ...(explicitExQuality !== undefined ? { executionQuality: explicitExQuality } : {}),
+      ...(explicitExPain !== undefined ? { painRating: explicitExPain } : {}),
       activityType: meta.activityType,
       primaryCategory: meta.primaryCategory,
     });
