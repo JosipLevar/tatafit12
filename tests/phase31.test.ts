@@ -830,3 +830,112 @@ describe('Phase 3.1 — Korekcija B: Strict Eligibility for Optional Trening D',
     assert.equal(rec2.queueState.nextNaturalSlot, 'C');
   });
 });
+
+// ============================================================================
+// KOREKCIJA 3.1.1 — Strict Pain-Free Confirmation (exercisePainRating === 1)
+// ============================================================================
+
+describe('Phase 3.1.1 — Strict Pain-Free Confirmation for Positive Progression', () => {
+  it('3.1.1-1: Explicit exercisePainRating === 1 with all other required signals enables small_progression', () => {
+    const logPainFree = makeVerifiedLog('strength_b', '2026-12-14', {
+      sessionPainRating: 1,
+      difficulty: 'just_right',
+      allExerciseFeedback: {
+        rpe: 7,
+        executionQuality: 'clean',
+        painRating: 1,
+      },
+    });
+
+    const evalRes = evaluateExerciseProgression('band_seated_row', [logPainFree], '2026-12-16');
+    assert.equal(evalRes.action, 'small_progression');
+    assert.equal(evalRes.lastPainRating, 1);
+  });
+
+  it('3.1.1-2 & 3.1.1-3: Explicit exercisePainRating === 2 NEVER enables small_progression and returns maintain with mild-pain explanation', () => {
+    const logMildPain = makeVerifiedLog('strength_b', '2026-12-14', {
+      sessionPainRating: 1,
+      difficulty: 'too_easy',
+      allExerciseFeedback: {
+        rpe: 6,
+        executionQuality: 'clean',
+        painRating: 2,
+      },
+    });
+
+    const evalRes = evaluateExerciseProgression('band_seated_row', [logMildPain], '2026-12-16');
+    assert.notEqual(evalRes.action, 'small_progression');
+    assert.equal(evalRes.action, 'maintain');
+    assert.equal(evalRes.lastPainRating, 2);
+    assert.match(evalRes.reasonHr, /blaga bol/i);
+  });
+
+  it('3.1.1-4: Explicit exercisePainRating >= 3 returns hold_or_regress', () => {
+    for (const painVal of [3, 4, 5]) {
+      const logPain = makeVerifiedLog('strength_a', '2026-12-14', {
+        sessionPainRating: 1,
+        difficulty: 'just_right',
+        allExerciseFeedback: {
+          rpe: 6,
+          executionQuality: 'clean',
+          painRating: painVal,
+        },
+      });
+      const evalRes = evaluateExerciseProgression(
+        'legs_tempo_box_squat',
+        [logPain],
+        '2026-12-16'
+      );
+      assert.equal(
+        evalRes.action,
+        'hold_or_regress',
+        `exercisePainRating=${painVal} must return hold_or_regress`
+      );
+    }
+  });
+
+  it('3.1.1-5: Jefferson Curl still requires >= 3 qualifying pain-free (1/5) sessions spanning >= 14 days', () => {
+    const s1 = makeVerifiedLog('spine_thoracic', '2026-12-01', {
+      sessionPainRating: 1,
+      allExerciseFeedback: { rpe: 5.5, executionQuality: 'clean', painRating: 1 },
+    });
+    const s2 = makeVerifiedLog('spine_thoracic', '2026-12-08', {
+      sessionPainRating: 1,
+      allExerciseFeedback: { rpe: 6, executionQuality: 'solid', painRating: 1 },
+    });
+    const s3Short = makeVerifiedLog('spine_thoracic', '2026-12-12', {
+      sessionPainRating: 1,
+      allExerciseFeedback: { rpe: 6, executionQuality: 'clean', painRating: 1 },
+    });
+    const s3Span14 = makeVerifiedLog('spine_thoracic', '2026-12-15', {
+      sessionPainRating: 1,
+      allExerciseFeedback: { rpe: 6, executionQuality: 'clean', painRating: 1 },
+    });
+    const s3MildPain = makeVerifiedLog('spine_thoracic', '2026-12-15', {
+      sessionPainRating: 1,
+      allExerciseFeedback: { rpe: 6, executionQuality: 'clean', painRating: 2 },
+    });
+
+    // Only 2 sessions -> maintain
+    assert.equal(
+      evaluateExerciseProgression('back_jefferson_curl', [s1, s2], '2026-12-16').action,
+      'maintain'
+    );
+    // 3 sessions but only 11 days span (< 14 days) -> maintain
+    assert.equal(
+      evaluateExerciseProgression('back_jefferson_curl', [s1, s2, s3Short], '2026-12-16').action,
+      'maintain'
+    );
+    // Latest session with mild pain (2/5) -> conservative hold_or_regress for Jefferson Curl
+    assert.equal(
+      evaluateExerciseProgression('back_jefferson_curl', [s1, s2, s3MildPain], '2026-12-16').action,
+      'hold_or_regress'
+    );
+    // 3 qualifying pain-free sessions spanning >= 14 days -> small_progression
+    assert.equal(
+      evaluateExerciseProgression('back_jefferson_curl', [s1, s2, s3Span14], '2026-12-16').action,
+      'small_progression'
+    );
+  });
+});
+

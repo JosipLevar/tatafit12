@@ -198,7 +198,7 @@ export function extractVerifiedExerciseExposures(
  * 3. Positive progression (`small_progression`) NEVER fabricates or guesses from session defaults:
  *    - Requires explicit exercise-level `rpe` (session `log.rpe` and `difficultyFeedback === 'too_easy'` NEVER suffice).
  *    - Requires explicit `executionQuality` (`'clean'` or `'solid'`; `null` NEVER passes).
- *    - Requires explicit exercise-level confirmed pain rating (`exercisePainRating`; default session `painRating === 1` NEVER suffices).
+ *    - Requires explicit exercise-level confirmed pain-free rating (`exercisePainRating === 1`; default session `painRating === 1` NEVER suffices, and `exercisePainRating === 2` holds at `maintain`).
  *    - Requires verified volume (`completedSets` or `actualCount`).
  *    - For Jefferson Curl: requires >= 3 qualifying exposures over >= 14 days with explicit `exercisePainRating === 1`,
  *      no elevated `sessionPainRating`, `executionQuality` in (`clean`, `solid`), and `exerciseRpe <= 6.5`.
@@ -352,6 +352,18 @@ export function evaluateExerciseProgression(
     };
   }
 
+  // Phase 3.1.1: Explicit mild pain (2/5) NEVER allows positive progression — hold at current level
+  if (latest.exercisePainRating === 2) {
+    return {
+      ...baseFields,
+      action: 'maintain',
+      suggestionHr:
+        'Zadrži postojeću razinu bez povećanja opterećenja ili ponavljanja dok izvedba ne bude potpuno bezbolna (1/5).',
+      reasonHr:
+        'Prijavljena je blaga bol tijekom vježbe (2/5) — pozitivna progresija se ne predlaže dok ne potvrdiš bezbolnu izvedbu (1/5).',
+    };
+  }
+
   const hasVerifiedVolume = latest.completedSets !== null || latest.actualCount !== null;
   const hasExerciseRpe = latest.rpe !== null;
   const hasExplicitQuality =
@@ -370,7 +382,7 @@ export function evaluateExerciseProgression(
   }
 
   const readyForSmallStep =
-    latest.exercisePainRating! <= 2 &&
+    latest.exercisePainRating === 1 &&
     (latest.sessionPainRating === null || latest.sessionPainRating <= 2) &&
     (latest.executionQuality === 'clean' || latest.executionQuality === 'solid') &&
     latest.difficultyFeedback !== 'too_hard' &&
