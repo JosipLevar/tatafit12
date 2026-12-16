@@ -265,6 +265,7 @@ service cloud.firestore {
           'performedExercises',
           'replacedExercises',
           'skippedExerciseIds',
+          'sessionConfirmedWithoutExerciseTracking',
           'createdAt',
           'updatedAt'
         ])
@@ -309,6 +310,7 @@ service cloud.firestore {
         && (!('skippedExerciseIds' in data) || isBoundedStringList(data.skippedExerciseIds, 60))
         && (!('performedExercises' in data) || (data.performedExercises is list && data.performedExercises.size() <= 30 && (data.performedExercises.size() == 0 || data.performedExercises[0] is map)))
         && (!('replacedExercises' in data) || (data.replacedExercises is list && data.replacedExercises.size() <= 20 && (data.replacedExercises.size() == 0 || data.replacedExercises[0] is map)))
+        && (!('sessionConfirmedWithoutExerciseTracking' in data) || data.sessionConfirmedWithoutExerciseTracking is bool)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -401,6 +403,7 @@ service cloud.firestore {
                 'performedExercises',
                 'replacedExercises',
                 'skippedExerciseIds',
+                'sessionConfirmedWithoutExerciseTracking',
                 'updatedAt'
               ])
             ) || (

@@ -113,12 +113,24 @@ export function diffDaysBetweenDateKeys(laterDateKey: string, earlierDateKey: st
   return Math.floor((dt1.getTime() - dt2.getTime()) / (1000 * 60 * 60 * 24));
 }
 
+/**
+ * Conservative baseline sets-factor used when an exercise is explicitly confirmed as 'completed'
+ * WITHOUT a user-entered `completedSets` value. Strictly independent of `plannedSets` so
+ * planned sets are NEVER silently substituted or double-counted as performed sets.
+ */
+export const UNMEASURED_SETS_CONSERVATIVE_FACTOR = 0.8;
+
 export interface ExtractedExerciseExecution {
   exerciseId: string;
   meta: ExerciseMetadata;
   doseFactor: number;
   actualCount: number | null;
+  /** True ONLY when actual reps/duration OR user-entered completedSets were recorded (NEVER from plannedSets). */
   hasVerifiedVolume: boolean;
+  /** True ONLY when user-entered completedSets > 0 was recorded. */
+  hasVerifiedSets: boolean;
+  /** Explicit exercise-level RPE when measured; null when absent (never invented). */
+  measuredRpe: number | null;
 }
 
 export interface AnalyzedLogExecution {
@@ -254,11 +266,14 @@ export function classifySessionScale(log: WorkoutLog): {
 
 /**
  * Computes the program exposure dose for a single ACTUALLY COMPLETED exercise record.
- * Primacy is given to real performed dose:
- * - completed sets (fallback to plannedSets when status === 'completed'),
- * - actual reps or duration (when logged),
- * - RPE / intensity (exercise-level or session-level),
- * - execution quality (when logged).
+ * Primacy is given strictly to real performed data (ZERO silent copying of `plannedSets`
+ * and ZERO double-counting of planned vs performed data):
+ * - When `completedSets` is explicitly entered (> 0): sets factor is derived strictly from `completedSets`.
+ * - When `completedSets` is absent: uses `UNMEASURED_SETS_CONSERVATIVE_FACTOR` (0.80), strictly
+ *   independent of `plannedSets` (changing `plannedSets` NEVER alters the resulting dose).
+ * - Actual reps or duration (`actualCount`) adjusts volume conservatively relative to measured sets
+ *   (or a fixed neutral baseline when sets are unmeasured), never multiplying by `plannedSets`.
+ * - Missing RPE (`pe.rpe` and `log.rpe` both absent) leaves `intensityMod = 1.0` (never treated as measured RPE).
  *
  * Skipped / unconfirmed / replaced rows ALWAYS return 0.
  * Program indicator only — NOT a validated physiological norm.
@@ -270,15 +285,14 @@ export function computePerformedExerciseDose(
 ): number {
   if (pe.status !== 'completed') return 0;
 
-  const effectiveSets =
-    typeof pe.completedSets === 'number' && pe.completedSets > 0
-      ? pe.completedSets
-      : typeof pe.plannedSets === 'number' && pe.plannedSets > 0
-      ? pe.plannedSets
-      : undefined;
+  const hasMeasuredSets =
+    typeof pe.completedSets === 'number' &&
+    Number.isFinite(pe.completedSets) &&
+    pe.completedSets > 0;
+  const measuredSets = hasMeasuredSets ? pe.completedSets! : undefined;
 
   let setsFactor: number;
-  if (meta.activityType === 'cardio' && (effectiveSets === 1 || effectiveSets === undefined)) {
+  if (meta.activityType === 'cardio' && (measuredSets === 1 || measuredSets === undefined)) {
     if (
       pe.exerciseId === 'walk_morning' ||
       pe.exerciseId === 'walk_afternoon' ||
@@ -306,10 +320,13 @@ export function computePerformedExerciseDose(
     }
   } else {
     setsFactor =
-      effectiveSets !== undefined ? clamp(effectiveSets / 3, 0.4, 1.35) : 0.9;
+      measuredSets !== undefined
+        ? clamp(measuredSets / 3, 0.4, 1.35)
+        : UNMEASURED_SETS_CONSERVATIVE_FACTOR;
   }
 
-  // Gentle volume adjustment when actual reps/duration is explicitly logged
+  // Conservative volume adjustment when actual reps/duration (`actualCount`) is explicitly logged.
+  // Strictly NEVER uses `pe.plannedSets` so planned and performed data are never double-counted.
   let volumeMod = 1.0;
   if (
     meta.activityType !== 'cardio' &&
@@ -317,18 +334,32 @@ export function computePerformedExerciseDose(
     pe.actualCount > 0
   ) {
     const refPerSet = parseReferencePerSet(pe.plannedReps);
-    const setsForRef = effectiveSets ?? 3;
-    if (refPerSet !== null) {
-      // Compare against expected total across sets; if actualCount looks like per-set or total, handle conservatively
-      const expectedTotal = refPerSet * setsForRef;
-      const ratio =
-        pe.actualCount < refPerSet * 1.4 && setsForRef >= 2 && pe.actualCount >= refPerSet * 0.6
-          ? pe.actualCount / refPerSet
-          : pe.actualCount / expectedTotal;
-      volumeMod = clamp(0.65 + ratio * 0.35, 0.72, 1.22);
-    } else if (pe.isTimed) {
-      // Timed fallback around 90s total work (e.g. 3x30s)
-      volumeMod = clamp(0.75 + (pe.actualCount / 90) * 0.25, 0.75, 1.2);
+    if (hasMeasuredSets) {
+      const setsForRef = measuredSets!;
+      if (refPerSet !== null) {
+        const expectedTotal = refPerSet * setsForRef;
+        const ratio =
+          pe.actualCount < refPerSet * 1.4 && setsForRef >= 2 && pe.actualCount >= refPerSet * 0.6
+            ? pe.actualCount / refPerSet
+            : pe.actualCount / expectedTotal;
+        volumeMod = clamp(0.65 + ratio * 0.35, 0.72, 1.22);
+      } else if (pe.isTimed) {
+        volumeMod = clamp(0.75 + (pe.actualCount / 90) * 0.25, 0.75, 1.2);
+      }
+    } else {
+      // Unmeasured sets + actual reps/duration entered: use fixed neutral reference (independent of plannedSets)
+      if (pe.isTimed) {
+        volumeMod = clamp(0.8 + (pe.actualCount / 90) * 0.2, 0.8, 1.15);
+      } else if (refPerSet !== null) {
+        const neutralExpectedTotal = refPerSet * 3;
+        const ratio =
+          pe.actualCount < refPerSet * 1.4 && pe.actualCount >= refPerSet * 0.6
+            ? pe.actualCount / refPerSet
+            : pe.actualCount / neutralExpectedTotal;
+        volumeMod = clamp(0.78 + ratio * 0.22, 0.78, 1.15);
+      } else {
+        volumeMod = clamp(0.8 + (pe.actualCount / 30) * 0.2, 0.8, 1.15);
+      }
     }
   }
 
@@ -340,7 +371,7 @@ export function computePerformedExerciseDose(
 
 /**
  * Extracts strictly the ACTUALLY PERFORMED exercises from a completed WorkoutLog.
- * - Schema v2: uses performedExercises where status === 'completed' (skipped/unconfirmed -> 0;
+ * - Schema v2: uses performedExercises where status === 'completed' (skipped/unconfirmed/replaced -> 0;
  *   replaced exercises -> replacement exercise metadata!).
  * - Legacy v1: uses completedExerciseIds conservatively without fabricating rep counts or RPE.
  * - Empty/unconfirmed logs: NEVER invents muscle groups from the workout title or planned exercise list!
@@ -372,16 +403,21 @@ export function analyzeCompletedLogExecution(
       const doseFactor = computePerformedExerciseDose(pe, log, meta);
       const actualCount =
         typeof pe.actualCount === 'number' && pe.actualCount > 0 ? pe.actualCount : null;
+      const hasVerifiedSets =
+        typeof pe.completedSets === 'number' &&
+        Number.isFinite(pe.completedSets) &&
+        pe.completedSets > 0;
+      const measuredRpe =
+        typeof pe.rpe === 'number' && !Number.isNaN(pe.rpe) ? pe.rpe : null;
 
       extracted.push({
         exerciseId: pe.exerciseId,
         meta,
         doseFactor,
         actualCount,
-        hasVerifiedVolume:
-          actualCount !== null ||
-          typeof pe.completedSets === 'number' ||
-          typeof pe.plannedSets === 'number',
+        hasVerifiedVolume: actualCount !== null || hasVerifiedSets,
+        hasVerifiedSets,
+        measuredRpe,
       });
     }
   } else if (Array.isArray(log.completedExerciseIds) && log.completedExerciseIds.length > 0) {
@@ -396,6 +432,8 @@ export function analyzeCompletedLogExecution(
         doseFactor: round2(conservativeDose * intensityFactor),
         actualCount: null, // Never invent reps/seconds for legacy logs!
         hasVerifiedVolume: false,
+        hasVerifiedSets: false,
+        measuredRpe: null,
       });
     }
   } else {
@@ -426,6 +464,8 @@ export function analyzeCompletedLogExecution(
         doseFactor: round2(stepFactor),
         actualCount: log.metrics!.actualSteps!,
         hasVerifiedVolume: true,
+        hasVerifiedSets: false,
+        measuredRpe: null,
       });
     } else if (hasVerifiedRunning) {
       const meta = getExerciseMetadata('run_main_distance');
@@ -436,6 +476,8 @@ export function analyzeCompletedLogExecution(
         doseFactor: round2(distFactor),
         actualCount: Math.round(log.metrics!.actualDistanceKm! * 1000),
         hasVerifiedVolume: true,
+        hasVerifiedSets: false,
+        measuredRpe: null,
       });
     }
   }
@@ -723,9 +765,10 @@ export function computeTrainingBalance(
     }
 
     const touchedCategoriesInSession = new Set<BalanceCategory>();
+    const exerciseRpeByCategory = new Map<BalanceCategory, number[]>();
 
     for (const ex of exercises) {
-      const { meta, doseFactor, actualCount } = ex;
+      const { meta, doseFactor, actualCount, measuredRpe } = ex;
       const isTruePull = isPullingStrengthExercise(meta);
       const isScapular = isScapularControlExercise(meta);
 
@@ -793,6 +836,11 @@ export function computeTrainingBalance(
 
         if (in7d && qualifiesAsRealExposure && (!isPullCat || isTruePull)) {
           touchedCategoriesInSession.add(contrib.category);
+          if (measuredRpe !== null) {
+            const list = exerciseRpeByCategory.get(contrib.category) || [];
+            list.push(measuredRpe);
+            exerciseRpeByCategory.set(contrib.category, list);
+          }
         }
       }
     }
@@ -800,7 +848,10 @@ export function computeTrainingBalance(
     if (in7d) {
       for (const cat of touchedCategoriesInSession) {
         const bucket = accMap[cat];
-        if (typeof log.rpe === 'number') {
+        const perExRpes = exerciseRpeByCategory.get(cat);
+        if (perExRpes && perExRpes.length > 0) {
+          bucket.rpeValues7d.push(...perExRpes);
+        } else if (typeof log.rpe === 'number' && !Number.isNaN(log.rpe)) {
           bucket.rpeValues7d.push(log.rpe);
         }
         if (typeof log.painRating === 'number') {

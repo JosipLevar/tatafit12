@@ -209,8 +209,15 @@ export interface BuildReliableWorkoutLogParams {
   extras?: ReliableLogExtras;
   existingCompletedLog?: WorkoutLog;
   /**
-   * Optional explicit flag when user confirms the session as a whole (e.g. retroactive calendar entry)
-   * without tracking individual exercises. Even when true, NO individual exercise is fabricated as 'completed'.
+   * Optional explicit map of user-entered completed sets per exercise ID.
+   * When omitted for an exercise, `completedSets` is intentionally left undefined
+   * (NEVER fabricated from planned `ex.sets`).
+   */
+  exerciseCompletedSets?: Record<string, number>;
+  /**
+   * Optional explicit flag when user confirms the session as a whole (e.g. retroactive calendar entry
+   * or explicit "Potvrdi cijelu sesiju" action) without tracking individual exercises.
+   * Even when true, NO unticked exercise is EVER fabricated as 'completed'.
    */
   sessionConfirmedWithoutExerciseTracking?: boolean;
 }
@@ -222,6 +229,8 @@ export interface WorkoutLogExecutionSummary {
     | 'session_confirmed_without_exercise_details'
     | 'no_confirmed_exercises'
     | 'legacy_unstructured';
+  /** True when the user explicitly confirmed the session as a whole (or confirmed every exercise). */
+  isSessionExplicitlyConfirmed: boolean;
   confirmedCount: number;
   skippedCount: number;
   unconfirmedCount: number;
@@ -232,14 +241,19 @@ export interface WorkoutLogExecutionSummary {
 /**
  * Classifies how reliably individual exercises were recorded in a WorkoutLog.
  * Cleanly separates:
- * 1) all exercises explicitly confirmed,
- * 2) partial exercises confirmed,
- * 3) session confirmed without per-exercise tracking (e.g. cardio metrics / unconfirmed rows),
- * 4) session saved with zero confirmed exercises,
- * 5) legacy pre-v2 log without structured `performedExercises`.
+ * 1) all exercises explicitly confirmed (`all_exercises_confirmed`),
+ * 2) partial exercises confirmed (`partial_exercises_confirmed`),
+ * 3) session explicitly confirmed without per-exercise details, or verified cardio metrics
+ *    (`session_confirmed_without_exercise_details`),
+ * 4) session finished without explicit session confirmation and with zero confirmed exercises
+ *    (`no_confirmed_exercises`),
+ * 5) legacy pre-v2 log without structured `performedExercises` (`legacy_unstructured`).
  */
 export function classifyWorkoutLogExecution(log: WorkoutLog): WorkoutLogExecutionSummary {
-  const replacedCount = Array.isArray(log.replacedExercises) ? log.replacedExercises.length : 0;
+  const explicitReplacedEntries = Array.isArray(log.replacedExercises)
+    ? log.replacedExercises.length
+    : 0;
+  const isWholeSessionConfirmed = log.sessionConfirmedWithoutExerciseTracking === true;
 
   if (!Array.isArray(log.performedExercises)) {
     const legacyCompletedCount = Array.isArray(log.completedExerciseIds)
@@ -247,35 +261,40 @@ export function classifyWorkoutLogExecution(log: WorkoutLog): WorkoutLogExecutio
       : 0;
     return {
       completeness: 'legacy_unstructured',
+      isSessionExplicitlyConfirmed: isWholeSessionConfirmed,
       confirmedCount: legacyCompletedCount,
       skippedCount: Array.isArray(log.skippedExerciseIds) ? log.skippedExerciseIds.length : 0,
       unconfirmedCount: 0,
-      replacedCount,
-      hasReplacements: replacedCount > 0,
+      replacedCount: explicitReplacedEntries,
+      hasReplacements: explicitReplacedEntries > 0,
     };
   }
 
   let confirmedCount = 0;
   let skippedCount = 0;
   let unconfirmedCount = 0;
-  let hasReplacedRow = replacedCount > 0;
+  let replacedStatusCount = 0;
+  let hasReplacedRow = explicitReplacedEntries > 0;
 
   for (const row of log.performedExercises) {
-    if (row.wasReplaced) hasReplacedRow = true;
+    if (row.wasReplaced || row.status === 'replaced') hasReplacedRow = true;
     if (row.status === 'completed') confirmedCount += 1;
     else if (row.status === 'skipped') skippedCount += 1;
     else if (row.status === 'unconfirmed') unconfirmedCount += 1;
+    else if (row.status === 'replaced') replacedStatusCount += 1;
   }
 
-  const totalRows = log.performedExercises.length;
+  const replacedCount = Math.max(explicitReplacedEntries, replacedStatusCount);
+  const actionableRows = log.performedExercises.length - replacedStatusCount;
   const hasVerifiedSessionMetrics = Boolean(
     (typeof log.metrics?.actualDistanceKm === 'number' && log.metrics.actualDistanceKm > 0) ||
       (typeof log.metrics?.actualSteps === 'number' && log.metrics.actualSteps > 0)
   );
 
-  if (totalRows > 0 && confirmedCount === totalRows) {
+  if (actionableRows > 0 && confirmedCount === actionableRows) {
     return {
       completeness: 'all_exercises_confirmed',
+      isSessionExplicitlyConfirmed: true,
       confirmedCount,
       skippedCount,
       unconfirmedCount,
@@ -287,6 +306,7 @@ export function classifyWorkoutLogExecution(log: WorkoutLog): WorkoutLogExecutio
   if (confirmedCount > 0) {
     return {
       completeness: 'partial_exercises_confirmed',
+      isSessionExplicitlyConfirmed: isWholeSessionConfirmed,
       confirmedCount,
       skippedCount,
       unconfirmedCount,
@@ -295,12 +315,10 @@ export function classifyWorkoutLogExecution(log: WorkoutLog): WorkoutLogExecutio
     };
   }
 
-  if (unconfirmedCount > 0 && (hasVerifiedSessionMetrics || skippedCount === 0)) {
-    // Distinguish pure unconfirmed session (e.g. retroactive / session-only confirm) vs explicitly zero-performed
+  if (isWholeSessionConfirmed || hasVerifiedSessionMetrics) {
     return {
-      completeness: hasVerifiedSessionMetrics
-        ? 'session_confirmed_without_exercise_details'
-        : 'no_confirmed_exercises',
+      completeness: 'session_confirmed_without_exercise_details',
+      isSessionExplicitlyConfirmed: isWholeSessionConfirmed,
       confirmedCount: 0,
       skippedCount,
       unconfirmedCount,
@@ -311,6 +329,7 @@ export function classifyWorkoutLogExecution(log: WorkoutLog): WorkoutLogExecutio
 
   return {
     completeness: 'no_confirmed_exercises',
+    isSessionExplicitlyConfirmed: false,
     confirmedCount: 0,
     skippedCount,
     unconfirmedCount,
@@ -321,13 +340,24 @@ export function classifyWorkoutLogExecution(log: WorkoutLog): WorkoutLogExecutio
 
 /**
  * Builds a reliable schemaVersion 2 WorkoutLog that cleanly separates:
- * - Planned workout (plannedWorkoutId, plannedTitle, plannedType, plannedExerciseIds)
- * - Actual performed workout (completedExerciseIds, skippedExerciseIds, performedExercises, replacedExercises)
+ * - Planned workout (plannedWorkoutId, plannedTitle, plannedType, plannedExerciseIds, plannedSets, plannedReps)
+ * - Actual performed workout (completedExerciseIds, skippedExerciseIds, performedExercises, replacedExercises,
+ *   explicit completedSets, actualCount)
  *
- * CRITICAL INTEGRITY INVARIANTS (Phase 2.1):
+ * CRITICAL INTEGRITY INVARIANTS (Phase 2.1 + 2.2):
  * - Foreign/stale exercise IDs from another workout can NEVER enter the log.
- * - If the user marked ZERO exercises as completed, NO exercise is ever auto-marked `completed`
- *   (completedExerciseIds stays `[]`; explicitly skipped exercises get `'skipped'`, unticked get `'unconfirmed'`).
+ * - Case A (`sessionConfirmedWithoutExerciseTracking: true` & 0 ticked exercises):
+ *   Session is recorded as explicitly confirmed (`sessionConfirmedWithoutExerciseTracking: true`),
+ *   NO exercise gets status `'completed'`, unticked exercises remain `'unconfirmed'`.
+ * - Case B (no explicit whole-session confirmation & 0 ticked exercises):
+ *   `sessionConfirmedWithoutExerciseTracking` is NOT set, `completedExerciseIds` stays `[]`,
+ *   unticked exercises remain `'unconfirmed'`, and session is NOT treated as explicitly confirmed.
+ * - Case C (user ticked >= 1 individual exercises):
+ *   Ticked exercises get `'completed'`, explicitly skipped get `'skipped'`, remaining unticked get
+ *   `'unconfirmed'` (if session was also confirmed as a whole) or `'skipped'` (standard partial finish) —
+ *   NEVER `'completed'`.
+ * - `completedSets` is NEVER copied from planned `ex.sets`; it is populated ONLY when the user
+ *   explicitly provides performed sets (`exerciseCompletedSets[ex.id] > 0`).
  * - Replaced exercises are always recorded with their actual replacement metadata & `originalExerciseId`.
  */
 export function buildReliableWorkoutLog(params: BuildReliableWorkoutLogParams): WorkoutLog {
@@ -346,6 +376,8 @@ export function buildReliableWorkoutLog(params: BuildReliableWorkoutLogParams): 
     durationMinutes,
     extras,
     existingCompletedLog,
+    exerciseCompletedSets,
+    sessionConfirmedWithoutExerciseTracking = false,
   } = params;
 
   const isUpdatingExistingCompleted = Boolean(existingCompletedLog);
@@ -416,12 +448,8 @@ export function buildReliableWorkoutLog(params: BuildReliableWorkoutLogParams): 
   const explicitlySkippedSet = new Set(validExplicitSkippedIds);
   const tickedSet = new Set(validTickedIds);
 
-  // Strict per-exercise truthfulness (Phase 2.1):
-  // - Only explicitly ticked exercises receive status 'completed'.
-  // - If user ticked >= 1 exercise, unticked exercises in that session are marked 'skipped'.
-  // - If user ticked ZERO exercises (whether same-day Finish without ticking or retroactive session log),
-  //   NEVER auto-mark any exercise 'completed': explicitly skipped get 'skipped', others get 'unconfirmed'.
   const hasExplicitSessionTicks = validTickedIds.length > 0;
+  const isSessionExplicitlyConfirmed = sessionConfirmedWithoutExerciseTracking === true;
 
   const completedIds: string[] = [];
   const skippedIds: string[] = [];
@@ -435,11 +463,16 @@ export function buildReliableWorkoutLog(params: BuildReliableWorkoutLogParams): 
     if (isConfirmedCompleted) {
       status = 'completed';
       completedIds.push(ex.id);
-    } else if (wasExplicitlySkipped || hasExplicitSessionTicks) {
+    } else if (wasExplicitlySkipped) {
+      status = 'skipped';
+      skippedIds.push(ex.id);
+    } else if (hasExplicitSessionTicks && !isSessionExplicitlyConfirmed) {
+      // Standard partial finish (without whole-session confirmation): unticked rows are skipped
       status = 'skipped';
       skippedIds.push(ex.id);
     } else {
-      // Zero exercises were ticked in this session -> record honestly as 'unconfirmed' (NEVER 'completed')
+      // Case A (explicit session confirm with 0 ticks), Case B (finish with 0 ticks),
+      // or Case C (explicit session confirm with partial ticks): unticked remain 'unconfirmed' (NEVER 'completed')
       status = 'unconfirmed';
     }
 
@@ -450,13 +483,24 @@ export function buildReliableWorkoutLog(params: BuildReliableWorkoutLogParams): 
         ? todayState.exerciseReps[ex.id]
         : undefined;
 
+    // Phase 2.2: NEVER copy planned `ex.sets` into `completedSets`.
+    // Only persist `completedSets` when the user explicitly enters a positive set count.
+    const rawExplicitSets = exerciseCompletedSets?.[ex.id];
+    const explicitCompletedSets =
+      isConfirmedCompleted &&
+      typeof rawExplicitSets === 'number' &&
+      Number.isFinite(rawExplicitSets) &&
+      rawExplicitSets > 0
+        ? Math.round(rawExplicitSets)
+        : undefined;
+
     performedExercises.push({
       exerciseId: ex.id,
       ...(originalPlanned ? { originalExerciseId: originalPlanned.id } : {}),
       name: ex.name,
       status,
       plannedSets: ex.sets,
-      ...(isConfirmedCompleted && typeof ex.sets === 'number' ? { completedSets: ex.sets } : {}),
+      ...(explicitCompletedSets !== undefined ? { completedSets: explicitCompletedSets } : {}),
       plannedReps: ex.reps,
       ...(actualCount !== undefined && actualCount > 0 ? { actualCount } : {}),
       ...(ex.isTimed ? { isTimed: true } : {}),
@@ -485,6 +529,7 @@ export function buildReliableWorkoutLog(params: BuildReliableWorkoutLogParams): 
     plannedType: plannedWorkout.type,
     plannedExerciseIds,
     performedExercises,
+    ...(isSessionExplicitlyConfirmed ? { sessionConfirmedWithoutExerciseTracking: true } : {}),
     ...(replacedExercises.length > 0 ? { replacedExercises } : {}),
     ...(skippedIds.length > 0 ? { skippedExerciseIds: skippedIds } : {}),
     ...(extras?.rpe !== undefined ? { rpe: extras.rpe } : {}),

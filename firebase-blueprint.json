@@ -200,6 +200,10 @@
           "type": "array",
           "description": "Bounded list (max 60) of planned/effective exercise IDs explicitly or implicitly skipped in this session."
         },
+        "sessionConfirmedWithoutExerciseTracking": {
+          "type": "boolean",
+          "description": "Optional flag set true only when the user explicitly confirms the session as a whole without per-exercise tracking."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

@@ -288,6 +288,8 @@ export interface WorkoutLog {
   performedExercises?: PerformedExerciseRecord[];
   replacedExercises?: ReplacedExerciseLogEntry[];
   skippedExerciseIds?: string[];
+  /** True ONLY when the user explicitly confirms the session as a whole without per-exercise tracking. */
+  sessionConfirmedWithoutExerciseTracking?: boolean;
 }
 
 export type ReadinessLevel = 'green' | 'yellow' | 'red';
