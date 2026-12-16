@@ -73,7 +73,11 @@ export function processWorkoutCompletion(
 
   if (workoutType === 'recovery_choice') {
     xpGained = 50;
-  } else if (workoutType === 'back_bulletproof') {
+  } else if (
+    workoutType === 'back_bulletproof' ||
+    workoutType === 'hip_mobility' ||
+    workoutType === 'spine_thoracic'
+  ) {
     xpGained += 30; // Spine & Hip Resilience bonus
   } else if (workoutType === 'animal_flow') {
     xpGained += 20;
@@ -146,7 +150,15 @@ export function processWorkoutCompletion(
       if (difficultyFeedback !== 'too_hard') {
         updated.coreChallengeReps = Math.min(200, (updated.coreChallengeReps || 100) + 10);
       }
-    } else if (workoutType === 'calisthenics' || workoutType === 'isometrics' || workoutType === 'squat_challenge') {
+    } else if (
+      workoutType === 'calisthenics' ||
+      workoutType === 'isometrics' ||
+      workoutType === 'squat_challenge' ||
+      workoutType === 'strength_a' ||
+      workoutType === 'strength_b' ||
+      workoutType === 'strength_c' ||
+      workoutType === 'strength_d'
+    ) {
       if (difficultyFeedback !== 'too_hard') {
         updated.calisthenicsLevel = Math.min(10, updated.calisthenicsLevel + 1);
       }
@@ -164,7 +176,11 @@ export function processWorkoutCompletion(
     } else if (workoutType === 'animal_flow') {
       updated.animalFlowLevel = Math.min(5, (updated.animalFlowLevel || 1) + 1);
       updated.bjjFlowLevel = Math.min(5, (updated.bjjFlowLevel || 1) + 1);
-    } else if (workoutType === 'back_bulletproof') {
+    } else if (
+      workoutType === 'back_bulletproof' ||
+      workoutType === 'hip_mobility' ||
+      workoutType === 'spine_thoracic'
+    ) {
       updated.backRehabCount += 1;
     } else if (workoutType === 'bjj_flow') {
       updated.bjjFlowLevel = Math.min(5, updated.bjjFlowLevel + 1);
@@ -191,6 +207,10 @@ export function processWorkoutCompletion(
   const hasUpperBackWork =
     workoutType === 'isometrics' ||
     workoutType === 'back_bulletproof' ||
+    workoutType === 'spine_thoracic' ||
+    workoutType === 'strength_b' ||
+    workoutType === 'strength_c' ||
+    workoutType === 'strength_d' ||
     workoutType === 'pyramid' ||
     workoutType === 'calisthenics' ||
     workoutType === 'challenge' ||
@@ -201,6 +221,9 @@ export function processWorkoutCompletion(
         id.includes('upper_back') ||
         id.includes('towel_row') ||
         id.includes('towel_pull') ||
+        id.includes('band_seated_row') ||
+        id.includes('band_split_stance_row') ||
+        id.includes('band_hinge_row') ||
         id.includes('elbow_back') ||
         id.includes('scapular')
     );

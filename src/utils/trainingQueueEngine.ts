@@ -177,6 +177,55 @@ export const WORKOUT_ROLE_MAPPINGS: Record<WorkoutType, WorkoutRoleMapping> = {
     advancesStrengthQueue: false,
     focusAreaHr: 'mjerenje napretka',
   },
+  // TataFit 2.0 Phase 3: Reconstructed Rolling Strength Program (A/B/C/D) & Split Mobility Pillars
+  strength_a: {
+    workoutType: 'strength_a',
+    mappedRole: 'strength_A',
+    roleLabelHr: 'A · Donji dio tijela & stražnji lanac',
+    strengthSlot: 'A',
+    advancesStrengthQueue: true,
+    focusAreaHr: 'noge, gluteus i stražnji lanac',
+  },
+  strength_b: {
+    workoutType: 'strength_b',
+    mappedRole: 'strength_B',
+    roleLabelHr: 'B · Gornji dio tijela & balans leđa',
+    strengthSlot: 'B',
+    advancesStrengthQueue: true,
+    focusAreaHr: 'gornji dio tijela i stvarno povlačenje leđa',
+  },
+  strength_c: {
+    workoutType: 'strength_c',
+    mappedRole: 'strength_C',
+    roleLabelHr: 'C · Cijelo tijelo & pokret',
+    strengthSlot: 'C',
+    advancesStrengthQueue: true,
+    focusAreaHr: 'cijelotjelesna snaga, unilateralni rad i pokret',
+  },
+  strength_d: {
+    workoutType: 'strength_d',
+    mappedRole: 'strength_D',
+    roleLabelHr: 'D · Opcionalna specijalizacija',
+    strengthSlot: 'D',
+    advancesStrengthQueue: true,
+    focusAreaHr: 'opcionalna specijalizacija slabijih područja',
+  },
+  hip_mobility: {
+    workoutType: 'hip_mobility',
+    mappedRole: 'mobility_hip',
+    roleLabelHr: 'Mobilnost · Hip Mobility & Resilience',
+    strengthSlot: null,
+    advancesStrengthQueue: false,
+    focusAreaHr: 'mobilnost i otpornost kukova',
+  },
+  spine_thoracic: {
+    workoutType: 'spine_thoracic',
+    mappedRole: 'mobility_spine',
+    roleLabelHr: 'Mobilnost · Spine & Thoracic Resilience',
+    strengthSlot: null,
+    advancesStrengthQueue: false,
+    focusAreaHr: 'mobilnost i kontrola kralježnice',
+  },
 };
 
 export const SLOT_LABELS_HR: Record<StrengthQueueSlot, string> = {
@@ -218,6 +267,8 @@ const NON_STRENGTH_WORKOUT_TYPES = new Set<WorkoutType>([
   'tabata',
   'shadow_boxing',
   'back_bulletproof',
+  'hip_mobility',
+  'spine_thoracic',
   'recovery_choice',
   'animal_flow',
   'bjj_flow',
@@ -301,7 +352,11 @@ export function classifyActualStrengthSlot(
     return null;
   }
 
-  // 5. Classify strictly from actual performed work (NO fallback to planned log.type!)
+  // 5. Classify strictly from actual performed work (NO fallback to planned log.type on unconfirmed/micro/insufficient logs!)
+  // Optional Specialization D with verified strength work stays classified as D so it never disrupts A/B/C order
+  if (log.type === 'strength_d') {
+    return 'D';
+  }
   if (lowerUnits >= 1.0 && upperUnits >= 1.0) {
     return 'C';
   }
@@ -714,8 +769,31 @@ export function computeAdaptiveRecommendation(
       ? 'micro'
       : preferredMode || progression.preferences?.activeTataMode || 'standard';
 
-  // Score every existing workout template transparently
+  // Score primary Phase 3 programs + cardio/skills + compatible legacy templates transparently
+  const PRIMARY_PHASE3_STRENGTH_TYPES = new Set<WorkoutType>([
+    'strength_a',
+    'strength_b',
+    'strength_c',
+    'strength_d',
+  ]);
+  const PRIMARY_PHASE3_MOBILITY_TYPES = new Set<WorkoutType>([
+    'hip_mobility',
+    'spine_thoracic',
+  ]);
+
   const candidateTypes: WorkoutType[] = [
+    'strength_a',
+    'strength_b',
+    'strength_c',
+    'strength_d',
+    'hip_mobility',
+    'spine_thoracic',
+    'animal_flow',
+    'walking_challenge',
+    'running',
+    'tabata',
+    'shadow_boxing',
+    // Legacy templates kept for full backward compatibility & user flexibility
     'squat_challenge',
     'calisthenics',
     'pyramid',
@@ -724,11 +802,6 @@ export function computeAdaptiveRecommendation(
     'emom',
     'core_challenge',
     'back_bulletproof',
-    'animal_flow',
-    'walking_challenge',
-    'running',
-    'tabata',
-    'shadow_boxing',
   ];
 
   const scoredCandidates: WorkoutCandidateOption[] = [];
@@ -774,9 +847,11 @@ export function computeAdaptiveRecommendation(
       }
     }
 
-    // Extra guard: if push volume is already high, strongly avoid recommending another push-heavy session
+    // Extra guard: if push volume is already high, strongly avoid recommending push-heavy sessions
     if (pushLoadHigh && (wType === 'calisthenics' || wType === 'pyramid' || wType === 'challenge')) {
       highLoadPenalty += 18;
+    } else if (pushLoadHigh && wType === 'strength_b') {
+      highLoadPenalty += 12;
     }
 
     // Avoid repeating identical workout type back-to-back
@@ -785,6 +860,11 @@ export function computeAdaptiveRecommendation(
     // 3. Rolling Queue slot alignment
     let queueBonus = 0;
     if (mapping.advancesStrengthQueue && mapping.strengthSlot) {
+      // Prefer the reconstructed Phase 3 A/B/C/D templates over legacy templates of the same slot
+      if (PRIMARY_PHASE3_STRENGTH_TYPES.has(wType)) {
+        queueBonus += 6;
+      }
+
       if (queueState.strengthSessions7d < 2.75) {
         if (mapping.strengthSlot === queueState.nextNaturalSlot) {
           queueBonus += 14;
@@ -792,15 +872,15 @@ export function computeAdaptiveRecommendation(
           // Strong balance override when legs are genuinely neglected
           queueBonus += 18;
         } else if (mapping.strengthSlot === 'D') {
-          queueBonus -= 6; // Keep D optional until core A/B/C are covered
+          queueBonus -= 8; // Keep D strictly optional until core A/B/C are covered
         }
       } else {
         // 3 strength sessions already achieved in rolling 7d -> optional D or non-strength pillars shine
-        if (mapping.strengthSlot === 'D') queueBonus += 8;
+        if (mapping.strengthSlot === 'D') queueBonus += 9;
         else queueBonus -= 8;
       }
 
-      // Within Slot B (calisthenics / pyramid / challenge), prefer less-recently-used and balanced upper
+      // Within legacy Slot B/C templates, preserve prior tie-breakers
       if (mapping.strengthSlot === 'B' && wType === 'calisthenics') {
         queueBonus += 2;
       }
@@ -808,16 +888,34 @@ export function computeAdaptiveRecommendation(
         queueBonus += 1.5;
       }
     } else {
-      // Non-strength modalities (Mobility / Cardio / Skills)
-      if (wType === 'back_bulletproof') {
-        const hipLow = balanceReport.domains.hip_mobility_resilience.status === 'neglected';
-        const spineLow = balanceReport.domains.spine_thoracic_resilience.status === 'neglected';
+      // Non-strength modalities (Separated Hip/Spine Mobility, Cardio, Skills) — NEVER shift Strength Queue
+      const hipLow = balanceReport.domains.hip_mobility_resilience.status === 'neglected';
+      const spineLow = balanceReport.domains.spine_thoracic_resilience.status === 'neglected';
+
+      if (PRIMARY_PHASE3_MOBILITY_TYPES.has(wType)) {
+        queueBonus += 3;
+      }
+
+      if (wType === 'hip_mobility') {
+        if (queueState.strengthSessions7d >= 2.5 && hipLow) {
+          queueBonus += 13;
+        } else if (hipLow && !lowerNeglected) {
+          queueBonus += 7;
+        }
+      } else if (wType === 'spine_thoracic') {
         if (isHealthProfile && backDaysSince !== null && backDaysSince > 7) {
           queueBonus += 16;
-        } else if (queueState.strengthSessions7d >= 2.5 && (hipLow || spineLow)) {
+        } else if (queueState.strengthSessions7d >= 2.5 && spineLow) {
+          queueBonus += 13;
+        } else if (spineLow && !lowerNeglected) {
+          queueBonus += 7;
+        }
+      } else if (wType === 'back_bulletproof') {
+        // Kept for legacy compatibility, slightly behind split hip_mobility / spine_thoracic pillars
+        if (isHealthProfile && backDaysSince !== null && backDaysSince > 7) {
           queueBonus += 12;
-        } else if (hipLow && spineLow && !lowerNeglected) {
-          queueBonus += 6;
+        } else if (queueState.strengthSessions7d >= 2.5 && hipLow && spineLow) {
+          queueBonus += 10;
         }
       } else if (wType === 'walking_challenge' || wType === 'running') {
         if (
@@ -841,7 +939,13 @@ export function computeAdaptiveRecommendation(
     if (effectiveReadinessLevel === 'yellow') {
       if (wType === 'tabata' || wType === 'running' || wType === 'emom') {
         readinessMod -= 10;
-      } else if (wType === 'back_bulletproof' || wType === 'isometrics' || wType === 'walking_challenge') {
+      } else if (
+        wType === 'hip_mobility' ||
+        wType === 'spine_thoracic' ||
+        wType === 'back_bulletproof' ||
+        wType === 'isometrics' ||
+        wType === 'walking_challenge'
+      ) {
         readinessMod += 3;
       }
     }
@@ -865,8 +969,14 @@ export function computeAdaptiveRecommendation(
       shortReasonHr = 'Noge i stražnji lanac su prioritet u 7d';
     } else if (mapping.strengthSlot === queueState.nextNaturalSlot && queueState.strengthSessions7d < 2.75) {
       shortReasonHr = `Sljedeći u redu snage (${mapping.strengthSlot})`;
+    } else if (mapping.strengthSlot === 'D') {
+      shortReasonHr = 'Opcionalni 4. trening (nula duga ako preskočiš)';
+    } else if (wType === 'hip_mobility') {
+      shortReasonHr = 'Odvojena mobilnost kukova (ne pomiče red snage)';
+    } else if (wType === 'spine_thoracic') {
+      shortReasonHr = 'Odvojena mobilnost kralježnice (ne pomiče red snage)';
     } else if (wType === 'back_bulletproof') {
-      shortReasonHr = 'Mobilnost kukova i kralježnice (ne pomiče red snage)';
+      shortReasonHr = 'Kombinirani Spine & Hip protokol (ne pomiče red snage)';
     } else if (wType === 'walking_challenge' || wType === 'running' || wType === 'tabata') {
       shortReasonHr = 'Kardio (ne pomiče red snage)';
     } else if (wType === 'animal_flow') {
@@ -963,7 +1073,13 @@ export function computeAdaptiveRecommendation(
         'Preporučujemo Cijelo tijelo & Pokret (C) za spajanje snage, kontrole trupa i funkcionalnih obrazaca nakon prethodnih treninga.';
     } else if (winner.strengthSlot === 'D') {
       explanationHr =
-        'Tri glavna treninga snage u zadnjih 7 dana su već ostvarena — ovaj opcionalni trening (D) usmjeren je na slabije zastupljene dijelove poput trupa i lopatica.';
+        'Tri glavna treninga snage u zadnjih 7 dana su već ostvarena — ovaj opcionalni trening (D) usmjeren je na slabije zastupljene dijelove (dodatno povlačenje, lopatice, ruke, stopala i pokret) bez ikakve obveze.';
+    } else if (winner.workoutType === 'hip_mobility') {
+      explanationHr =
+        'Preporučujemo zaseban program Hip Mobility & Resilience jer je mobilnost kukova slabije zastupljena u zadnjih 7 dana. Ovaj program ne pomiče redoslijed treninga snage.';
+    } else if (winner.workoutType === 'spine_thoracic') {
+      explanationHr =
+        'Preporučujemo zaseban program Spine & Thoracic Resilience za torakalnu mobilnost, segmentnu kontrolu kralježnice i trup. Ovaj program ne pomiče redoslijed treninga snage.';
     } else if (winner.workoutType === 'back_bulletproof') {
       explanationHr =
         'Preporučujemo Spine & Hip protokol jer su mobilnost kukova i kralježnice slabije zastupljene u zadnjih 7 dana. Ovaj trening ne pomiče tvoj red treninga snage.';
@@ -982,29 +1098,37 @@ export function computeAdaptiveRecommendation(
     }
   }
 
-  // Secondary gentle hint (Hip mobility reminder or pulling strength / equipment note)
+  // Secondary gentle hint (Hip mobility or Spine reminder or pulling strength / equipment note)
   let secondaryHintHr: string | undefined;
   const hipLow =
     balanceReport.categories.hip_mobility.status === 'neglected' ||
     balanceReport.categories.hip_mobility.status === 'underrepresented';
-  if (winner.workoutType !== 'back_bulletproof' && hipLow) {
+  const spineLow =
+    balanceReport.categories.spine_thoracic_mobility.status === 'neglected' ||
+    balanceReport.categories.spine_thoracic_mobility.status === 'underrepresented';
+
+  if (winner.workoutType !== 'hip_mobility' && winner.workoutType !== 'back_bulletproof' && hipLow) {
     secondaryHintHr =
-      'Mobilnost kukova je slabije zastupljena u 7d — po želji možeš ubaciti kratku mobilnost ili Spine & Hip rutinu.';
+      'Mobilnost kukova je slabije zastupljena u 7d — po želji možeš bilo kad pokrenuti zaseban Hip Mobility program.';
+  } else if (winner.workoutType !== 'spine_thoracic' && winner.workoutType !== 'back_bulletproof' && spineLow) {
+    secondaryHintHr =
+      'Mobilnost kralježnice je slabije zastupljena u 7d — zaseban Spine & Thoracic program dostupan je jednim klikom.';
   } else if (balanceReport.pullingAudit.isTruePullingUnderrepresented) {
     secondaryHintHr = balanceReport.pullingAudit.noteHr;
   }
 
-  // Build curated diverse alternative options for one-tap user freedom (max 5 clean options excluding winner)
+  // Build curated diverse alternative options for one-tap user freedom (A/B/C/D + Mobility + Cardio + Skills)
   const alternativeOptions: WorkoutCandidateOption[] = [];
   const desiredAlternativeTypes: WorkoutType[] = [
-    'squat_challenge',
-    'calisthenics',
-    'isometrics',
-    'back_bulletproof',
+    'strength_a',
+    'strength_b',
+    'strength_c',
+    'strength_d',
+    'hip_mobility',
+    'spine_thoracic',
     'walking_challenge',
     'running',
     'animal_flow',
-    'core_challenge',
   ];
 
   for (const altType of desiredAlternativeTypes) {
@@ -1013,19 +1137,35 @@ export function computeAdaptiveRecommendation(
     if (match && match.isEquipmentFeasible) {
       alternativeOptions.push(match);
     }
-    if (alternativeOptions.length >= 5) break;
+    if (alternativeOptions.length >= 7) break;
   }
 
-  // Ensure at least one cardio & one mobility option remain accessible if not already included
-  if (alternativeOptions.length < 5) {
+  if (alternativeOptions.length < 7) {
     for (const c of scoredCandidates) {
       if (c.workoutType === winner.workoutType) continue;
       if (alternativeOptions.some(a => a.workoutType === c.workoutType)) continue;
       if (!c.isEquipmentFeasible) continue;
       alternativeOptions.push(c);
-      if (alternativeOptions.length >= 5) break;
+      if (alternativeOptions.length >= 7) break;
     }
   }
+
+  // Extract recommended workout duration, goal, and top developed category labels for clean UI summary
+  const winnerTemplate = database.find(w => w.type === winner.workoutType);
+  const recommendedDurationMin =
+    recommendedMode === 'micro'
+      ? 7
+      : winnerTemplate?.durationMin;
+  const recommendedGoalHr =
+    winnerTemplate?.primaryGoalHr || winnerTemplate?.tagline;
+  const winnerCats = winnerTemplate
+    ? (winnerTemplate.targetCategories && winnerTemplate.targetCategories.length > 0
+        ? winnerTemplate.targetCategories
+        : getWorkoutCategories(winnerTemplate, ownedEquipment))
+    : [];
+  const recommendedCategoriesHr = winnerCats
+    .slice(0, 5)
+    .map(c => balanceReport.categories[c]?.labelHr || c);
 
   return {
     dateKey,
@@ -1037,6 +1177,9 @@ export function computeAdaptiveRecommendation(
     headlineHr,
     explanationHr,
     ...(secondaryHintHr ? { secondaryHintHr } : {}),
+    ...(recommendedDurationMin !== undefined ? { recommendedDurationMin } : {}),
+    ...(recommendedGoalHr ? { recommendedGoalHr } : {}),
+    ...(recommendedCategoriesHr.length > 0 ? { recommendedCategoriesHr } : {}),
     topUnderrepresentedAreas,
     alternativeOptions,
     queueState,

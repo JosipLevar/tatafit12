@@ -445,6 +445,13 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
             </button>
           </div>
 
+          {exercise.targetRpeRange && (
+            <div className="flex items-center justify-between gap-2 text-xs text-slate-300 bg-slate-950/60 border border-slate-800/80 rounded-xl px-3.5 py-2">
+              <span className="text-slate-400 font-medium">Ciljani napor</span>
+              <span className="font-mono font-bold text-amber-300">{exercise.targetRpeRange}</span>
+            </div>
+          )}
+
           {exercise.progressionNote && (
             <div className="flex items-center gap-2 text-xs text-emerald-300/95 bg-emerald-950/25 border border-emerald-500/25 rounded-xl px-3.5 py-2.5">
               <TrendingUp className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
@@ -804,6 +811,25 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
               {exercise.backFriendlyTip}
             </p>
           </div>
+
+          {/* Optional Regression / Progression Cues from Metadata */}
+          {((exercise.metadata?.regressions && exercise.metadata.regressions.length > 0) ||
+            (exercise.metadata?.progressions && exercise.metadata.progressions.length > 0)) && (
+            <div className="text-xs text-slate-400 space-y-1 bg-slate-950/50 border border-slate-800/70 rounded-xl px-3.5 py-2.5">
+              {exercise.metadata?.regressions && exercise.metadata.regressions.length > 0 && (
+                <div>
+                  <span className="text-slate-300 font-semibold">Lakša varijanta: </span>
+                  <span>{exercise.metadata.regressions.slice(0, 2).join(' · ')}</span>
+                </div>
+              )}
+              {exercise.metadata?.progressions && exercise.metadata.progressions.length > 0 && (
+                <div>
+                  <span className="text-slate-300 font-semibold">Sljedeći korak: </span>
+                  <span>{exercise.metadata.progressions.slice(0, 2).join(' · ')}</span>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Muscle Tags */}
           <div className="flex flex-wrap items-center gap-1.5 pt-1">

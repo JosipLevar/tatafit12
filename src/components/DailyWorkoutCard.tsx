@@ -197,6 +197,18 @@ export const DailyWorkoutCard: React.FC<DailyWorkoutCardProps> = ({
         return { bg: 'from-sky-950/55 via-slate-900 to-slate-900', border: 'border-sky-500/40', accent: 'text-sky-400' };
       case 'squat_challenge':
         return { bg: 'from-teal-950/55 via-slate-900 to-slate-900', border: 'border-teal-500/40', accent: 'text-teal-400' };
+      case 'strength_a':
+        return { bg: 'from-teal-950/60 via-slate-900 to-slate-900', border: 'border-teal-500/40', accent: 'text-teal-400' };
+      case 'strength_b':
+        return { bg: 'from-indigo-950/60 via-slate-900 to-slate-900', border: 'border-indigo-500/40', accent: 'text-indigo-400' };
+      case 'strength_c':
+        return { bg: 'from-amber-950/60 via-slate-900 to-slate-900', border: 'border-amber-500/40', accent: 'text-amber-400' };
+      case 'strength_d':
+        return { bg: 'from-violet-950/55 via-slate-900 to-slate-900', border: 'border-violet-500/40', accent: 'text-violet-300' };
+      case 'hip_mobility':
+        return { bg: 'from-cyan-950/60 via-slate-900 to-slate-900', border: 'border-cyan-500/40', accent: 'text-cyan-400' };
+      case 'spine_thoracic':
+        return { bg: 'from-emerald-950/60 via-slate-900 to-slate-900', border: 'border-emerald-500/40', accent: 'text-emerald-400' };
       default:
         return { bg: 'from-indigo-950/50 via-slate-900 to-slate-900', border: 'border-indigo-500/40', accent: 'text-indigo-400' };
     }
@@ -686,6 +698,30 @@ export const DailyWorkoutCard: React.FC<DailyWorkoutCardProps> = ({
             </div>
           )}
 
+          {/* Optional Cooldown / Finishing Mobility Block */}
+          {!isMicroMode && workout.cooldownSteps && workout.cooldownSteps.length > 0 && (
+            <div className="mt-4 pt-3.5 border-t border-slate-800/80 space-y-1.5">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                Hlađenje & završna mobilnost (3–5 min)
+              </div>
+              <ul className="space-y-1.5 text-xs text-slate-300 leading-relaxed">
+                {workout.cooldownSteps.map((step, idx) => (
+                  <li key={step.id || idx} className="flex items-start gap-2">
+                    <span className="text-emerald-400 font-mono shrink-0">{idx + 1}.</span>
+                    <div className="min-w-0">
+                      <span className="font-semibold text-slate-200">{step.name}</span>
+                      <span className="text-slate-500 mx-1.5" aria-hidden="true">·</span>
+                      <span className="font-mono text-amber-300/90">{step.durationOrReps}</span>
+                      {step.cue && (
+                        <span className="block text-[11px] text-slate-400 mt-0.5">{step.cue}</span>
+                      )}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
           {/* Completion & Secondary Actions */}
           <div className="mt-6 pt-4 border-t border-slate-800 flex flex-col gap-3">
             {workout.type === 'benchmark' && !isWorkoutAlreadyLogged && onOpenBenchmarkModal ? (
@@ -978,6 +1014,12 @@ const ExerciseRow: React.FC<ExerciseRowProps> = ({
               </span>
             );
           })()}
+          {exercise.targetRpeRange && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono text-slate-300 shrink-0">{exercise.targetRpeRange}</span>
+            </>
+          )}
           {exercise.tempo && (
             <>
               <span aria-hidden="true">·</span>

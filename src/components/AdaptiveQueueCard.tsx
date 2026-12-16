@@ -37,11 +37,15 @@ export const AdaptiveQueueCard: React.FC<AdaptiveQueueCardProps> = ({
   const {
     queueState,
     balanceReport,
+    headlineHr,
     explanationHr,
     secondaryHintHr,
     topUnderrepresentedAreas,
     alternativeOptions,
     recommendedSlot,
+    recommendedDurationMin,
+    recommendedGoalHr,
+    recommendedCategoriesHr,
     volumeAdjustedForRecovery,
   } = recommendation;
 
@@ -68,8 +72,14 @@ export const AdaptiveQueueCard: React.FC<AdaptiveQueueCardProps> = ({
             <>
               <span aria-hidden="true">·</span>
               <span>
-                Red snage: <strong className="text-slate-200">Slot {recommendedSlot}</strong>
+                Red snage: <strong className="text-slate-200">Trening {recommendedSlot}</strong>
               </span>
+            </>
+          )}
+          {recommendedDurationMin && !isSwappedByUser && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono text-slate-300">~{recommendedDurationMin} min</span>
             </>
           )}
           {queueState.lastCompletedSlot && (
@@ -102,9 +112,26 @@ export const AdaptiveQueueCard: React.FC<AdaptiveQueueCardProps> = ({
 
       {/* Clear human explanation of why this workout is recommended */}
       <div className="space-y-1.5">
-        <p className="text-sm text-slate-100 leading-relaxed">
+        {!isSwappedByUser && headlineHr && (
+          <div className="text-sm font-bold text-white leading-snug">
+            {headlineHr}
+          </div>
+        )}
+        <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">
           {explanationHr}
         </p>
+        {!isSwappedByUser && recommendedGoalHr && (
+          <p className="text-xs text-slate-300 leading-relaxed">
+            <span className="text-slate-400 font-medium">Glavni cilj: </span>
+            {recommendedGoalHr}
+          </p>
+        )}
+        {!isSwappedByUser && recommendedCategoriesHr && recommendedCategoriesHr.length > 0 && (
+          <p className="text-xs text-slate-400 leading-relaxed">
+            <span className="text-slate-300 font-medium">Razvija: </span>
+            {recommendedCategoriesHr.join(' · ')}
+          </p>
+        )}
         {isSwappedByUser && (
           <p className="text-xs text-amber-300/90 leading-relaxed">
             Danas si odabrao drugi trening — sustav će zabilježiti točno ono što odradiš, a prioriteti slabije zastupljenih područja ostaju sačuvani.
@@ -224,6 +251,44 @@ export const AdaptiveQueueCard: React.FC<AdaptiveQueueCardProps> = ({
                 <span>Vrati preporuku</span>
               </button>
             )}
+          </div>
+
+          {/* Direct separate access to Hip Mobility & Resilience and Spine & Thoracic Resilience */}
+          <div className="space-y-1.5">
+            <div className="text-[11px] text-slate-400">
+              Mobilnost (zasebni programi — ne pomiču red snage):
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => onSelectWorkoutType('hip_mobility')}
+                className={`min-h-[44px] text-left px-3.5 py-2 rounded-xl border transition-colors cursor-pointer ${
+                  activeWorkoutType === 'hip_mobility'
+                    ? 'bg-cyan-500/15 border-cyan-400/50 text-white'
+                    : 'bg-slate-950/75 border-slate-800 hover:border-cyan-500/40 text-slate-200'
+                }`}
+              >
+                <div className="text-xs font-bold text-cyan-300">Hip Mobility &amp; Resilience</div>
+                <div className="text-[11px] text-slate-400 truncate">
+                  Kukovi, IR/ER, aduktori, gluteus i stopalo · ~26 min
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onSelectWorkoutType('spine_thoracic')}
+                className={`min-h-[44px] text-left px-3.5 py-2 rounded-xl border transition-colors cursor-pointer ${
+                  activeWorkoutType === 'spine_thoracic'
+                    ? 'bg-emerald-500/15 border-emerald-400/50 text-white'
+                    : 'bg-slate-950/75 border-slate-800 hover:border-emerald-500/40 text-slate-200'
+                }`}
+              >
+                <div className="text-xs font-bold text-emerald-300">Spine &amp; Thoracic Resilience</div>
+                <div className="text-[11px] text-slate-400 truncate">
+                  Torakalna mobilnost, Jefferson Curl i stabilnost trupa · ~25 min
+                </div>
+              </button>
+            </div>
           </div>
 
           {showAlternatives && (

@@ -45,6 +45,7 @@ import { normalizeUserEquipmentInventory } from './data/exerciseCatalog';
 import { getZagrebDateString, getZagrebYesterdayDateString } from './utils/dateUtils';
 import { generateDailyWorkout, getAdaptiveDailyPlan } from './utils/dailyWorkoutGenerator';
 import { adaptWorkoutForOwnedEquipment } from './utils/trainingQueueEngine';
+import { applyTransparentProgressionToWorkout } from './utils/exerciseProgression';
 import {
   buildReliableWorkoutLog,
   getEffectiveWorkoutExercises,
@@ -426,13 +427,19 @@ function TataFitDashboard({
     if (customWorkoutSwap) {
       const db = getWorkoutDatabase(progression);
       const swappedRaw = db.find(w => w.type === customWorkoutSwap) || generatedWorkout;
-      const swapped = adaptWorkoutForOwnedEquipment(swappedRaw, ownedEquipment);
+      const adapted = adaptWorkoutForOwnedEquipment(swappedRaw, ownedEquipment);
+      const priorLogs = workoutLogs.filter(l => l.dateKey < currentDateStr);
+      const { workout: progressed } = applyTransparentProgressionToWorkout(
+        adapted,
+        priorLogs,
+        currentDateStr
+      );
       return {
-        ...swapped,
-        id: `${swapped.id}_${currentDateStr}`,
+        ...progressed,
+        id: `${progressed.id}_${currentDateStr}`,
         dateKey: currentDateStr,
-        title: `${swapped.title} (Prilagođeno)`,
-        description: swapped.description,
+        title: progressed.title,
+        description: progressed.description,
       };
     }
     return generatedWorkout;

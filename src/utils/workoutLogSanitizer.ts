@@ -28,6 +28,12 @@ export const ALLOWED_WORKOUT_TYPES = new Set<string>([
   'isometrics',
   'recovery_choice',
   'benchmark',
+  'strength_a',
+  'strength_b',
+  'strength_c',
+  'strength_d',
+  'hip_mobility',
+  'spine_thoracic',
 ]);
 
 export const ALLOWED_MODES = new Set<string>(['micro', 'standard', 'full']);

@@ -22,6 +22,7 @@ import {
   adaptWorkoutForOwnedEquipment,
   computeAdaptiveRecommendation,
 } from './trainingQueueEngine';
+import { applyTransparentProgressionToWorkout } from './exerciseProgression';
 
 export interface BackWorkoutStatus {
   daysSince: number | null;     // broj dana od zadnjeg treninga kralježnice i kukova
@@ -58,7 +59,14 @@ export function getDaysSinceLastBackWorkout(
   workoutLogs: WorkoutLog[]
 ): BackWorkoutStatus {
   const backLogs = workoutLogs
-    .filter(l => l.type === 'back_bulletproof' && l.status === 'completed' && l.dateKey < currentDateStr)
+    .filter(
+      l =>
+        (l.type === 'back_bulletproof' ||
+          l.type === 'spine_thoracic' ||
+          l.type === 'hip_mobility') &&
+        l.status === 'completed' &&
+        l.dateKey < currentDateStr
+    )
     .sort((a, b) => b.dateKey.localeCompare(a.dateKey));
 
   if (backLogs.length === 0) {
@@ -209,13 +217,19 @@ export function getAdaptiveDailyPlan(
     description = `${recommendation.explanationHr} ${equipmentSafeTemplate.description}`;
   }
 
-  const workout: DailyWorkout = {
+  const baseWorkout: DailyWorkout = {
     ...equipmentSafeTemplate,
     id: `${equipmentSafeTemplate.id}_${dateStr}`,
     dateKey: dateStr,
     description,
     isMandatoryBackRoutine: isHealthProfile && equipmentSafeTemplate.type === 'back_bulletproof',
   };
+
+  const { workout } = applyTransparentProgressionToWorkout(
+    baseWorkout,
+    workoutLogs.filter(l => l.dateKey < dateStr),
+    dateStr
+  );
 
   return { workout, recommendation };
 }

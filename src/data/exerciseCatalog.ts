@@ -2011,6 +2011,135 @@ export const EXERCISE_METADATA_REGISTRY: Record<string, ExerciseMetadata> = {
   }),
 
   // =========================================================================
+  // 17B. TATAFIT 2.0 PHASE 3 – OWNED-EQUIPMENT GAP-FILLERS (ZERO ANCHOR / ZERO UNAVAILABLE GEAR)
+  // =========================================================================
+  band_split_stance_row: meta('band_split_stance_row', {
+    canonicalFamily: 'band_row',
+    primaryCategory: 'horizontal_pull',
+    secondaryCategories: [
+      { category: 'elbow_flexion', weight: 0.45 },
+      { category: 'shoulder_stability', weight: 0.4 },
+      { category: 'anti_rotation', weight: 0.25 },
+    ],
+    developmentDomains: ['strength_muscular', 'spine_thoracic_resilience'],
+    movementPattern: 'horizontal_pull',
+    primaryMuscles: ['Latissimus dorsi', 'Romboidi', 'Srednji trapez'],
+    secondaryMuscles: ['Biceps', 'Stražnje rame', 'Duboki trup'],
+    activityType: 'strength',
+    pullClassification: 'pulling_strength',
+    requiredEquipment: ['light_open_band', 'chair_couch'],
+    difficultyLevel: 'beginner',
+    recommendedSets: '3',
+    recommendedRepsOrDuration: '12-15 po ruci (2s pauza u vrhu)',
+    regressions: ['band_seated_row'],
+    progressions: ['band_hinge_row', 'equip_heavy_band_row', 'equip_pullup_bar_inverted_row'],
+    specialNotes:
+      'STVARNO HORIZONTALNO POVLAČENJE bez vanjskog sidrišta: traka je sigurno učvršćena ispod vlastitog prednjeg stopala, a druga ruka oslonjena na kauč/stolicu radi zaštite lumbalne kralježnice.',
+    requiresAnchor: false,
+  }),
+
+  band_hinge_row: meta('band_hinge_row', {
+    canonicalFamily: 'band_row',
+    primaryCategory: 'horizontal_pull',
+    secondaryCategories: [
+      { category: 'elbow_flexion', weight: 0.4 },
+      { category: 'shoulder_stability', weight: 0.45 },
+      { category: 'hip_dominant', weight: 0.25 },
+    ],
+    developmentDomains: ['strength_muscular', 'spine_thoracic_resilience'],
+    movementPattern: 'horizontal_pull',
+    primaryMuscles: ['Latissimus dorsi', 'Romboidi', 'Srednji trapez'],
+    secondaryMuscles: ['Biceps', 'Stražnje rame', 'Erektori kralježnice'],
+    activityType: 'strength',
+    pullClassification: 'pulling_strength',
+    requiredEquipment: ['light_open_band'],
+    difficultyLevel: 'intermediate',
+    recommendedSets: '3',
+    recommendedRepsOrDuration: '14-16 sporih ponavljanja (2s stisak)',
+    regressions: ['band_seated_row', 'band_split_stance_row'],
+    progressions: ['equip_heavy_band_row', 'equip_pullup_bar_inverted_row'],
+    specialNotes:
+      'Bilateralno koncentrično veslanje u blagom hip-hinge položaju s otvorenom trakom ispod oba stopala (bez vanjskog sidrišta). Skrati hvat bliže stopalima za veći otpor.',
+    limitations: ['Držati neutralnu kralježnicu; ako osjetiš zamor u donjim leđima, prijeđi na band_seated_row ili band_split_stance_row s osloncem na kauč.'],
+    requiresAnchor: false,
+  }),
+
+  hip_hinge_b_stance_rdl: meta('hip_hinge_b_stance_rdl', {
+    canonicalFamily: 'hip_hinge_rdl',
+    primaryCategory: 'hip_dominant',
+    secondaryCategories: [
+      { category: 'hamstrings', weight: 0.75 },
+      { category: 'gluteus', weight: 0.65 },
+      { category: 'unilateral_lower_body', weight: 0.55 },
+    ],
+    developmentDomains: ['strength_muscular', 'hip_mobility_resilience'],
+    movementPattern: 'hip_dominant',
+    primaryMuscles: ['Zadnja loža (hamstrings)', 'Gluteus maximus'],
+    secondaryMuscles: ['Gluteus medius', 'Erektori kralježnice', 'Stopala'],
+    activityType: 'strength',
+    pullClassification: 'none',
+    requiredEquipment: ['bodyweight'],
+    optionalEquipment: ['light_open_band', 'wall'],
+    difficultyLevel: 'intermediate',
+    recommendedSets: '3',
+    recommendedRepsOrDuration: '8-10 po nozi (tempo 3-1-1)',
+    regressions: ['back_glute_bridge'],
+    progressions: ['hamstring_walkouts', 'equip_kb_goblet_squat'],
+    specialNotes:
+      'Asimetrični B-stance pretklon kukom (80% težine na prednjoj nozi, stražnji prsti lagano za ravnotežu). Otvorena traka ispod prednjeg stopala pojačava otpor bez dodatne opreme.',
+    limitations: ['Kretanje isključivo iz zgloba kuka s ravnim leđima; na desnom kuku ostati u potpuno bezbolnom kutu bez rotacije zdjelice.'],
+    requiresAnchor: false,
+  }),
+
+  hip_90_90_controlled_rotations: meta('hip_90_90_controlled_rotations', {
+    canonicalFamily: 'hip_90_90',
+    primaryCategory: 'hip_mobility',
+    secondaryCategories: [{ category: 'gluteus', weight: 0.25 }],
+    developmentDomains: ['hip_mobility_resilience'],
+    movementPattern: 'hip_mobility',
+    primaryMuscles: ['Unutarnji i vanjski rotatori kuka', 'Gluteus medius'],
+    secondaryMuscles: ['Aduktori', 'Kapsula kuka'],
+    activityType: 'mobility',
+    pullClassification: 'none',
+    requiredEquipment: ['yoga_mat'],
+    optionalEquipment: ['yoga_blocks'],
+    difficultyLevel: 'beginner',
+    recommendedSets: '2',
+    recommendedRepsOrDuration: '6-8 sporih prijelaza po strani',
+    regressions: ['adductor_rockbacks'],
+    progressions: ['hip_cars_controlled'],
+    specialNotes:
+      'Aktivna kontrola unutarnje i vanjske rotacije kuka na strunjači uz opciju oslonca rukama iza leđa ili sjedenja na yoga bloku.',
+    limitations: ['Za desni kuk ostati strogo unutar bezbolnog raspona bez forsiranja duboke unutarnje rotacije ili štipanja u preponi.'],
+    isResilienceSupport: true,
+  }),
+
+  hip_side_lying_glute_med_lift: meta('hip_side_lying_glute_med_lift', {
+    canonicalFamily: 'glute_medius_control',
+    primaryCategory: 'gluteus',
+    secondaryCategories: [
+      { category: 'hip_mobility', weight: 0.4 },
+      { category: 'lateral_trunk_stability', weight: 0.3 },
+    ],
+    developmentDomains: ['hip_mobility_resilience', 'strength_muscular'],
+    movementPattern: 'hip_dominant',
+    primaryMuscles: ['Gluteus medius', 'Stabilizatori zdjelice'],
+    secondaryMuscles: ['Kosi trbušni mišići'],
+    activityType: 'strength',
+    pullClassification: 'none',
+    requiredEquipment: ['yoga_mat'],
+    optionalEquipment: ['wall'],
+    difficultyLevel: 'beginner',
+    recommendedSets: '2',
+    recommendedRepsOrDuration: '12-15 sporih ponavljanja po strani (2s vrh)',
+    regressions: ['back_glute_bridge'],
+    progressions: ['legs_marching_glute_bridge'],
+    specialNotes:
+      'Izolirana kontrola bočne stabilnosti kuka i zdjelice uz neutralan položaj zdjelice (peta blago iza linije kuka, prsti ravno naprijed).',
+    isResilienceSupport: true,
+  }),
+
+  // =========================================================================
   // 18. FUTURE-EQUIPMENT UNLOCKABLE EXERCISES (FILTERED OUT BY DEFAULT!)
   // =========================================================================
   equip_heavy_band_row: meta('equip_heavy_band_row', {

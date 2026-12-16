@@ -15,6 +15,7 @@ import {
   enrichWorkoutWithMetadata,
   isExerciseCompatibleWithEquipment,
 } from './exerciseCatalog';
+import { buildPhase3Workouts, PHASE3_WORKOUT_WARMUPS } from './phase3Programs';
 
 /**
  * Spine & Hip Resilience protokol (individualizirani program stabilnosti, mobilnosti i snage)
@@ -1708,6 +1709,13 @@ export function getWorkoutDatabase(progression: {
       ...BENCHMARK_WORKOUT_TEMPLATE,
       muscleGroups: ['chest', 'upper_back', 'core', 'quads'] as MuscleGroupKey[],
     },
+
+    // 16-21. TATAFIT 2.0 FAZA 3: ROLLING STRENGTH A/B/C/D & ODVOJENI HIP / SPINE PROGRAMI
+    ...buildPhase3Workouts({
+      spineHipExercises: SPINE_HIP_RESILIENCE_EXERCISES,
+      calisthenicsLevel: pLevel,
+      benchmarkHistory: progression.benchmarkHistory,
+    }),
   ];
 
   return rawWorkouts.map(enrichWorkoutWithMetadata);
@@ -2920,6 +2928,7 @@ export function getWorkoutWarmup(
         },
       ],
     },
+    ...PHASE3_WORKOUT_WARMUPS,
   };
 
   const selected = fullWarmups[workoutType] || {

@@ -24,6 +24,12 @@ import {
 } from '../types/workout';
 
 const WORKOUT_TYPE_LABELS: Record<string, string> = {
+  strength_a: 'Trening A — Donji dio & Stražnji lanac',
+  strength_b: 'Trening B — Gornji dio & Ravnoteža leđa',
+  strength_c: 'Trening C — Cijelo tijelo & Kontrola pokreta',
+  strength_d: 'Trening D — Opcionalna specijalizacija',
+  hip_mobility: 'Hip Mobility & Resilience',
+  spine_thoracic: 'Spine & Thoracic Resilience',
   calisthenics: 'Gornji Dio Snaga (Bez nogu)',
   pyramid: 'Piramida Snage — Gornji Dio & Ruke',
   emom: 'EMOM 16 Min: Trup & Noge',
@@ -36,7 +42,7 @@ const WORKOUT_TYPE_LABELS: Record<string, string> = {
   core_challenge: 'Dnevni Izazov Trup & Yoga Blok',
   walking_challenge: 'Šetnja & Koraci',
   running: 'Lagano Trčanje',
-  back_bulletproof: 'Spine & Hip Resilience',
+  back_bulletproof: 'Spine & Hip Resilience (Klasik)',
   recovery_choice: 'Pametni Oporavak',
 };
 
@@ -359,9 +365,9 @@ export const AiCoachBox: React.FC<AiCoachBoxProps> = ({
                       <div className="flex flex-wrap gap-1.5">
                         {[
                           { type: 'recovery_choice' as WorkoutType, label: 'Pametni Oporavak' },
+                          { type: 'hip_mobility' as WorkoutType, label: 'Hip Mobility' },
+                          { type: 'spine_thoracic' as WorkoutType, label: 'Spine & Thoracic' },
                           { type: 'animal_flow' as WorkoutType, label: 'Animal Flow' },
-                          { type: 'isometrics' as WorkoutType, label: 'Izometrija' },
-                          { type: 'back_bulletproof' as WorkoutType, label: 'Spine & Hip' },
                         ].map(opt => (
                           <button
                             key={opt.type}

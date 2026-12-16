@@ -14,7 +14,14 @@ export type WorkoutType =
   | 'recovery_choice'
   | 'core_challenge'
   | 'squat_challenge'
-  | 'benchmark';              // Mjesečni Test Izdržljivosti (samo u Zelenoj zoni)
+  | 'benchmark'               // Mjesečni Test Izdržljivosti (samo u Zelenoj zoni)
+  // TataFit 2.0 Phase 3: Reconstructed Rolling Strength Program (A/B/C/D) & Split Mobility Pillars
+  | 'strength_a'              // Trening A – Lower Body & Posterior Chain
+  | 'strength_b'              // Trening B – Upper Body & Back Balance
+  | 'strength_c'              // Trening C – Full Body & Movement
+  | 'strength_d'              // Trening D – Optional Specialization
+  | 'hip_mobility'            // Hip Mobility & Resilience (odvojeni program)
+  | 'spine_thoracic';         // Spine & Thoracic Resilience (odvojeni program)
 
 export type MuscleGroupKey =
   | 'chest'
@@ -159,6 +166,10 @@ export interface ExerciseItem {
   progressionNote?: string; // Vidljiva oznaka progresije temeljena na Benchmarku
   rpe?: number;             // Subjektivni napor (1-10)
   rir?: number;             // Reps In Reserve (ponavljanja u rezervi)
+  /** Phase 3 structured workout anatomy role */
+  exerciseRole?: 'main' | 'accessory' | 'stabilization' | 'cooldown';
+  /** Target intensity / RPE cue shown to the user (e.g. "RPE 7–8 (2–3 RIR)") */
+  targetRpeRange?: string;
   metadata?: ExerciseMetadata; // TataFit 2.0 Phase 1 standardized classification & equipment metadata
 }
 
@@ -214,6 +225,11 @@ export interface DailyWorkout {
   progressionSummary?: string;     // Sažetak skaliranja prema zadnjem Benchmarku
   muscleGroups?: MuscleGroupKey[]; // Primarne mišićne skupine za pametnu rotaciju
   isCustomAiWorkout?: boolean;     // True kad je trening skrojen izravno u AI Treneru
+  // TataFit 2.0 Phase 3: Structured program metadata
+  primaryGoalHr?: string;
+  targetCategories?: BalanceCategory[];
+  cooldownSteps?: WarmupStep[];
+  programSlot?: StrengthQueueSlot | 'hip_mobility' | 'spine_thoracic';
 }
 
 export interface WorkoutMetrics {
@@ -424,6 +440,8 @@ export type WorkoutProgramRole =
   | 'strength_C'
   | 'strength_D'
   | 'mobility_hip_spine'
+  | 'mobility_hip'
+  | 'mobility_spine'
   | 'cardio_aerobic'
   | 'cardio_intervals'
   | 'movement_skill'
@@ -550,11 +568,41 @@ export interface AdaptiveRecommendation {
   headlineHr: string;
   explanationHr: string;
   secondaryHintHr?: string;
+  /** Phase 3 focused recommendation summary metadata */
+  recommendedDurationMin?: number;
+  recommendedGoalHr?: string;
+  recommendedCategoriesHr?: string[];
   topUnderrepresentedAreas: UnderrepresentedAreaBadge[];
   alternativeOptions: WorkoutCandidateOption[];
   queueState: StrengthQueueState;
   balanceReport: TrainingBalanceReport;
 }
+
+// ============================================================================
+// TATAFIT 2.0 – PHASE 3: TRANSPARENT EVIDENCE-BASED EXERCISE PROGRESSION
+// ============================================================================
+
+export type ExerciseProgressionAction =
+  | 'small_progression'
+  | 'maintain'
+  | 'hold_or_regress'
+  | 'maintain_insufficient_data';
+
+export interface ExerciseProgressionRecommendation {
+  exerciseId: string;
+  action: ExerciseProgressionAction;
+  isConservativeRule: boolean;
+  evidenceSessionsCount: number;
+  lastPerformedDate: string | null;
+  lastRpe: number | null;
+  lastPainRating: number | null;
+  lastExecutionQuality: 'clean' | 'solid' | 'compromised' | null;
+  lastActualCount: number | null;
+  lastCompletedSets: number | null;
+  suggestionHr: string;
+  reasonHr: string;
+}
+
 
 
 

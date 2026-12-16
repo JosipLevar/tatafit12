@@ -96,7 +96,13 @@
             "tabata",
             "isometrics",
             "recovery_choice",
-            "benchmark"
+            "benchmark",
+            "strength_a",
+            "strength_b",
+            "strength_c",
+            "strength_d",
+            "hip_mobility",
+            "spine_thoracic"
           ],
           "maxLength": 40
         },

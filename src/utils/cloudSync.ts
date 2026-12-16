@@ -296,7 +296,13 @@ export function mergeCloudAndLocalData(
     backRehabCount: Math.max(
       localProgression.backRehabCount || 0,
       cp.backRehabCount || 0,
-      mergedLogs.filter(l => l.type === 'back_bulletproof' && l.status === 'completed').length
+      mergedLogs.filter(
+        l =>
+          (l.type === 'back_bulletproof' ||
+            l.type === 'hip_mobility' ||
+            l.type === 'spine_thoracic') &&
+          l.status === 'completed'
+      ).length
     ),
     animalFlowLevel: Math.max(localProgression.animalFlowLevel || 1, cp.animalFlowLevel || 1),
     unlockedBadges: Array.from(
