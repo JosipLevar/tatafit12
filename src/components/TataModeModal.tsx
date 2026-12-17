@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -12,6 +12,7 @@ import {
   ShieldCheck,
   SkipForward,
   Sparkles,
+  Timer,
   X,
   Zap,
 } from 'lucide-react';
@@ -30,10 +31,15 @@ import {
 import {
   TATA_MODE_CATEGORIES,
   TATA_MODE_DURATIONS,
+  TataModeExerciseTrackingState,
   applyTataModeExerciseSwap,
+  applyTataModeToggleCompleted,
+  applyTataModeToggleSkipped,
   buildTataModeSession,
   buildTataModeWorkoutLog,
+  canConfirmWholeTataModeSession,
   deriveMicroCompletionStatus,
+  formatElapsedTimeMmSs,
   formatMicroCompletionStatusHr,
   getRecommendedTataModeCategory,
   getTataModeSwapAlternatives,
@@ -69,6 +75,19 @@ const PAIN_OPTIONS: { value: number; label: string }[] = [
   { value: 5, label: '5 · Jaka bol' },
 ];
 
+const INITIAL_TRACKING_STATE: TataModeExerciseTrackingState = {
+  completedIds: [],
+  skippedIds: [],
+  confirmWholeSessionWithoutTracking: false,
+};
+
+function getMonotonicNowMs(): number {
+  if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
+    return performance.now();
+  }
+  return Date.now();
+}
+
 export const TataModeModal: React.FC<TataModeModalProps> = ({
   isOpen,
   onClose,
@@ -97,19 +116,43 @@ export const TataModeModal: React.FC<TataModeModalProps> = ({
     recommended.categoryId
   );
   const [session, setSession] = useState<TataModeSessionPlan | null>(null);
-  const [completedIds, setCompletedIds] = useState<string[]>([]);
-  const [skippedIds, setSkippedIds] = useState<string[]>([]);
+  const [tracking, setTracking] = useState<TataModeExerciseTrackingState>(INITIAL_TRACKING_STATE);
   const [expandedInfoId, setExpandedInfoId] = useState<string | null>(null);
   const [swapPickerForId, setSwapPickerForId] = useState<string | null>(null);
-
-  // Explicit user confirmation — ALWAYS starts false, NEVER auto-enabled
-  const [confirmWholeSessionWithoutTracking, setConfirmWholeSessionWithoutTracking] =
-    useState<boolean>(false);
   const [painRating, setPainRating] = useState<number>(1);
   const [difficulty, setDifficulty] = useState<'too_easy' | 'just_right' | 'too_hard'>(
     'just_right'
   );
   const [userNotes, setUserNotes] = useState<string>('');
+
+  // Reliable monotonic session elapsed timer (NEVER fabricates planned duration!)
+  const sessionStartedAtMsRef = useRef<number | null>(null);
+  const [liveElapsedSeconds, setLiveElapsedSeconds] = useState<number>(0);
+
+  // Live safety/equipment feasibility preview for the currently selected category & duration
+  const previewSession = useMemo(
+    () =>
+      buildTataModeSession({
+        categoryId: selectedCategory,
+        durationMin: selectedDuration,
+        dateKey,
+        workoutLogs,
+        ownedEquipment,
+        progression,
+        balanceReport,
+        readiness: todayReadiness,
+      }),
+    [
+      selectedCategory,
+      selectedDuration,
+      dateKey,
+      workoutLogs,
+      ownedEquipment,
+      progression,
+      balanceReport,
+      todayReadiness,
+    ]
+  );
 
   // Reset modal cleanly whenever opened
   useEffect(() => {
@@ -118,16 +161,33 @@ export const TataModeModal: React.FC<TataModeModalProps> = ({
       setSelectedCategory(recommended.categoryId);
       setSelectedDuration(todayReadiness?.level === 'red' ? 5 : 8);
       setSession(null);
-      setCompletedIds([]);
-      setSkippedIds([]);
+      setTracking(INITIAL_TRACKING_STATE);
       setExpandedInfoId(null);
       setSwapPickerForId(null);
-      setConfirmWholeSessionWithoutTracking(false);
       setPainRating(1);
       setDifficulty('just_right');
       setUserNotes('');
+      sessionStartedAtMsRef.current = null;
+      setLiveElapsedSeconds(0);
     }
   }, [isOpen, recommended.categoryId, todayReadiness?.level]);
+
+  // Tick live elapsed seconds while inside an active session
+  useEffect(() => {
+    if (!isOpen || step !== 'session' || sessionStartedAtMsRef.current === null) {
+      return;
+    }
+    const interval = setInterval(() => {
+      const startMs = sessionStartedAtMsRef.current;
+      if (startMs !== null) {
+        const nowMs = getMonotonicNowMs();
+        if (nowMs >= startMs) {
+          setLiveElapsedSeconds(Math.floor((nowMs - startMs) / 1000));
+        }
+      }
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [isOpen, step]);
 
   const handleStartSession = () => {
     const built = buildTataModeSession({
@@ -140,62 +200,64 @@ export const TataModeModal: React.FC<TataModeModalProps> = ({
       balanceReport,
       readiness: todayReadiness,
     });
+    if (!built.canStart || built.activeExercises.length === 0) {
+      return;
+    }
     setSession(built);
-    setCompletedIds([]);
-    setSkippedIds([]);
+    setTracking(INITIAL_TRACKING_STATE);
     setExpandedInfoId(null);
     setSwapPickerForId(null);
-    setConfirmWholeSessionWithoutTracking(false);
+    sessionStartedAtMsRef.current = getMonotonicNowMs();
+    setLiveElapsedSeconds(0);
     setStep('session');
   };
 
   const handleToggleCompleted = (exId: string) => {
-    setCompletedIds(prev => {
-      const exists = prev.includes(exId);
-      const next = exists ? prev.filter(id => id !== exId) : [...prev, exId];
-      if (!exists) {
-        setSkippedIds(s => s.filter(id => id !== exId));
-        setConfirmWholeSessionWithoutTracking(false);
-      }
-      return next;
-    });
+    setTracking(prev => applyTataModeToggleCompleted(prev, exId));
   };
 
   const handleToggleSkipped = (exId: string) => {
-    setSkippedIds(prev => {
-      const exists = prev.includes(exId);
-      const next = exists ? prev.filter(id => id !== exId) : [...prev, exId];
-      if (!exists) {
-        setCompletedIds(c => c.filter(id => id !== exId));
-      }
-      return next;
-    });
+    setTracking(prev => applyTataModeToggleSkipped(prev, exId));
   };
 
   const handleSwapExercise = (currentExerciseId: string, replacement: ExerciseItem) => {
     if (!session) return;
     const updated = applyTataModeExerciseSwap(session, currentExerciseId, replacement);
     setSession(updated);
-    setCompletedIds(prev => prev.filter(id => id !== currentExerciseId));
-    setSkippedIds(prev => prev.filter(id => id !== currentExerciseId));
+    setTracking(prev => ({
+      completedIds: prev.completedIds.filter(id => id !== currentExerciseId),
+      skippedIds: prev.skippedIds.filter(id => id !== currentExerciseId),
+      confirmWholeSessionWithoutTracking: prev.confirmWholeSessionWithoutTracking,
+    }));
     setSwapPickerForId(null);
   };
 
   const handleFinish = (finishMode: TataModeFinishMode) => {
-    if (!session) return;
+    if (!session || session.activeExercises.length === 0) return;
+
+    const startedAtMs = sessionStartedAtMsRef.current;
+    const endedAtMs = startedAtMs !== null ? getMonotonicNowMs() : null;
+
+    const allowWholeConfirm =
+      canConfirmWholeTataModeSession(
+        session.activeExercises.length,
+        tracking.completedIds,
+        tracking.skippedIds
+      ) && finishMode === 'complete';
+
     const log = buildTataModeWorkoutLog({
       session,
-      completedExerciseIds: completedIds,
-      skippedExerciseIds: skippedIds,
+      completedExerciseIds: tracking.completedIds,
+      skippedExerciseIds: tracking.skippedIds,
       finishMode,
-      sessionConfirmedWithoutExerciseTracking:
-        completedIds.length === 0 && finishMode === 'complete'
-          ? confirmWholeSessionWithoutTracking
-          : false,
+      sessionConfirmedWithoutExerciseTracking: allowWholeConfirm
+        ? tracking.confirmWholeSessionWithoutTracking
+        : false,
       difficulty,
       painRating,
       userNotes,
-      actualDurationMinutes: session.durationMin,
+      startedAtMs,
+      endedAtMs,
     });
     onSaveTataModeLog(log);
     onClose();
@@ -214,25 +276,32 @@ export const TataModeModal: React.FC<TataModeModalProps> = ({
   if (!isOpen) return null;
 
   const totalExercises = session?.activeExercises.length || 0;
-  const completedCount = completedIds.length;
-  const skippedCount = skippedIds.length;
+  const completedCount = tracking.completedIds.length;
+  const skippedCount = tracking.skippedIds.length;
   const allCompleted = totalExercises > 0 && completedCount === totalExercises;
   const hasUnreachedExercises =
     totalExercises > 0 && completedCount + skippedCount < totalExercises;
+  const canShowWholeSessionConfirm = canConfirmWholeTataModeSession(
+    totalExercises,
+    tracking.completedIds,
+    tracking.skippedIds
+  );
 
   // Live preview of honest Option A status if user presses "Završi i spremi"
   const previewCompleteStatus = session
     ? deriveMicroCompletionStatus(
         buildTataModeWorkoutLog({
           session,
-          completedExerciseIds: completedIds,
-          skippedExerciseIds: skippedIds,
+          completedExerciseIds: tracking.completedIds,
+          skippedExerciseIds: tracking.skippedIds,
           finishMode: 'complete',
-          sessionConfirmedWithoutExerciseTracking:
-            completedCount === 0 ? confirmWholeSessionWithoutTracking : false,
+          sessionConfirmedWithoutExerciseTracking: canShowWholeSessionConfirm
+            ? tracking.confirmWholeSessionWithoutTracking
+            : false,
           difficulty,
           painRating,
           userNotes,
+          elapsedSeconds: liveElapsedSeconds,
         })
       )
     : 'unconfirmed';
@@ -290,10 +359,10 @@ export const TataModeModal: React.FC<TataModeModalProps> = ({
                 <div className="flex items-center justify-between">
                   <label className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
                     <Clock className="w-3.5 h-3.5 text-emerald-400" />
-                    Koliko minuta imaš?
+                    Koliko minuta imaš? (planirani okvir)
                   </label>
                   <span className="text-xs text-slate-400">
-                    Odabrano: <strong className="text-white">{selectedDuration} min</strong>
+                    Plan: <strong className="text-white">{selectedDuration} min</strong>
                   </span>
                 </div>
                 <div className="grid grid-cols-5 gap-2">
@@ -357,41 +426,67 @@ export const TataModeModal: React.FC<TataModeModalProps> = ({
                 </div>
               </div>
 
+              {/* Safety / Insufficient Safe Exercises Banner */}
+              {previewSession.insufficientSafeExercisesReasonHr && (
+                <div
+                  className={`rounded-2xl border p-3.5 flex items-start gap-2.5 text-xs leading-relaxed ${
+                    !previewSession.canStart
+                      ? 'bg-rose-500/10 border-rose-500/35 text-rose-200'
+                      : 'bg-amber-500/10 border-amber-500/35 text-amber-200'
+                  }`}
+                >
+                  <AlertTriangle
+                    className={`w-4 h-4 shrink-0 mt-0.5 ${
+                      !previewSession.canStart ? 'text-rose-400' : 'text-amber-400'
+                    }`}
+                  />
+                  <span>{previewSession.insufficientSafeExercisesReasonHr}</span>
+                </div>
+              )}
+
               {/* Queue & Equipment Guarantee Note */}
               <div className="rounded-2xl bg-slate-800/40 border border-slate-800 p-3 flex items-start gap-2.5 text-xs text-slate-400">
                 <ShieldCheck className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
                 <span>
-                  Vježbe se biraju isključivo za tvoju kućnu opremu. Tata Mode puni tjednu
-                  ravnotežu pokreta, ali <strong className="text-slate-200">ne troši</strong> niti
-                  pomiče tvoj glavni A/B/C/D program snage.
+                  Vježbe se biraju isključivo za tvoju kućnu opremu i trenutne sigurnosne uvjete.
+                  Stvarno vrijeme sesije mjeri se od pokretanja do završetka. Tata Mode{' '}
+                  <strong className="text-slate-200">ne troši</strong> niti pomiče tvoj glavni
+                  A/B/C/D program snage.
                 </span>
               </div>
             </>
           ) : (
             session && (
               <>
-                {/* Active Session Context Bar */}
+                {/* Active Session Context Bar + Live Elapsed Timer */}
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <button
                     type="button"
                     onClick={() => {
                       setStep('configure');
                       setSwapPickerForId(null);
+                      sessionStartedAtMsRef.current = null;
+                      setLiveElapsedSeconds(0);
                     }}
                     className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 px-3 py-1.5 rounded-xl transition-colors"
                   >
                     <ArrowLeft className="w-3.5 h-3.5" />
                     Promijeni trajanje / fokus
                   </button>
-                  <span className="text-xs font-semibold text-slate-400">
-                    {session.pacingHintHr}
-                  </span>
+                  <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 border border-slate-700 text-xs font-bold text-emerald-300">
+                    <Timer className="w-3.5 h-3.5" />
+                    <span>Proteklo: {formatElapsedTimeMmSs(liveElapsedSeconds)}</span>
+                    <span className="text-slate-400 font-normal">
+                      (plan {session.durationMin} min)
+                    </span>
+                  </div>
                 </div>
 
-                {/* Why selected + Safety note */}
+                {/* Why selected + Safety / Reduced Safe Count notices */}
                 <div className="space-y-2">
-                  <div className="rounded-2xl bg-slate-800/60 border border-slate-700/70 px-3.5 py-2.5 text-xs text-slate-300">
-                    {session.selectionReasonHr}
+                  <div className="rounded-2xl bg-slate-800/60 border border-slate-700/70 px-3.5 py-2.5 text-xs text-slate-300 flex flex-col gap-1">
+                    <span>{session.selectionReasonHr}</span>
+                    <span className="text-slate-400">{session.pacingHintHr}</span>
                   </div>
                   {session.safetyNoteHr && (
                     <div className="rounded-2xl bg-amber-500/10 border border-amber-500/30 px-3.5 py-2.5 flex items-start gap-2 text-xs text-amber-200">
@@ -399,13 +494,19 @@ export const TataModeModal: React.FC<TataModeModalProps> = ({
                       <span>{session.safetyNoteHr}</span>
                     </div>
                   )}
+                  {session.insufficientSafeExercisesReasonHr && (
+                    <div className="rounded-2xl bg-amber-500/10 border border-amber-500/35 px-3.5 py-2.5 flex items-start gap-2 text-xs text-amber-200">
+                      <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                      <span>{session.insufficientSafeExercisesReasonHr}</span>
+                    </div>
+                  )}
                 </div>
 
                 {/* Exercise Checklist */}
                 <div className="space-y-3">
                   {session.activeExercises.map((ex, idx) => {
-                    const isDone = completedIds.includes(ex.id);
-                    const isSkipped = skippedIds.includes(ex.id);
+                    const isDone = tracking.completedIds.includes(ex.id);
+                    const isSkipped = tracking.skippedIds.includes(ex.id);
                     const isInfoOpen = expandedInfoId === ex.id;
                     const isSwapOpen = swapPickerForId === ex.id;
                     const plannedAtSlot = session.plannedExercises[idx];
@@ -533,11 +634,11 @@ export const TataModeModal: React.FC<TataModeModalProps> = ({
                         {isSwapOpen && (
                           <div className="mt-3 pt-3 border-t border-sky-500/30 space-y-2">
                             <div className="text-xs font-bold text-sky-300">
-                              Odaberi zamjensku vježbu (usklađeno s tvojom opremom):
+                              Odaberi zamjensku vježbu (ista kategorija, sigurna za opremu i stanje):
                             </div>
                             {swapAlternatives.length === 0 ? (
                               <p className="text-xs text-slate-400">
-                                Nema dodatnih zamjena za ovu kombinaciju opreme i sigurnosti.
+                                Nema dodatnih sigurnih zamjena u ovoj kategoriji.
                               </p>
                             ) : (
                               <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
@@ -565,14 +666,17 @@ export const TataModeModal: React.FC<TataModeModalProps> = ({
                   })}
                 </div>
 
-                {/* Explicit Whole-Session Confirmation (ONLY when 0 exercises ticked, NEVER auto-true) */}
-                {completedCount === 0 && (
+                {/* Explicit Whole-Session Confirmation: ONLY when activeExercises > 0, completed === 0 AND skipped === 0 */}
+                {canShowWholeSessionConfirm && (
                   <label className="flex items-start gap-3 p-3.5 rounded-2xl border border-slate-700 bg-slate-800/50 cursor-pointer hover:border-emerald-500/40 transition-colors">
                     <input
                       type="checkbox"
-                      checked={confirmWholeSessionWithoutTracking}
+                      checked={tracking.confirmWholeSessionWithoutTracking}
                       onChange={e =>
-                        setConfirmWholeSessionWithoutTracking(e.target.checked)
+                        setTracking(prev => ({
+                          ...prev,
+                          confirmWholeSessionWithoutTracking: e.target.checked,
+                        }))
                       }
                       className="mt-0.5 w-4 h-4 rounded accent-emerald-500 shrink-0"
                     />
@@ -663,10 +767,17 @@ export const TataModeModal: React.FC<TataModeModalProps> = ({
               <button
                 type="button"
                 onClick={handleStartSession}
-                className="flex-1 sm:flex-initial px-6 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-sm font-extrabold inline-flex items-center justify-center gap-2 transition-colors shadow-lg shadow-emerald-500/20"
+                disabled={!previewSession.canStart}
+                className={`flex-1 sm:flex-initial px-6 py-2.5 rounded-xl text-sm font-extrabold inline-flex items-center justify-center gap-2 transition-colors ${
+                  previewSession.canStart
+                    ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-lg shadow-emerald-500/20'
+                    : 'bg-slate-800 text-slate-500 border border-slate-700 cursor-not-allowed'
+                }`}
               >
                 <Zap className="w-4 h-4" />
-                Pokreni mikro-sesiju ({selectedDuration} min)
+                {previewSession.canStart
+                  ? `Pokreni mikro-sesiju (${selectedDuration} min)`
+                  : 'Nema sigurnih vježbi'}
               </button>
             </div>
           ) : (
@@ -690,8 +801,9 @@ export const TataModeModal: React.FC<TataModeModalProps> = ({
                 {!allCompleted && hasUnreachedExercises && (
                   <button
                     type="button"
+                    disabled={totalExercises === 0}
                     onClick={() => handleFinish('interrupted')}
-                    className="px-4 py-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors"
+                    className="px-4 py-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <PauseCircle className="w-4 h-4" />
                     Prekini ranije (spremi odrađeno)
@@ -699,8 +811,9 @@ export const TataModeModal: React.FC<TataModeModalProps> = ({
                 )}
                 <button
                   type="button"
+                  disabled={totalExercises === 0}
                   onClick={() => handleFinish('complete')}
-                  className="px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-sm font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors shadow-lg shadow-emerald-500/20"
+                  className="px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-sm font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors shadow-lg shadow-emerald-500/20 disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   <CheckCircle2 className="w-4 h-4" />
                   Završi i spremi mikro-sesiju

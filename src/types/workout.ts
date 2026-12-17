@@ -666,6 +666,12 @@ export interface TataModeSessionPlan {
   safetyNoteHr?: string;
   /** Whether conservative regressions were applied due to readiness or recent pain */
   conservativeGuardActive: boolean;
+  /** Number of exercises requested by the chosen duration profile */
+  requestedExerciseCount: number;
+  /** False when 0 safe & equipment-compatible exercises exist for this category */
+  canStart: boolean;
+  /** Clear Croatian explanation shown whenever fewer safe exercises than requested exist (or 0) */
+  insufficientSafeExercisesReasonHr?: string;
   /** Initial planned exercises before any user swap inside the modal */
   plannedExercises: ExerciseItem[];
   /** Currently active exercises (after any swaps) */

@@ -16,16 +16,21 @@ import {
 } from '../src/data/exerciseCatalog';
 import {
   TATA_MODE_CATEGORIES,
+  TATA_MODE_CATEGORY_POOLS,
   TATA_MODE_DURATIONS,
   TATA_MODE_WORKOUT_ID_PREFIX,
   applyTataModeExerciseSwap,
+  applyTataModeToggleCompleted,
+  applyTataModeToggleSkipped,
   buildTataModeSession,
   buildTataModeWorkoutLog,
+  canConfirmWholeTataModeSession,
   deriveMicroCompletionStatus,
   getRecommendedTataModeCategory,
   getTataModeSwapAlternatives,
   getTodayTataModeLogs,
   isStandaloneTataModeLog,
+  measureTataModeElapsedDuration,
   parseTataModeCategoryFromWorkoutId,
 } from '../src/utils/tataModeEngine';
 import {
@@ -729,3 +734,417 @@ describe('TataFit 2.0 – Faza 4 Korak 2: Tata Mode Engine & UI', () => {
     }
   });
 });
+
+describe('TataFit 2.0 – Korekcija Koraka 2.1: Sigurnosni fallback, potvrda sesije i stvarno trajanje', () => {
+  // --------------------------------------------------------------------------
+  // 1. SIGURNOSNI FALLBACK
+  // --------------------------------------------------------------------------
+  it('1.1: NEVER bypasses safety filters or injects unrelated categories when all category candidates are recently painful', () => {
+    const corePool = TATA_MODE_CATEGORY_POOLS.core_stability;
+    const allCorePainfulLog: WorkoutLog = {
+      schemaVersion: 2,
+      dateKey: '2026-04-14',
+      workoutId: 'pain_core_2026-04-14',
+      title: 'Bolni core zapis',
+      type: 'core_challenge',
+      status: 'completed',
+      completedAt: '2026-04-14T18:00:00.000Z',
+      durationMinutes: 15,
+      painRating: 3,
+      difficultyFeedback: 'too_hard',
+      userNotes: '',
+      modeUsed: 'standard',
+      completedExerciseIds: [...corePool],
+      plannedExerciseIds: [...corePool],
+      performedExercises: corePool.map(id => ({
+        exerciseId: id,
+        name: id,
+        status: 'completed' as const,
+        plannedSets: 2,
+        painRating: 3,
+      })),
+    };
+
+    const session = buildTataModeSession({
+      categoryId: 'core_stability',
+      durationMin: 10,
+      dateKey: BASE_DATE,
+      workoutLogs: [allCorePainfulLog],
+      ownedEquipment: DEFAULT_USER_EQUIPMENT,
+    });
+
+    assert.equal(session.activeExercises.length, 0, 'Must return 0 exercises instead of unsafe fallback');
+    assert.equal(session.canStart, false, 'Session with 0 safe exercises must disable starting');
+    assert.ok(
+      session.insufficientSafeExercisesReasonHr &&
+        session.insufficientSafeExercisesReasonHr.length > 0,
+      'Must clearly explain in Croatian why no safe exercises are available'
+    );
+    // Double check ZERO painful exercises and ZERO cross-category exercises leaked
+    for (const ex of session.activeExercises) {
+      assert.ok(!corePool.includes(ex.id));
+    }
+  });
+
+  it('1.2: allows a shorter session with fewer safe exercises (without injecting unsafe or cross-category alternatives) and explains why', () => {
+    const cardioPool = TATA_MODE_CATEGORY_POOLS.cardio_micro;
+    // Mark all except 2 cardio exercises as recently painful
+    const painfulSubset = cardioPool.slice(2);
+    const partialPainLog: WorkoutLog = {
+      schemaVersion: 2,
+      dateKey: '2026-04-14',
+      workoutId: 'pain_cardio_2026-04-14',
+      title: 'Kardio nelagoda',
+      type: 'walking_challenge',
+      status: 'completed',
+      completedAt: '2026-04-14T18:00:00.000Z',
+      durationMinutes: 15,
+      painRating: 3,
+      difficultyFeedback: 'too_hard',
+      userNotes: '',
+      modeUsed: 'standard',
+      completedExerciseIds: [...painfulSubset],
+      plannedExerciseIds: [...painfulSubset],
+      performedExercises: painfulSubset.map(id => ({
+        exerciseId: id,
+        name: id,
+        status: 'completed' as const,
+        plannedSets: 2,
+        painRating: 2,
+      })),
+    };
+
+    // 15-min requests 5 exercises, but only 2 safe cardio exercises exist
+    const session = buildTataModeSession({
+      categoryId: 'cardio_micro',
+      durationMin: 15,
+      dateKey: BASE_DATE,
+      workoutLogs: [partialPainLog],
+      ownedEquipment: DEFAULT_USER_EQUIPMENT,
+    });
+
+    assert.equal(session.requestedExerciseCount, 5);
+    assert.equal(session.canStart, true);
+    assert.equal(session.activeExercises.length, 2, 'Should include only the 2 safe same-category exercises');
+    assert.ok(
+      session.insufficientSafeExercisesReasonHr &&
+        session.insufficientSafeExercisesReasonHr.includes('2'),
+      'Should clearly explain reduced safe exercise count'
+    );
+    for (const ex of session.activeExercises) {
+      assert.ok(cardioPool.includes(ex.id), `Exercise ${ex.id} must stay strictly within cardio_micro`);
+      assert.ok(!painfulSubset.includes(ex.id), `Recently painful exercise ${ex.id} must never be returned`);
+    }
+
+    // Swap alternatives must also stay strictly in cardio_micro and never return painful exercises
+    const swaps = getTataModeSwapAlternatives(session.activeExercises[0].id, session, {
+      ownedEquipment: DEFAULT_USER_EQUIPMENT,
+      workoutLogs: [partialPainLog],
+    });
+    assert.equal(swaps.length, 0, 'Must not leak painful or cross-category exercises into swap alternatives');
+  });
+
+  it('1.3: Jefferson Curl and red-readiness guards hold even when all other spine_hip_reset candidates are painful', () => {
+    const spineWithoutJefferson = TATA_MODE_CATEGORY_POOLS.spine_hip_reset.filter(
+      id => id !== 'back_jefferson_curl'
+    );
+    const painLog: WorkoutLog = {
+      schemaVersion: 2,
+      dateKey: '2026-04-14',
+      workoutId: 'pain_spine_2026-04-14',
+      title: 'Osjetljivost leđa',
+      type: 'spine_thoracic',
+      status: 'completed',
+      completedAt: '2026-04-14T18:00:00.000Z',
+      durationMinutes: 15,
+      painRating: 3,
+      difficultyFeedback: 'too_hard',
+      userNotes: '',
+      modeUsed: 'standard',
+      completedExerciseIds: spineWithoutJefferson,
+      plannedExerciseIds: spineWithoutJefferson,
+      performedExercises: spineWithoutJefferson.map(id => ({
+        exerciseId: id,
+        name: id,
+        status: 'completed' as const,
+        plannedSets: 2,
+        painRating: 2,
+      })),
+    };
+
+    const redReadiness: DailyReadiness = {
+      dateKey: BASE_DATE,
+      sleepQuality: 'poor',
+      energyLevel: 'exhausted',
+      muscleSoreness: 'moderate',
+      jointOrSpinePain: 'severe',
+      level: 'red',
+      isVolumeReduced: true,
+      timestamp: '2026-04-15T07:00:00.000Z',
+    };
+
+    const session = buildTataModeSession({
+      categoryId: 'spine_hip_reset',
+      durationMin: 15,
+      dateKey: BASE_DATE,
+      workoutLogs: [painLog],
+      ownedEquipment: DEFAULT_USER_EQUIPMENT,
+      readiness: redReadiness,
+    });
+
+    assert.equal(session.activeExercises.length, 0);
+    assert.equal(session.canStart, false);
+    assert.ok(
+      !session.activeExercises.some(e => e.id === 'back_jefferson_curl'),
+      'Jefferson Curl must NEVER bypass safety rules'
+    );
+  });
+
+  // --------------------------------------------------------------------------
+  // 2. POTVRDA CIJELE SESIJE BEZ PRAĆENJA VJEŽBI (5 OBVEZNIH SLUČAJEVA)
+  // --------------------------------------------------------------------------
+  it('2.1: 0 completed, 0 skipped, explicit whole-session confirmation -> full (without fabricating exercise completed)', () => {
+    const session = buildTataModeSession({
+      categoryId: 'mobility_reset',
+      durationMin: 5,
+      dateKey: BASE_DATE,
+      workoutLogs: [],
+      ownedEquipment: DEFAULT_USER_EQUIPMENT,
+    });
+
+    const log = buildTataModeWorkoutLog({
+      session,
+      completedExerciseIds: [],
+      skippedExerciseIds: [],
+      finishMode: 'complete',
+      sessionConfirmedWithoutExerciseTracking: true,
+      elapsedSeconds: 300,
+    });
+
+    assert.equal(log.sessionConfirmedWithoutExerciseTracking, true);
+    assert.equal(deriveMicroCompletionStatus(log), 'full');
+    assert.deepEqual(log.completedExerciseIds, []);
+    assert.ok(log.performedExercises?.every(r => r.status === 'unconfirmed'));
+  });
+
+  it('2.2: 0 completed, 1 skipped, explicit whole-session confirmation -> MUST NOT be full', () => {
+    const session = buildTataModeSession({
+      categoryId: 'mobility_reset',
+      durationMin: 5, // 3 exercises
+      dateKey: BASE_DATE,
+      workoutLogs: [],
+      ownedEquipment: DEFAULT_USER_EQUIPMENT,
+    });
+    const [ex1] = session.activeExercises;
+
+    const log = buildTataModeWorkoutLog({
+      session,
+      completedExerciseIds: [],
+      skippedExerciseIds: [ex1.id],
+      finishMode: 'complete',
+      sessionConfirmedWithoutExerciseTracking: true,
+      elapsedSeconds: 180,
+    });
+
+    assert.notEqual(log.sessionConfirmedWithoutExerciseTracking, true);
+    assert.notEqual(deriveMicroCompletionStatus(log), 'full');
+    assert.equal(deriveMicroCompletionStatus(log), 'unconfirmed');
+    assert.deepEqual(log.skippedExerciseIds, [ex1.id]);
+
+    // Defensive check on deriveMicroCompletionStatus even if a tampered log has both skipped & flag
+    const tamperedLog: WorkoutLog = {
+      ...log,
+      sessionConfirmedWithoutExerciseTracking: true,
+    };
+    assert.notEqual(deriveMicroCompletionStatus(tamperedLog), 'full');
+    assert.equal(deriveMicroCompletionStatus(tamperedLog), 'unconfirmed');
+  });
+
+  it('2.3: all exercises skipped, explicit whole-session confirmation -> MUST NOT be full', () => {
+    const session = buildTataModeSession({
+      categoryId: 'mobility_reset',
+      durationMin: 5,
+      dateKey: BASE_DATE,
+      workoutLogs: [],
+      ownedEquipment: DEFAULT_USER_EQUIPMENT,
+    });
+    const allIds = session.activeExercises.map(e => e.id);
+
+    const log = buildTataModeWorkoutLog({
+      session,
+      completedExerciseIds: [],
+      skippedExerciseIds: allIds,
+      finishMode: 'complete',
+      sessionConfirmedWithoutExerciseTracking: true,
+      elapsedSeconds: 60,
+    });
+
+    assert.notEqual(log.sessionConfirmedWithoutExerciseTracking, true);
+    assert.notEqual(deriveMicroCompletionStatus(log), 'full');
+    assert.equal(deriveMicroCompletionStatus(log), 'unconfirmed');
+    assert.equal(log.skippedExerciseIds?.length, allIds.length);
+  });
+
+  it('2.4: empty session (0 active exercises), explicit whole-session confirmation -> MUST NOT be full', () => {
+    const baseSession = buildTataModeSession({
+      categoryId: 'core_stability',
+      durationMin: 5,
+      dateKey: BASE_DATE,
+      workoutLogs: [],
+      ownedEquipment: DEFAULT_USER_EQUIPMENT,
+    });
+    const emptySession = {
+      ...baseSession,
+      canStart: false,
+      plannedExercises: [],
+      activeExercises: [],
+    };
+
+    const log = buildTataModeWorkoutLog({
+      session: emptySession,
+      completedExerciseIds: [],
+      skippedExerciseIds: [],
+      finishMode: 'complete',
+      sessionConfirmedWithoutExerciseTracking: true,
+      elapsedSeconds: 60,
+    });
+
+    assert.notEqual(log.sessionConfirmedWithoutExerciseTracking, true);
+    assert.notEqual(deriveMicroCompletionStatus(log), 'full');
+    assert.equal(deriveMicroCompletionStatus(log), 'unconfirmed');
+    assert.deepEqual(log.performedExercises, []);
+    assert.equal(canConfirmWholeTataModeSession(0, [], []), false);
+  });
+
+  it('2.5: marking an exercise as skipped after enabling whole-session confirmation clears the confirmation in UI state', () => {
+    // Initial: 3 exercises, user checks whole-session confirmation checkbox
+    assert.equal(canConfirmWholeTataModeSession(3, [], []), true);
+    const confirmedState = {
+      completedIds: [] as string[],
+      skippedIds: [] as string[],
+      confirmWholeSessionWithoutTracking: true,
+    };
+
+    // User now clicks "Preskoči" on ex1
+    const afterSkip = applyTataModeToggleSkipped(confirmedState, 'cat_cow');
+    assert.deepEqual(afterSkip.skippedIds, ['cat_cow']);
+    assert.equal(
+      afterSkip.confirmWholeSessionWithoutTracking,
+      false,
+      'Skipping an exercise MUST automatically uncheck whole-session confirmation'
+    );
+    assert.equal(
+      canConfirmWholeTataModeSession(3, afterSkip.completedIds, afterSkip.skippedIds),
+      false,
+      'Checkbox MUST be hidden/disabled whenever any exercise is skipped'
+    );
+
+    // Also verify toggling completed clears confirmation
+    const afterComplete = applyTataModeToggleCompleted(confirmedState, 'cat_cow');
+    assert.equal(afterComplete.confirmWholeSessionWithoutTracking, false);
+  });
+
+  // --------------------------------------------------------------------------
+  // 3. STVARNO TRAJANJE SESIJE (3 OBVEZNA SLUČAJA + FIRESTORE ROUND-TRIP)
+  // --------------------------------------------------------------------------
+  it('3.1: 15-min planned session finished after shorter elapsed time saves actual elapsed duration (not 15)', () => {
+    const session15 = buildTataModeSession({
+      categoryId: 'upper_micro',
+      durationMin: 15,
+      dateKey: BASE_DATE,
+      workoutLogs: [],
+      ownedEquipment: DEFAULT_USER_EQUIPMENT,
+    });
+
+    // Finished after 4 minutes 0 seconds (240_000 ms)
+    const startMs = 1_000_000;
+    const endMs = startMs + 240_000;
+    const log = buildTataModeWorkoutLog({
+      session: session15,
+      completedExerciseIds: session15.activeExercises.map(e => e.id),
+      skippedExerciseIds: [],
+      finishMode: 'complete',
+      startedAtMs: startMs,
+      endedAtMs: endMs,
+    });
+
+    assert.equal(log.durationMinutes, 4, 'Must store measured 4 min, NOT planned 15 min');
+    assert.notEqual(log.durationMinutes, 15);
+    assert.equal(log.metrics?.actualDurationSec, 240);
+
+    // Verify existing Firestore schema compatibility (zero new fields)
+    const sanitized = sanitizeWorkoutLogForFirestore(log, 'uid_test_user');
+    for (const key of Object.keys(sanitized)) {
+      assert.ok(ALLOWED_FIRESTORE_WORKOUT_LOG_KEYS.has(key), `Unexpected Firestore key: ${key}`);
+    }
+    const restored = deserializeWorkoutLogFromFirestore(sanitized);
+    assert.equal(restored.durationMinutes, 4);
+    assert.equal(restored.metrics?.actualDurationSec, 240);
+  });
+
+  it('3.2: early interruption records elapsed time up to interruption (not planned duration)', () => {
+    const session15 = buildTataModeSession({
+      categoryId: 'lower_micro',
+      durationMin: 15,
+      dateKey: BASE_DATE,
+      workoutLogs: [],
+      ownedEquipment: DEFAULT_USER_EQUIPMENT,
+    });
+
+    // Interrupted after 2 minutes 30 seconds (150_000 ms) with 1 exercise done
+    const startMs = 500_000;
+    const interruptedAtMs = startMs + 150_000;
+    const log = buildTataModeWorkoutLog({
+      session: session15,
+      completedExerciseIds: [session15.activeExercises[0].id],
+      skippedExerciseIds: [],
+      finishMode: 'interrupted',
+      startedAtMs: startMs,
+      endedAtMs: interruptedAtMs,
+    });
+
+    assert.equal(deriveMicroCompletionStatus(log), 'interrupted');
+    assert.equal(log.durationMinutes, 2.5, 'Must store 2.5 min elapsed until interruption');
+    assert.notEqual(log.durationMinutes, 15);
+    assert.equal(log.metrics?.actualDurationSec, 150);
+  });
+
+  it('3.3: planned duration is NEVER copied into actual duration when timing is missing or unreliable', () => {
+    const session15 = buildTataModeSession({
+      categoryId: 'mobility_reset',
+      durationMin: 15,
+      dateKey: BASE_DATE,
+      workoutLogs: [],
+      ownedEquipment: DEFAULT_USER_EQUIPMENT,
+    });
+
+    // Case A: no timing provided at all
+    const logMissingTiming = buildTataModeWorkoutLog({
+      session: session15,
+      completedExerciseIds: session15.activeExercises.map(e => e.id),
+      skippedExerciseIds: [],
+      finishMode: 'complete',
+    });
+    assert.equal(logMissingTiming.durationMinutes, 0, 'Missing timing must NEVER fall back to planned 15 min');
+    assert.equal(logMissingTiming.metrics?.actualDurationSec, undefined);
+
+    // Case B: inverted timestamps (clock jumped backwards: endedAtMs < startedAtMs)
+    const logInvertedClock = buildTataModeWorkoutLog({
+      session: session15,
+      completedExerciseIds: session15.activeExercises.map(e => e.id),
+      skippedExerciseIds: [],
+      finishMode: 'complete',
+      startedAtMs: 500_000,
+      endedAtMs: 490_000,
+    });
+    assert.equal(logInvertedClock.durationMinutes, 0, 'Inverted clock must NOT fabricate duration');
+    assert.equal(logInvertedClock.metrics?.actualDurationSec, undefined);
+
+    // Case C: direct helper check for NaN / negative
+    const badMeasure = measureTataModeElapsedDuration({ elapsedSeconds: -10 });
+    assert.equal(badMeasure.isMeasured, false);
+    assert.equal(badMeasure.durationMinutes, 0);
+    assert.equal(badMeasure.elapsedSeconds, null);
+  });
+});
+

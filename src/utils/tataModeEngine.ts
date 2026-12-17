@@ -413,6 +413,11 @@ export function deriveMicroCompletionStatus(log: WorkoutLog): MicroCompletionSta
     return 'unconfirmed';
   }
 
+  // An empty session (0 planned/performed exercises) can NEVER be 'full'
+  if (Array.isArray(log.performedExercises) && log.performedExercises.length === 0) {
+    return 'unconfirmed';
+  }
+
   const summary = classifyWorkoutLogExecution(log);
 
   if (summary.completeness === 'all_exercises_confirmed') {
@@ -420,6 +425,12 @@ export function deriveMicroCompletionStatus(log: WorkoutLog): MicroCompletionSta
   }
 
   if (summary.completeness === 'session_confirmed_without_exercise_details') {
+    // Whole-session confirmation with any skipped exercise MUST NEVER result in 'full'
+    const hasAnySkipped =
+      summary.skippedCount > 0 || (Array.isArray(log.skippedExerciseIds) && log.skippedExerciseIds.length > 0);
+    if (hasAnySkipped) {
+      return 'unconfirmed';
+    }
     return 'full';
   }
 
@@ -1076,27 +1087,9 @@ function scoreCategoryCandidates(
     });
   }
 
-  // Fallback ONLY if extreme safety filters emptied every candidate: pick gentle equipment-safe mobility moves
-  if (scored.length === 0) {
-    const emergencyPool = [
-      'cat_cow',
-      'back_thoracic_open_book',
-      'hip_cars_controlled',
-      'back_glute_bridge',
-      'indoor_march',
-    ];
-    for (const id of emergencyPool) {
-      const item = exerciseIndex.get(id);
-      if (item && isExerciseCompatibleWithEquipment(item, ownedEquipment)) {
-        scored.push({
-          item,
-          score: 10,
-          familyKey: id,
-        });
-      }
-    }
-  }
-
+  // NEVER bypass safety filters or pull unrelated categories as an emergency fallback.
+  // If 0 (or fewer than requested) safe exercises remain for this category,
+  // buildTataModeSession handles it transparently via `canStart` and `insufficientSafeExercisesReasonHr`.
   scored.sort((a, b) => b.score - a.score || a.item.id.localeCompare(b.item.id));
   return scored;
 }
@@ -1153,12 +1146,43 @@ export function buildTataModeSession(options: BuildTataModeSessionOptions): Tata
     scaleExerciseForTataModeDuration(c.item, durationMin, idx, safety)
   );
 
+  const requestedExerciseCount = profile.exerciseCount;
+  const canStart = scaledExercises.length > 0;
+
+  let insufficientSafeExercisesReasonHr: string | undefined;
+  if (scaledExercises.length < requestedExerciseCount) {
+    const filterReasons: string[] = [];
+    if (safety.isRedReadiness) filterReasons.push('crvene spremnosti');
+    if (safety.hasSpineOrBackConcern) filterReasons.push('osjetljivosti leđa/zglobova');
+    if (safety.painfulExerciseIds.size > 0) filterReasons.push('nedavno prijavljene boli u vježbama');
+    if (safety.hasShoulderOrUpperConcern && categoryId === 'upper_micro') {
+      filterReasons.push('osjetljivosti ramena/gornjeg dijela');
+    }
+    if (safety.hasKneeOrLowerConcern && categoryId === 'lower_micro') {
+      filterReasons.push('osjetljivosti koljena/donjeg dijela');
+    }
+    const reasonText =
+      filterReasons.length > 0
+        ? `zbog ${filterReasons.join(', ')} i raspoložive opreme`
+        : 'zbog trenutnih sigurnosnih uvjeta i raspoložive kućne opreme';
+
+    if (!canStart) {
+      insufficientSafeExercisesReasonHr = `Za kategoriju "${category.titleHr}" trenutno nema nijedne sigurne vježbe ${reasonText}. Sesija se ne može pokrenuti — odaberi blažu kategoriju (npr. Mobility Reset ili Spine & Hip Reset) ili odmor.`;
+    } else {
+      insufficientSafeExercisesReasonHr = `Dostupno je ${scaledExercises.length} od planiranih ${requestedExerciseCount} sigurnih vježbi ${reasonText}. Nesigurne zamjene nisu dodane.`;
+    }
+  }
+
   const topReasonAreas = Array.from(
     new Set(chosen.map(c => c.matchedAreaHr).filter((x): x is string => Boolean(x)))
   ).slice(0, 2);
 
   let selectionReasonHr: string;
-  if (topReasonAreas.length > 0) {
+  if (!canStart) {
+    selectionReasonHr =
+      insufficientSafeExercisesReasonHr ||
+      'Trenutno nema sigurnih vježbi za ovu kategoriju.';
+  } else if (topReasonAreas.length > 0) {
     selectionReasonHr = `Odabrano prema tvojoj opremi i ravnoteži tjedna (fokus: ${topReasonAreas.join(' + ')}).`;
   } else if (safety.conservativeGuardActive) {
     selectionReasonHr =
@@ -1187,6 +1211,9 @@ export function buildTataModeSession(options: BuildTataModeSessionOptions): Tata
     selectionReasonHr,
     safetyNoteHr: safety.safetyNoteHr,
     conservativeGuardActive: safety.conservativeGuardActive,
+    requestedExerciseCount,
+    canStart,
+    insufficientSafeExercisesReasonHr,
     plannedExercises: scaledExercises,
     activeExercises: [...scaledExercises],
     exerciseReplacements: {},
@@ -1224,11 +1251,8 @@ export function getTataModeSwapAlternatives(
     session.activeExercises.findIndex(e => e.id === targetExerciseId)
   );
 
-  // Prefer unused exercises from the same category pool first, then gentle mobility fallbacks
-  const candidateIds: string[] = [
-    ...TATA_MODE_CATEGORY_POOLS[session.categoryId],
-    ...TATA_MODE_CATEGORY_POOLS.mobility_reset,
-  ];
+  // Strictly stay within the selected category pool (never inject unrelated categories)
+  const candidateIds: readonly string[] = TATA_MODE_CATEGORY_POOLS[session.categoryId];
 
   const seen = new Set<string>();
   const alternatives: ExerciseItem[] = [];
@@ -1286,6 +1310,152 @@ export function applyTataModeExerciseSwap(
 }
 
 // ============================================================================
+// MEASURED ELAPSED DURATION & UI CONFIRMATION STATE HELPERS
+// ============================================================================
+
+export interface MeasuredSessionDuration {
+  /** Measured elapsed whole seconds, or null if timing could not be reliably determined */
+  elapsedSeconds: number | null;
+  /**
+   * Measured duration in minutes (0 when unmeasurable — NEVER copied from planned duration).
+   * Preserves 0.1 min precision for short/interrupted micro-sessions (e.g. 90s -> 1.5, 240s -> 4).
+   */
+  durationMinutes: number;
+  /** True only when derived from a valid, non-negative measurement */
+  isMeasured: boolean;
+}
+
+const MAX_RELIABLE_MICRO_DURATION_SECONDS = 180 * 60; // 3 hours upper sanity bound
+
+/**
+ * Computes actual measured session duration without EVER copying planned `session.durationMin`.
+ * If measurement inputs are missing, negative, non-finite, or inverted (`endedAtMs < startedAtMs`),
+ * returns `{ elapsedSeconds: null, durationMinutes: 0, isMeasured: false }`.
+ */
+export function measureTataModeElapsedDuration(params: {
+  elapsedSeconds?: number | null;
+  startedAtMs?: number | null;
+  endedAtMs?: number | null;
+  actualDurationMinutes?: number | null;
+}): MeasuredSessionDuration {
+  const { elapsedSeconds, startedAtMs, endedAtMs, actualDurationMinutes } = params;
+
+  if (
+    typeof elapsedSeconds === 'number' &&
+    Number.isFinite(elapsedSeconds) &&
+    elapsedSeconds >= 0 &&
+    elapsedSeconds <= MAX_RELIABLE_MICRO_DURATION_SECONDS
+  ) {
+    const cleanSec = Math.round(elapsedSeconds);
+    const durationMinutes = cleanSec === 0 ? 0 : Math.round((cleanSec / 60) * 10) / 10;
+    return { elapsedSeconds: cleanSec, durationMinutes, isMeasured: true };
+  }
+
+  if (
+    typeof startedAtMs === 'number' &&
+    typeof endedAtMs === 'number' &&
+    Number.isFinite(startedAtMs) &&
+    Number.isFinite(endedAtMs) &&
+    endedAtMs >= startedAtMs
+  ) {
+    const deltaSeconds = (endedAtMs - startedAtMs) / 1000;
+    if (deltaSeconds <= MAX_RELIABLE_MICRO_DURATION_SECONDS) {
+      const cleanSec = Math.round(deltaSeconds);
+      const durationMinutes = cleanSec === 0 ? 0 : Math.round((cleanSec / 60) * 10) / 10;
+      return { elapsedSeconds: cleanSec, durationMinutes, isMeasured: true };
+    }
+  }
+
+  if (
+    typeof actualDurationMinutes === 'number' &&
+    Number.isFinite(actualDurationMinutes) &&
+    actualDurationMinutes >= 0 &&
+    actualDurationMinutes <= 180
+  ) {
+    const cleanMin = Math.round(actualDurationMinutes * 10) / 10;
+    const cleanSec = Math.round(cleanMin * 60);
+    return { elapsedSeconds: cleanSec, durationMinutes: cleanMin, isMeasured: true };
+  }
+
+  return {
+    elapsedSeconds: null,
+    durationMinutes: 0,
+    isMeasured: false,
+  };
+}
+
+export function formatElapsedTimeMmSs(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(Number.isFinite(totalSeconds) ? totalSeconds : 0));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+export interface TataModeExerciseTrackingState {
+  completedIds: string[];
+  skippedIds: string[];
+  confirmWholeSessionWithoutTracking: boolean;
+}
+
+/**
+ * Pure check for whether the whole-session confirmation checkbox may be shown/enabled in UI.
+ * Allowed ONLY when session has >= 1 exercise AND 0 completed AND 0 skipped exercises.
+ */
+export function canConfirmWholeTataModeSession(
+  activeExerciseCount: number,
+  completedIds: readonly string[],
+  skippedIds: readonly string[]
+): boolean {
+  return activeExerciseCount > 0 && completedIds.length === 0 && skippedIds.length === 0;
+}
+
+/**
+ * Pure UI state reducer when toggling an exercise as completed.
+ * Automatically clears `confirmWholeSessionWithoutTracking` and removes the exercise from `skippedIds`.
+ */
+export function applyTataModeToggleCompleted(
+  state: TataModeExerciseTrackingState,
+  exerciseId: string
+): TataModeExerciseTrackingState {
+  const exists = state.completedIds.includes(exerciseId);
+  const completedIds = exists
+    ? state.completedIds.filter(id => id !== exerciseId)
+    : [...state.completedIds, exerciseId];
+  const skippedIds = exists
+    ? state.skippedIds
+    : state.skippedIds.filter(id => id !== exerciseId);
+  const confirmWholeSessionWithoutTracking =
+    completedIds.length === 0 && skippedIds.length === 0
+      ? state.confirmWholeSessionWithoutTracking
+      : false;
+
+  return { completedIds, skippedIds, confirmWholeSessionWithoutTracking };
+}
+
+/**
+ * Pure UI state reducer when toggling an exercise as skipped.
+ * Marking ANY exercise as skipped ALWAYS resets `confirmWholeSessionWithoutTracking` to `false`.
+ */
+export function applyTataModeToggleSkipped(
+  state: TataModeExerciseTrackingState,
+  exerciseId: string
+): TataModeExerciseTrackingState {
+  const exists = state.skippedIds.includes(exerciseId);
+  const skippedIds = exists
+    ? state.skippedIds.filter(id => id !== exerciseId)
+    : [...state.skippedIds, exerciseId];
+  const completedIds = exists
+    ? state.completedIds
+    : state.completedIds.filter(id => id !== exerciseId);
+  const confirmWholeSessionWithoutTracking =
+    skippedIds.length > 0 || completedIds.length > 0
+      ? false
+      : state.confirmWholeSessionWithoutTracking;
+
+  return { completedIds, skippedIds, confirmWholeSessionWithoutTracking };
+}
+
+// ============================================================================
 // HONEST WORKOUTLOG V2 INTEGRATION (OPTION A – ZERO NEW SCHEMA FIELDS)
 // ============================================================================
 
@@ -1296,14 +1466,25 @@ export interface BuildTataModeWorkoutLogParams {
   finishMode: TataModeFinishMode;
   /**
    * Must be the result of an explicit user action (checkbox/toggle), NEVER auto-true.
-   * Only meaningful when `completedExerciseIds` is empty (when individual ticks exist,
-   * each exercise speaks for itself).
+   * Effective ONLY when:
+   * - `session.activeExercises.length > 0`,
+   * - `validCompleted.length === 0`,
+   * - `validSkipped.length === 0`,
+   * - `finishMode === 'complete'`,
+   * - `sessionConfirmedWithoutExerciseTracking === true`.
    */
   sessionConfirmedWithoutExerciseTracking?: boolean;
   difficulty?: 'too_easy' | 'just_right' | 'too_hard';
   painRating?: number;
   userNotes?: string;
-  actualDurationMinutes?: number;
+  /** Measured elapsed seconds from session start to finish/interruption */
+  elapsedSeconds?: number | null;
+  /** Start timestamp in ms (monotonic or epoch) for elapsed calculation */
+  startedAtMs?: number | null;
+  /** End timestamp in ms (same clock as startedAtMs) for elapsed calculation */
+  endedAtMs?: number | null;
+  /** Optional explicit measured minutes (NEVER pass planned `session.durationMin`!) */
+  actualDurationMinutes?: number | null;
   exerciseFeedback?: Record<string, ExerciseExecutionFeedback>;
   exerciseCompletedSets?: Record<string, number>;
 }
@@ -1314,14 +1495,12 @@ export interface BuildTataModeWorkoutLogParams {
  *
  * Guarantees:
  * - `modeUsed` is always `'micro'` -> NEVER advances A/B/C/D queue and NEVER unlocks Trening D.
+ * - `effectiveWholeSessionConfirm` is true ONLY if activeExercises > 0, validCompleted === 0,
+ *   validSkipped === 0, finishMode === 'complete', and explicit user confirmation === true.
+ * - `durationMinutes` ALWAYS reflects actual measured elapsed time (0 when unmeasurable);
+ *   planned `session.durationMin` is NEVER copied into `WorkoutLog.durationMinutes`.
  * - `finishMode === 'interrupted'` sets `preserveUnconfirmedOnPartial: true`, leaving unreached
  *   exercises as `'unconfirmed'` so `deriveMicroCompletionStatus(log) === 'interrupted'`.
- * - `finishMode === 'complete'` with partial ticks marks unticked exercises `'skipped'`, so
- *   `deriveMicroCompletionStatus(log) === 'partial'`.
- * - 0 ticked exercises + `sessionConfirmedWithoutExerciseTracking === false`:
- *   NO exercise is marked `'completed'`, and `deriveMicroCompletionStatus(log) === 'unconfirmed'`.
- * - 0 ticked exercises + `sessionConfirmedWithoutExerciseTracking === true`:
- *   NO exercise is fabricated as `'completed'`, and `deriveMicroCompletionStatus(log) === 'full'`.
  */
 export function buildTataModeWorkoutLog(params: BuildTataModeWorkoutLogParams): WorkoutLog {
   const {
@@ -1333,6 +1512,9 @@ export function buildTataModeWorkoutLog(params: BuildTataModeWorkoutLogParams): 
     difficulty = 'just_right',
     painRating = 1,
     userNotes = '',
+    elapsedSeconds,
+    startedAtMs,
+    endedAtMs,
     actualDurationMinutes,
     exerciseFeedback,
     exerciseCompletedSets,
@@ -1348,10 +1530,13 @@ export function buildTataModeWorkoutLog(params: BuildTataModeWorkoutLogParams): 
     )
   );
 
-  // Explicit whole-session confirmation applies only when the user did NOT tick individual exercises
-  // and did NOT interrupt early with 0 confirmed exercises.
+  // Strict 5-condition whole-session confirmation guard:
+  // NEVER allowed on empty sessions, NEVER allowed if any exercise was skipped or completed,
+  // NEVER allowed on interrupted finish.
   const effectiveWholeSessionConfirm =
+    session.activeExercises.length > 0 &&
     validCompleted.length === 0 &&
+    validSkipped.length === 0 &&
     finishMode === 'complete' &&
     sessionConfirmedWithoutExerciseTracking === true;
 
@@ -1388,15 +1573,16 @@ export function buildTataModeWorkoutLog(params: BuildTataModeWorkoutLogParams): 
     exerciseReplacements: session.exerciseReplacements,
   };
 
-  const resolvedDuration =
-    typeof actualDurationMinutes === 'number' &&
-    Number.isFinite(actualDurationMinutes) &&
-    actualDurationMinutes >= 0
-      ? Math.min(180, Math.round(actualDurationMinutes))
-      : session.durationMin;
+  // Measure real elapsed time — NEVER fall back to planned `session.durationMin`!
+  const measuredDuration = measureTataModeElapsedDuration({
+    elapsedSeconds,
+    startedAtMs,
+    endedAtMs,
+    actualDurationMinutes,
+  });
 
   const trimmedNote = userNotes.trim();
-  const autoTag = `[Tata Mode • ${session.categoryTitleHr} • ${session.durationMin} min]`;
+  const autoTag = `[Tata Mode • ${session.categoryTitleHr} • plan ${session.durationMin} min]`;
   const finalUserNotes = trimmedNote ? `${autoTag} ${trimmedNote}` : autoTag;
 
   return buildReliableWorkoutLog({
@@ -1411,7 +1597,10 @@ export function buildTataModeWorkoutLog(params: BuildTataModeWorkoutLogParams): 
     difficulty,
     painRating: Math.max(1, Math.min(5, Math.round(painRating))),
     userNotes: finalUserNotes,
-    durationMinutes: resolvedDuration,
+    durationMinutes: measuredDuration.durationMinutes,
+    ...(measuredDuration.isMeasured && measuredDuration.elapsedSeconds !== null
+      ? { extras: { metrics: { actualDurationSec: measuredDuration.elapsedSeconds } } }
+      : {}),
     exerciseCompletedSets,
     exerciseFeedback,
     sessionConfirmedWithoutExerciseTracking: effectiveWholeSessionConfirm,
