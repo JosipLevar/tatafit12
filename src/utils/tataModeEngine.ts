@@ -1455,6 +1455,118 @@ export function applyTataModeToggleSkipped(
   return { completedIds, skippedIds, confirmWholeSessionWithoutTracking };
 }
 
+export type TataModeDifficultyFeedback = 'too_easy' | 'just_right' | 'too_hard';
+
+export interface TataModeSessionFeedbackState {
+  painRating: number | null;
+  difficulty: TataModeDifficultyFeedback | null;
+}
+
+export const INITIAL_TATA_MODE_FEEDBACK_STATE: TataModeSessionFeedbackState = {
+  painRating: null,
+  difficulty: null,
+};
+
+export interface TataModeFeedbackValidation {
+  canSubmit: boolean;
+  isPainSelected: boolean;
+  isDifficultySelected: boolean;
+  missingFieldsHintHr: string | null;
+}
+
+const VALID_TATA_MODE_DIFFICULTIES = new Set<TataModeDifficultyFeedback>([
+  'too_easy',
+  'just_right',
+  'too_hard',
+]);
+
+/**
+ * Validates that the user has explicitly selected both painRating (1–5) and difficulty
+ * before saving a Tata Mode session. NEVER supplies silent defaults.
+ */
+export function validateTataModeFeedback(
+  feedback: TataModeSessionFeedbackState
+): TataModeFeedbackValidation {
+  const isPainSelected =
+    typeof feedback.painRating === 'number' &&
+    Number.isInteger(feedback.painRating) &&
+    feedback.painRating >= 1 &&
+    feedback.painRating <= 5;
+
+  const isDifficultySelected =
+    feedback.difficulty !== null && VALID_TATA_MODE_DIFFICULTIES.has(feedback.difficulty);
+
+  let missingFieldsHintHr: string | null = null;
+  if (!isPainSelected && !isDifficultySelected) {
+    missingFieldsHintHr = 'Prije spremanja odaberi ocjenu boli i dojam napora.';
+  } else if (!isPainSelected) {
+    missingFieldsHintHr = 'Prije spremanja odaberi ocjenu boli.';
+  } else if (!isDifficultySelected) {
+    missingFieldsHintHr = 'Prije spremanja odaberi dojam napora.';
+  }
+
+  return {
+    canSubmit: isPainSelected && isDifficultySelected,
+    isPainSelected,
+    isDifficultySelected,
+    missingFieldsHintHr,
+  };
+}
+
+/**
+ * Pure UI preview of the Option A MicroCompletionStatus without needing pain/difficulty
+ * or constructing a fake WorkoutLog.
+ */
+export function previewTataModeCompletionStatus(params: {
+  activeExerciseIds: readonly string[];
+  completedExerciseIds: readonly string[];
+  skippedExerciseIds: readonly string[];
+  finishMode: TataModeFinishMode;
+  sessionConfirmedWithoutExerciseTracking: boolean;
+}): MicroCompletionStatus {
+  const {
+    activeExerciseIds,
+    completedExerciseIds,
+    skippedExerciseIds,
+    finishMode,
+    sessionConfirmedWithoutExerciseTracking,
+  } = params;
+
+  if (activeExerciseIds.length === 0) {
+    return 'unconfirmed';
+  }
+
+  const activeSet = new Set(activeExerciseIds);
+  const validCompleted = Array.from(
+    new Set(completedExerciseIds.filter(id => activeSet.has(id)))
+  );
+  const validSkipped = Array.from(
+    new Set(skippedExerciseIds.filter(id => activeSet.has(id) && !validCompleted.includes(id)))
+  );
+
+  if (validCompleted.length === activeExerciseIds.length) {
+    return 'full';
+  }
+
+  if (validCompleted.length > 0) {
+    if (finishMode === 'interrupted') {
+      const unreachedCount = activeExerciseIds.length - validCompleted.length - validSkipped.length;
+      return unreachedCount > 0 ? 'interrupted' : 'partial';
+    }
+    return 'partial';
+  }
+
+  if (
+    validSkipped.length === 0 &&
+    finishMode === 'complete' &&
+    sessionConfirmedWithoutExerciseTracking === true
+  ) {
+    return 'full';
+  }
+
+  return 'unconfirmed';
+}
+
 // ============================================================================
 // HONEST WORKOUTLOG V2 INTEGRATION (OPTION A – ZERO NEW SCHEMA FIELDS)
 // ============================================================================
@@ -1474,8 +1586,10 @@ export interface BuildTataModeWorkoutLogParams {
    * - `sessionConfirmedWithoutExerciseTracking === true`.
    */
   sessionConfirmedWithoutExerciseTracking?: boolean;
-  difficulty?: 'too_easy' | 'just_right' | 'too_hard';
-  painRating?: number;
+  /** Explicitly chosen by the user — NEVER defaulted or inferred */
+  difficulty: TataModeDifficultyFeedback;
+  /** Explicitly chosen by the user (1–5) — NEVER defaulted or inferred */
+  painRating: number;
   userNotes?: string;
   /** Measured elapsed seconds from session start to finish/interruption */
   elapsedSeconds?: number | null;
@@ -1494,6 +1608,7 @@ export interface BuildTataModeWorkoutLogParams {
  * existing `buildReliableWorkoutLog()` with `modeUsed: 'micro'` and ZERO new fields.
  *
  * Guarantees:
+ * - Requires explicit, valid `painRating` (integer 1–5) and `difficulty` — NEVER fabricates defaults.
  * - `modeUsed` is always `'micro'` -> NEVER advances A/B/C/D queue and NEVER unlocks Trening D.
  * - `effectiveWholeSessionConfirm` is true ONLY if activeExercises > 0, validCompleted === 0,
  *   validSkipped === 0, finishMode === 'complete', and explicit user confirmation === true.
@@ -1509,8 +1624,8 @@ export function buildTataModeWorkoutLog(params: BuildTataModeWorkoutLogParams): 
     skippedExerciseIds,
     finishMode,
     sessionConfirmedWithoutExerciseTracking = false,
-    difficulty = 'just_right',
-    painRating = 1,
+    difficulty,
+    painRating,
     userNotes = '',
     elapsedSeconds,
     startedAtMs,
@@ -1519,6 +1634,17 @@ export function buildTataModeWorkoutLog(params: BuildTataModeWorkoutLogParams): 
     exerciseFeedback,
     exerciseCompletedSets,
   } = params;
+
+  const feedbackCheck = validateTataModeFeedback({
+    painRating: typeof painRating === 'number' ? painRating : null,
+    difficulty: difficulty ?? null,
+  });
+  if (!feedbackCheck.canSubmit) {
+    throw new Error(
+      feedbackCheck.missingFieldsHintHr ||
+        'Ocjena boli (1–5) i dojam napora moraju biti eksplicitno odabrani prije spremanja.'
+    );
+  }
 
   const activeIdSet = new Set(session.activeExercises.map(e => e.id));
   const validCompleted = Array.from(
@@ -1595,7 +1721,7 @@ export function buildTataModeWorkoutLog(params: BuildTataModeWorkoutLogParams): 
     todayState: syntheticTodayState,
     exerciseReplacements: session.exerciseReplacements,
     difficulty,
-    painRating: Math.max(1, Math.min(5, Math.round(painRating))),
+    painRating,
     userNotes: finalUserNotes,
     durationMinutes: measuredDuration.durationMinutes,
     ...(measuredDuration.isMeasured && measuredDuration.elapsedSeconds !== null

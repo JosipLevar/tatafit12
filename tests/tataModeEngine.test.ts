@@ -15,6 +15,7 @@ import {
   isExerciseCompatibleWithEquipment,
 } from '../src/data/exerciseCatalog';
 import {
+  INITIAL_TATA_MODE_FEEDBACK_STATE,
   TATA_MODE_CATEGORIES,
   TATA_MODE_CATEGORY_POOLS,
   TATA_MODE_DURATIONS,
@@ -32,6 +33,8 @@ import {
   isStandaloneTataModeLog,
   measureTataModeElapsedDuration,
   parseTataModeCategoryFromWorkoutId,
+  previewTataModeCompletionStatus,
+  validateTataModeFeedback,
 } from '../src/utils/tataModeEngine';
 import {
   analyzeCompletedLogExecution,
@@ -410,6 +413,8 @@ describe('TataFit 2.0 – Faza 4 Korak 2: Tata Mode Engine & UI', () => {
       completedExerciseIds: [alternatives[0].id, secondEx.id],
       skippedExerciseIds: [thirdEx.id],
       finishMode: 'complete',
+      painRating: 1,
+      difficulty: 'just_right',
     });
 
     assert.equal(log.modeUsed, 'micro');
@@ -444,6 +449,8 @@ describe('TataFit 2.0 – Faza 4 Korak 2: Tata Mode Engine & UI', () => {
       completedExerciseIds: [ex1.id, ex2.id, ex3.id],
       skippedExerciseIds: [],
       finishMode: 'complete',
+      painRating: 1,
+      difficulty: 'just_right',
     });
     assert.equal(deriveMicroCompletionStatus(fullTicked), 'full');
     assert.equal(fullTicked.completedExerciseIds.length, 3);
@@ -456,6 +463,8 @@ describe('TataFit 2.0 – Faza 4 Korak 2: Tata Mode Engine & UI', () => {
       skippedExerciseIds: [],
       finishMode: 'complete',
       sessionConfirmedWithoutExerciseTracking: true,
+      painRating: 1,
+      difficulty: 'just_right',
     });
     assert.equal(deriveMicroCompletionStatus(fullWholeSession), 'full');
     assert.equal(fullWholeSession.sessionConfirmedWithoutExerciseTracking, true);
@@ -471,6 +480,8 @@ describe('TataFit 2.0 – Faza 4 Korak 2: Tata Mode Engine & UI', () => {
       completedExerciseIds: [ex1.id, ex2.id],
       skippedExerciseIds: [],
       finishMode: 'complete',
+      painRating: 1,
+      difficulty: 'just_right',
     });
     assert.equal(deriveMicroCompletionStatus(partialLog), 'partial');
     assert.equal(
@@ -484,6 +495,8 @@ describe('TataFit 2.0 – Faza 4 Korak 2: Tata Mode Engine & UI', () => {
       completedExerciseIds: [ex1.id],
       skippedExerciseIds: [],
       finishMode: 'interrupted',
+      painRating: 1,
+      difficulty: 'just_right',
     });
     assert.equal(deriveMicroCompletionStatus(interruptedLog), 'interrupted');
     assert.equal(
@@ -505,6 +518,8 @@ describe('TataFit 2.0 – Faza 4 Korak 2: Tata Mode Engine & UI', () => {
       completedExerciseIds: [],
       skippedExerciseIds: [],
       finishMode: 'complete',
+      painRating: 1,
+      difficulty: 'just_right',
     });
     assert.equal(deriveMicroCompletionStatus(unconfirmedLog), 'unconfirmed');
     assert.equal(unconfirmedLog.sessionConfirmedWithoutExerciseTracking, undefined);
@@ -563,6 +578,8 @@ describe('TataFit 2.0 – Faza 4 Korak 2: Tata Mode Engine & UI', () => {
         completedExerciseIds: session.activeExercises.map(e => e.id),
         skippedExerciseIds: [],
         finishMode: 'complete',
+        painRating: 1,
+        difficulty: 'just_right',
       });
       const analyzed = analyzeCompletedLogExecution(log, BASE_DATE);
       assert.ok(analyzed, `Expected confirmed micro log ${log.workoutId} to be analyzable`);
@@ -621,6 +638,8 @@ describe('TataFit 2.0 – Faza 4 Korak 2: Tata Mode Engine & UI', () => {
       completedExerciseIds: session.activeExercises.map(e => e.id),
       skippedExerciseIds: [],
       finishMode: 'complete',
+      painRating: 1,
+      difficulty: 'just_right',
     });
 
     const unconfirmedLog = buildTataModeWorkoutLog({
@@ -628,6 +647,8 @@ describe('TataFit 2.0 – Faza 4 Korak 2: Tata Mode Engine & UI', () => {
       completedExerciseIds: [],
       skippedExerciseIds: [],
       finishMode: 'complete',
+      painRating: 1,
+      difficulty: 'just_right',
     });
 
     const balanceWithConfirmed = computeTrainingBalance([confirmedLog], BASE_DATE);
@@ -666,6 +687,8 @@ describe('TataFit 2.0 – Faza 4 Korak 2: Tata Mode Engine & UI', () => {
       completedExerciseIds: firstSession.activeExercises.map(e => e.id),
       skippedExerciseIds: [],
       finishMode: 'complete',
+      painRating: 1,
+      difficulty: 'just_right',
     });
 
     const secondSession = buildTataModeSession({
@@ -680,6 +703,8 @@ describe('TataFit 2.0 – Faza 4 Korak 2: Tata Mode Engine & UI', () => {
       completedExerciseIds: [secondSession.activeExercises[0].id],
       skippedExerciseIds: [],
       finishMode: 'interrupted',
+      painRating: 1,
+      difficulty: 'just_right',
     });
 
     assert.notEqual(firstSession.sessionId, secondSession.sessionId);
@@ -919,6 +944,8 @@ describe('TataFit 2.0 – Korekcija Koraka 2.1: Sigurnosni fallback, potvrda ses
       finishMode: 'complete',
       sessionConfirmedWithoutExerciseTracking: true,
       elapsedSeconds: 300,
+      painRating: 1,
+      difficulty: 'just_right',
     });
 
     assert.equal(log.sessionConfirmedWithoutExerciseTracking, true);
@@ -944,6 +971,8 @@ describe('TataFit 2.0 – Korekcija Koraka 2.1: Sigurnosni fallback, potvrda ses
       finishMode: 'complete',
       sessionConfirmedWithoutExerciseTracking: true,
       elapsedSeconds: 180,
+      painRating: 1,
+      difficulty: 'just_right',
     });
 
     assert.notEqual(log.sessionConfirmedWithoutExerciseTracking, true);
@@ -977,6 +1006,8 @@ describe('TataFit 2.0 – Korekcija Koraka 2.1: Sigurnosni fallback, potvrda ses
       finishMode: 'complete',
       sessionConfirmedWithoutExerciseTracking: true,
       elapsedSeconds: 60,
+      painRating: 1,
+      difficulty: 'just_right',
     });
 
     assert.notEqual(log.sessionConfirmedWithoutExerciseTracking, true);
@@ -1007,6 +1038,8 @@ describe('TataFit 2.0 – Korekcija Koraka 2.1: Sigurnosni fallback, potvrda ses
       finishMode: 'complete',
       sessionConfirmedWithoutExerciseTracking: true,
       elapsedSeconds: 60,
+      painRating: 1,
+      difficulty: 'just_right',
     });
 
     assert.notEqual(log.sessionConfirmedWithoutExerciseTracking, true);
@@ -1066,6 +1099,8 @@ describe('TataFit 2.0 – Korekcija Koraka 2.1: Sigurnosni fallback, potvrda ses
       finishMode: 'complete',
       startedAtMs: startMs,
       endedAtMs: endMs,
+      painRating: 1,
+      difficulty: 'just_right',
     });
 
     assert.equal(log.durationMinutes, 4, 'Must store measured 4 min, NOT planned 15 min');
@@ -1101,6 +1136,8 @@ describe('TataFit 2.0 – Korekcija Koraka 2.1: Sigurnosni fallback, potvrda ses
       finishMode: 'interrupted',
       startedAtMs: startMs,
       endedAtMs: interruptedAtMs,
+      painRating: 2,
+      difficulty: 'too_hard',
     });
 
     assert.equal(deriveMicroCompletionStatus(log), 'interrupted');
@@ -1124,6 +1161,8 @@ describe('TataFit 2.0 – Korekcija Koraka 2.1: Sigurnosni fallback, potvrda ses
       completedExerciseIds: session15.activeExercises.map(e => e.id),
       skippedExerciseIds: [],
       finishMode: 'complete',
+      painRating: 1,
+      difficulty: 'just_right',
     });
     assert.equal(logMissingTiming.durationMinutes, 0, 'Missing timing must NEVER fall back to planned 15 min');
     assert.equal(logMissingTiming.metrics?.actualDurationSec, undefined);
@@ -1136,6 +1175,8 @@ describe('TataFit 2.0 – Korekcija Koraka 2.1: Sigurnosni fallback, potvrda ses
       finishMode: 'complete',
       startedAtMs: 500_000,
       endedAtMs: 490_000,
+      painRating: 1,
+      difficulty: 'just_right',
     });
     assert.equal(logInvertedClock.durationMinutes, 0, 'Inverted clock must NOT fabricate duration');
     assert.equal(logInvertedClock.metrics?.actualDurationSec, undefined);
@@ -1147,4 +1188,159 @@ describe('TataFit 2.0 – Korekcija Koraka 2.1: Sigurnosni fallback, potvrda ses
     assert.equal(badMeasure.elapsedSeconds, null);
   });
 });
+
+describe('TataFit 2.0 – Korekcija Koraka 2.2: Eksplicitna povratna informacija', () => {
+  it('2.2.1: initial feedback state is strictly unselected (null painRating and null difficulty)', () => {
+    assert.equal(INITIAL_TATA_MODE_FEEDBACK_STATE.painRating, null);
+    assert.equal(INITIAL_TATA_MODE_FEEDBACK_STATE.difficulty, null);
+
+    const validation = validateTataModeFeedback(INITIAL_TATA_MODE_FEEDBACK_STATE);
+    assert.equal(validation.canSubmit, false);
+    assert.equal(validation.isPainSelected, false);
+    assert.equal(validation.isDifficultySelected, false);
+    assert.ok(
+      validation.missingFieldsHintHr &&
+        validation.missingFieldsHintHr.toLowerCase().includes('boli') &&
+        validation.missingFieldsHintHr.toLowerCase().includes('napora'),
+      'Missing-fields hint must explain that both pain and difficulty are required'
+    );
+
+    // Pure status preview works cleanly even when pain/difficulty are unselected
+    assert.equal(
+      previewTataModeCompletionStatus({
+        activeExerciseIds: ['cat_cow', 'hip_cars_controlled'],
+        completedExerciseIds: ['cat_cow'],
+        skippedExerciseIds: [],
+        finishMode: 'complete',
+        sessionConfirmedWithoutExerciseTracking: false,
+      }),
+      'partial'
+    );
+  });
+
+  it('2.2.2: cannot save session without explicit pain rating (never silently defaults to 1)', () => {
+    const validation = validateTataModeFeedback({
+      painRating: null,
+      difficulty: 'just_right',
+    });
+    assert.equal(validation.canSubmit, false);
+    assert.equal(validation.isPainSelected, false);
+    assert.equal(validation.isDifficultySelected, true);
+    assert.ok(
+      validation.missingFieldsHintHr &&
+        validation.missingFieldsHintHr.toLowerCase().includes('boli')
+    );
+
+    const session = buildTataModeSession({
+      categoryId: 'mobility_reset',
+      durationMin: 5,
+      dateKey: BASE_DATE,
+      workoutLogs: [],
+      ownedEquipment: DEFAULT_USER_EQUIPMENT,
+    });
+
+    assert.throws(
+      () =>
+        buildTataModeWorkoutLog({
+          session,
+          completedExerciseIds: session.activeExercises.map(e => e.id),
+          skippedExerciseIds: [],
+          finishMode: 'complete',
+          painRating: undefined as unknown as number,
+          difficulty: 'just_right',
+          elapsedSeconds: 240,
+        }),
+      /ocjenu boli/i,
+      'buildTataModeWorkoutLog MUST reject missing painRating instead of defaulting to 1'
+    );
+  });
+
+  it('2.2.3: cannot save session without explicit difficulty rating (never silently defaults to just_right)', () => {
+    const validation = validateTataModeFeedback({
+      painRating: 2,
+      difficulty: null,
+    });
+    assert.equal(validation.canSubmit, false);
+    assert.equal(validation.isPainSelected, true);
+    assert.equal(validation.isDifficultySelected, false);
+    assert.ok(
+      validation.missingFieldsHintHr &&
+        validation.missingFieldsHintHr.toLowerCase().includes('napora')
+    );
+
+    const session = buildTataModeSession({
+      categoryId: 'upper_micro',
+      durationMin: 5,
+      dateKey: BASE_DATE,
+      workoutLogs: [],
+      ownedEquipment: DEFAULT_USER_EQUIPMENT,
+    });
+
+    assert.throws(
+      () =>
+        buildTataModeWorkoutLog({
+          session,
+          completedExerciseIds: session.activeExercises.map(e => e.id),
+          skippedExerciseIds: [],
+          finishMode: 'complete',
+          painRating: 2,
+          difficulty: undefined as unknown as 'just_right',
+          elapsedSeconds: 240,
+        }),
+      /dojam napora/i,
+      'buildTataModeWorkoutLog MUST reject missing difficulty instead of defaulting to just_right'
+    );
+  });
+
+  it('2.2.4: saving is enabled once user explicitly selects both painRating and difficulty', () => {
+    const validation = validateTataModeFeedback({
+      painRating: 3,
+      difficulty: 'too_hard',
+    });
+    assert.equal(validation.canSubmit, true);
+    assert.equal(validation.isPainSelected, true);
+    assert.equal(validation.isDifficultySelected, true);
+    assert.equal(validation.missingFieldsHintHr, null);
+  });
+
+  it('2.2.5: exact user-selected painRating and difficulty are preserved in WorkoutLog and Firestore round-trip', () => {
+    const session = buildTataModeSession({
+      categoryId: 'spine_hip_reset',
+      durationMin: 8,
+      dateKey: BASE_DATE,
+      workoutLogs: [],
+      ownedEquipment: DEFAULT_USER_EQUIPMENT,
+    });
+
+    const cases: Array<{ painRating: number; difficulty: 'too_easy' | 'just_right' | 'too_hard' }> = [
+      { painRating: 1, difficulty: 'too_easy' },
+      { painRating: 2, difficulty: 'just_right' },
+      { painRating: 4, difficulty: 'too_hard' },
+    ];
+
+    for (const tc of cases) {
+      const log = buildTataModeWorkoutLog({
+        session,
+        completedExerciseIds: session.activeExercises.map(e => e.id),
+        skippedExerciseIds: [],
+        finishMode: 'complete',
+        painRating: tc.painRating,
+        difficulty: tc.difficulty,
+        elapsedSeconds: 360,
+      });
+
+      assert.equal(log.painRating, tc.painRating);
+      assert.equal(log.difficultyFeedback, tc.difficulty);
+
+      const sanitized = sanitizeWorkoutLogForFirestore(log, 'uid_test_user');
+      for (const key of Object.keys(sanitized)) {
+        assert.ok(ALLOWED_FIRESTORE_WORKOUT_LOG_KEYS.has(key), `Unexpected Firestore key: ${key}`);
+      }
+      const restored = deserializeWorkoutLogFromFirestore(sanitized);
+      assert.equal(restored.painRating, tc.painRating);
+      assert.equal(restored.difficultyFeedback, tc.difficulty);
+    }
+  });
+});
+
 

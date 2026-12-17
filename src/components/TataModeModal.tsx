@@ -29,8 +29,10 @@ import {
   WorkoutLog,
 } from '../types/workout';
 import {
+  INITIAL_TATA_MODE_FEEDBACK_STATE,
   TATA_MODE_CATEGORIES,
   TATA_MODE_DURATIONS,
+  TataModeDifficultyFeedback,
   TataModeExerciseTrackingState,
   applyTataModeExerciseSwap,
   applyTataModeToggleCompleted,
@@ -38,11 +40,12 @@ import {
   buildTataModeSession,
   buildTataModeWorkoutLog,
   canConfirmWholeTataModeSession,
-  deriveMicroCompletionStatus,
   formatElapsedTimeMmSs,
   formatMicroCompletionStatusHr,
   getRecommendedTataModeCategory,
   getTataModeSwapAlternatives,
+  previewTataModeCompletionStatus,
+  validateTataModeFeedback,
 } from '../utils/tataModeEngine';
 
 export interface TataModeModalProps {
@@ -119,9 +122,12 @@ export const TataModeModal: React.FC<TataModeModalProps> = ({
   const [tracking, setTracking] = useState<TataModeExerciseTrackingState>(INITIAL_TRACKING_STATE);
   const [expandedInfoId, setExpandedInfoId] = useState<string | null>(null);
   const [swapPickerForId, setSwapPickerForId] = useState<string | null>(null);
-  const [painRating, setPainRating] = useState<number>(1);
-  const [difficulty, setDifficulty] = useState<'too_easy' | 'just_right' | 'too_hard'>(
-    'just_right'
+  // Explicit user feedback — ALWAYS starts unselected (null), NEVER auto-filled
+  const [painRating, setPainRating] = useState<number | null>(
+    INITIAL_TATA_MODE_FEEDBACK_STATE.painRating
+  );
+  const [difficulty, setDifficulty] = useState<TataModeDifficultyFeedback | null>(
+    INITIAL_TATA_MODE_FEEDBACK_STATE.difficulty
   );
   const [userNotes, setUserNotes] = useState<string>('');
 
@@ -164,8 +170,8 @@ export const TataModeModal: React.FC<TataModeModalProps> = ({
       setTracking(INITIAL_TRACKING_STATE);
       setExpandedInfoId(null);
       setSwapPickerForId(null);
-      setPainRating(1);
-      setDifficulty('just_right');
+      setPainRating(null);
+      setDifficulty(null);
       setUserNotes('');
       sessionStartedAtMsRef.current = null;
       setLiveElapsedSeconds(0);
@@ -205,6 +211,9 @@ export const TataModeModal: React.FC<TataModeModalProps> = ({
     }
     setSession(built);
     setTracking(INITIAL_TRACKING_STATE);
+    setPainRating(null);
+    setDifficulty(null);
+    setUserNotes('');
     setExpandedInfoId(null);
     setSwapPickerForId(null);
     sessionStartedAtMsRef.current = getMonotonicNowMs();
@@ -232,8 +241,18 @@ export const TataModeModal: React.FC<TataModeModalProps> = ({
     setSwapPickerForId(null);
   };
 
+  const feedbackValidation = validateTataModeFeedback({ painRating, difficulty });
+
   const handleFinish = (finishMode: TataModeFinishMode) => {
-    if (!session || session.activeExercises.length === 0) return;
+    if (
+      !session ||
+      session.activeExercises.length === 0 ||
+      !feedbackValidation.canSubmit ||
+      painRating === null ||
+      difficulty === null
+    ) {
+      return;
+    }
 
     const startedAtMs = sessionStartedAtMsRef.current;
     const endedAtMs = startedAtMs !== null ? getMonotonicNowMs() : null;
@@ -286,24 +305,19 @@ export const TataModeModal: React.FC<TataModeModalProps> = ({
     tracking.completedIds,
     tracking.skippedIds
   );
+  const canSaveSession = totalExercises > 0 && feedbackValidation.canSubmit;
 
-  // Live preview of honest Option A status if user presses "Završi i spremi"
+  // Live preview of honest Option A status (pure, never fabricates pain/difficulty)
   const previewCompleteStatus = session
-    ? deriveMicroCompletionStatus(
-        buildTataModeWorkoutLog({
-          session,
-          completedExerciseIds: tracking.completedIds,
-          skippedExerciseIds: tracking.skippedIds,
-          finishMode: 'complete',
-          sessionConfirmedWithoutExerciseTracking: canShowWholeSessionConfirm
-            ? tracking.confirmWholeSessionWithoutTracking
-            : false,
-          difficulty,
-          painRating,
-          userNotes,
-          elapsedSeconds: liveElapsedSeconds,
-        })
-      )
+    ? previewTataModeCompletionStatus({
+        activeExerciseIds: session.activeExercises.map(e => e.id),
+        completedExerciseIds: tracking.completedIds,
+        skippedExerciseIds: tracking.skippedIds,
+        finishMode: 'complete',
+        sessionConfirmedWithoutExerciseTracking: canShowWholeSessionConfirm
+          ? tracking.confirmWholeSessionWithoutTracking
+          : false,
+      })
     : 'unconfirmed';
 
   return (
@@ -465,6 +479,8 @@ export const TataModeModal: React.FC<TataModeModalProps> = ({
                     onClick={() => {
                       setStep('configure');
                       setSwapPickerForId(null);
+                      setPainRating(null);
+                      setDifficulty(null);
                       sessionStartedAtMsRef.current = null;
                       setLiveElapsedSeconds(0);
                     }}
@@ -690,30 +706,48 @@ export const TataModeModal: React.FC<TataModeModalProps> = ({
                   </label>
                 )}
 
-                {/* Compact Pain, Difficulty & Notes */}
+                {/* Required Explicit Pain & Difficulty Feedback (NEVER pre-selected) */}
                 <div className="rounded-2xl bg-slate-800/40 border border-slate-800 p-3.5 space-y-3">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400 block mb-1.5">
-                        Osjećaj boli (1–5)
+                        Osjećaj boli (1–5) <span className="text-amber-400">*</span>
                       </label>
                       <select
-                        value={painRating}
-                        onChange={e => setPainRating(Number(e.target.value))}
-                        className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
+                        aria-label="Odaberi ocjenu boli"
+                        value={painRating === null ? '' : String(painRating)}
+                        onChange={e => {
+                          const raw = e.target.value;
+                          setPainRating(raw === '' ? null : Number(raw));
+                        }}
+                        className={`w-full bg-slate-900 border rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-emerald-500 ${
+                          painRating === null
+                            ? 'border-amber-500/40 text-slate-400'
+                            : 'border-slate-700 text-white'
+                        }`}
                       >
+                        <option value="" disabled>
+                          Odaberi ocjenu boli
+                        </option>
                         {PAIN_OPTIONS.map(opt => (
-                          <option key={opt.value} value={opt.value}>
+                          <option key={opt.value} value={opt.value} className="text-white">
                             {opt.label}
                           </option>
                         ))}
                       </select>
                     </div>
                     <div>
-                      <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400 block mb-1.5">
-                        Dojam napora
-                      </label>
-                      <div className="grid grid-cols-3 gap-1.5">
+                      <div className="flex items-center justify-between mb-1.5">
+                        <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                          Dojam napora <span className="text-amber-400">*</span>
+                        </label>
+                        {difficulty === null && (
+                          <span className="text-[11px] text-amber-300/90 font-medium">
+                            Odaberi dojam napora
+                          </span>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-3 gap-1.5" role="group" aria-label="Odaberi dojam napora">
                         {(
                           [
                             { val: 'too_easy', label: 'Lako' },
@@ -724,6 +758,7 @@ export const TataModeModal: React.FC<TataModeModalProps> = ({
                           <button
                             key={opt.val}
                             type="button"
+                            aria-pressed={difficulty === opt.val}
                             onClick={() => setDifficulty(opt.val)}
                             className={`py-2 rounded-xl text-xs font-bold border transition-colors ${
                               difficulty === opt.val
@@ -797,11 +832,17 @@ export const TataModeModal: React.FC<TataModeModalProps> = ({
                   </span>
                 </span>
               </div>
+              {feedbackValidation.missingFieldsHintHr && (
+                <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 px-3 py-2 text-xs text-amber-200 flex items-center gap-2">
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span>{feedbackValidation.missingFieldsHintHr}</span>
+                </div>
+              )}
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-2">
                 {!allCompleted && hasUnreachedExercises && (
                   <button
                     type="button"
-                    disabled={totalExercises === 0}
+                    disabled={!canSaveSession}
                     onClick={() => handleFinish('interrupted')}
                     className="px-4 py-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                   >
@@ -811,7 +852,7 @@ export const TataModeModal: React.FC<TataModeModalProps> = ({
                 )}
                 <button
                   type="button"
-                  disabled={totalExercises === 0}
+                  disabled={!canSaveSession}
                   onClick={() => handleFinish('complete')}
                   className="px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-sm font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors shadow-lg shadow-emerald-500/20 disabled:opacity-40 disabled:cursor-not-allowed"
                 >
