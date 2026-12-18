@@ -543,3 +543,58 @@ test('M7. Local-only profile AND Firebase cloud profile (including fresh local s
   assert.equal(mergedNewDevice.progression.xpBaseline, 2500);
   assert.equal(mergedNewDevice.progression.xp, 2620);
 });
+
+// ============================================================================
+// 8. Rubni slučaj: >500 starih treninga istog graničnog datuma bez xpMigratedAt
+// ============================================================================
+
+test('M8. >500 legacy logs on the exact same cutoff date without xpMigratedAt remain legacy with zero retroactive XP', () => {
+  const def = getDefaultProgression('joza');
+  const sameDay = '2026-08-23';
+
+  const sameDayLogs: WorkoutLog[] = Array.from({ length: 550 }, (_, idx) =>
+    makeCompletedLog(sameDay, `same_day_old_${idx}`, {
+      completedAt: `${sameDay}T10:00:00.000Z`,
+    })
+  );
+
+  // Pre-3B.1.1 profile with >500 same-day legacy keys and NO xpMigratedAt
+  const preCompactProg: UserProgression = {
+    ...def,
+    xp: 2500,
+    xpBaseline: 2500,
+    xpLedger: {},
+    xpLegacyLogKeys: sameDayLogs.map(getWorkoutLogKey),
+    xpLegacyCutoffDate: undefined,
+    xpMigratedAt: undefined,
+  };
+
+  // Sanitization triggers compactLegacyKeysForStorage (>500 keys on sameDay -> xpLegacyLogKeys: [], xpLegacyCutoffDate: sameDay)
+  const sanitized = sanitizeProgressionForFirestore(preCompactProg);
+  assert.equal((sanitized.xpLegacyLogKeys as string[]).length, 0);
+  assert.equal(sanitized.xpLegacyCutoffDate, sameDay);
+  assert.equal(sanitized.xpMigratedAt, undefined);
+
+  const reloadedAfterCompact: UserProgression = {
+    ...def,
+    ...(sanitized as Partial<UserProgression>),
+  };
+
+  // All 550 same-day old logs MUST remain legacy and receive 0 retroactive XP
+  const rec = applyXpReconciliation(reloadedAfterCompact, sameDayLogs);
+  assert.equal(rec.updatedProgression.xpBaseline, 2500);
+  assert.equal(rec.updatedProgression.xp, 2500);
+  assert.deepEqual(rec.reconciliation.xpLedger, {});
+
+  // A new workout on a later date still earns exact XP (+120 XP)
+  const nextDayWorkout = makeCompletedLog('2026-08-24', 'new_after_cutoff_1', {
+    completedAt: '2026-08-24T12:00:00.000Z',
+  });
+  const recWithNew = applyXpReconciliation(rec.updatedProgression, [
+    nextDayWorkout,
+    ...sameDayLogs,
+  ]);
+  assert.equal(recWithNew.updatedProgression.xpBaseline, 2500);
+  assert.equal(recWithNew.updatedProgression.xp, 2620);
+});
+

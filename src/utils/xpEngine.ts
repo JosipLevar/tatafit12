@@ -571,14 +571,14 @@ export function isLegacyWorkoutLog(
       return true;
     }
 
-    if (
-      log.dateKey === legacyCutoffDate &&
-      legacyKeySet.size === 0 &&
-      legacyMigratedAt &&
-      typeof log.completedAt === 'string' &&
-      log.completedAt.length >= 10 &&
-      log.completedAt <= legacyMigratedAt
-    ) {
+    if (log.dateKey === legacyCutoffDate && legacyKeySet.size === 0) {
+      if (
+        legacyMigratedAt &&
+        typeof log.completedAt === 'string' &&
+        log.completedAt.length >= 10
+      ) {
+        return log.completedAt <= legacyMigratedAt;
+      }
       return true;
     }
   }
