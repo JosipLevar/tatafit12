@@ -2,7 +2,10 @@ import {
   DailyWorkout,
   ExerciseExecutionFeedback,
   ExerciseItem,
+  ExercisePainEvent,
+  PainRatingSource,
   PerformedExerciseRecord,
+  PerformedSetRecord,
   ReplacedExerciseLogEntry,
   TataWorkoutMode,
   WorkoutLog,
@@ -10,16 +13,29 @@ import {
 } from '../types/workout';
 import { getExerciseMetadata } from '../data/exerciseCatalog';
 import { transformExerciseForMode } from './exerciseTarget';
+import {
+  buildFullBonusExercise,
+  getFullBonusExerciseId,
+  projectPainEventsToLegacyPainRating,
+  resolveExerciseLaterality,
+  shouldIncludeFullBonusExercise,
+  summarizePerformedSets,
+} from './workoutExecution';
+import {
+  sanitizeExerciseExecutionFeedback,
+  sanitizeExerciseFeedbackMap,
+  sanitizeExercisePainEvents,
+  sanitizeExerciseSetsMap,
+  sanitizePerformedSetRecords,
+} from './workoutLogSanitizer';
 import type { TodayState } from './storage';
 
-export function getFullBonusExerciseId(dateKey: string): string {
-  return `full_bonus_${dateKey}`;
-}
+export { getFullBonusExerciseId };
 
 /**
  * Computes the effective list of exercises displayed/executable for a workout under the chosen mode,
  * matching DailyWorkoutCard's rendering logic (microExercises for Micro mode, transformed exercises
- * for Standard/Full, plus the Full-mode 2-minute decompression bonus when applicable).
+ * for Standard/Full, plus the canonical Full-mode 2-minute decompression bonus when applicable).
  */
 export function getEffectiveWorkoutExercises(
   workout: DailyWorkout,
@@ -33,33 +49,10 @@ export function getEffectiveWorkoutExercises(
           transformExerciseForMode(ex, mode, isVolumeReduced, workout.type)
         );
 
-  const shouldIncludeFullBonus =
-    mode === 'full' &&
-    workout.type !== 'recovery_choice' &&
-    workout.type !== 'walking_challenge' &&
-    workout.type !== 'benchmark';
-
-  if (shouldIncludeFullBonus && workout.dateKey) {
+  if (shouldIncludeFullBonusExercise(workout, mode) && workout.dateKey) {
     const bonusId = getFullBonusExerciseId(workout.dateKey);
     if (!baseList.some(e => e.id === bonusId)) {
-      return [
-        ...baseList,
-        {
-          id: bonusId,
-          name: 'Full Bonus: 2-minutna dekompresija kralježnice & disanje',
-          croatianName: 'Bonus za kraj: opuštanje živčanog sustava i kralježnice (2 min)',
-          sets: 1,
-          reps: '2 minute (120s)',
-          targetCount: 120,
-          isTimed: true,
-          durationSeconds: 120,
-          tempo: 'Polagani duboki izdisaji na nos',
-          restSeconds: 0,
-          description: 'Lezi na leđa s nogama na kauču pod 90° i diši duboko u trbuh 2 minute.',
-          backFriendlyTip: 'Smiruje živčani sustav i rasterećuje donji dio leđa nakon pojačanog Full treninga.',
-          targetMuscles: ['Kralježnica', 'Živčani sustav'],
-        },
-      ];
+      return [...baseList, buildFullBonusExercise(workout.dateKey)];
     }
   }
 
@@ -125,19 +118,30 @@ export function scopeTodayStateToWorkout(
     ? todayState.skippedExerciseIds
     : [];
   const currentReps = todayState.exerciseReps || {};
+  const currentSets = todayState.exerciseSets || {};
+  const currentFeedback = todayState.exerciseFeedback || {};
 
   const strippedIds: string[] = [];
 
   let nextCompleted: string[];
   let nextSkipped: string[];
   let nextReps: Record<string, number>;
+  let nextSets: Record<string, PerformedSetRecord[]>;
+  let nextFeedback: Record<string, ExerciseExecutionFeedback>;
 
   if (isDifferentWorkout) {
     // Workout explicitly switched on the same date -> reset stale exercise progress cleanly
-    strippedIds.push(...currentCompleted, ...currentSkipped);
+    strippedIds.push(
+      ...currentCompleted,
+      ...currentSkipped,
+      ...Object.keys(currentSets),
+      ...Object.keys(currentFeedback)
+    );
     nextCompleted = [];
     nextSkipped = [];
     nextReps = {};
+    nextSets = {};
+    nextFeedback = {};
   } else {
     nextCompleted = currentCompleted.filter(id => {
       const ok = validIds.has(id);
@@ -155,6 +159,28 @@ export function scopeTodayStateToWorkout(
         nextReps[k] = v;
       }
     }
+    nextSets = {};
+    for (const [k, v] of Object.entries(currentSets)) {
+      if (validIds.has(k)) {
+        const clean = sanitizePerformedSetRecords(v);
+        if (clean && clean.length > 0) {
+          nextSets[k] = clean;
+        }
+      } else {
+        strippedIds.push(k);
+      }
+    }
+    nextFeedback = {};
+    for (const [k, v] of Object.entries(currentFeedback)) {
+      if (validIds.has(k)) {
+        const clean = sanitizeExerciseExecutionFeedback(v);
+        if (clean) {
+          nextFeedback[k] = clean;
+        }
+      } else {
+        strippedIds.push(k);
+      }
+    }
   }
 
   const uniqueStripped = Array.from(new Set(strippedIds));
@@ -163,7 +189,9 @@ export function scopeTodayStateToWorkout(
     uniqueStripped.length > 0 ||
     nextCompleted.length !== currentCompleted.length ||
     nextSkipped.length !== currentSkipped.length ||
-    Object.keys(nextReps).length !== Object.keys(currentReps).length;
+    Object.keys(nextReps).length !== Object.keys(currentReps).length ||
+    Object.keys(nextSets).length !== Object.keys(currentSets).length ||
+    Object.keys(nextFeedback).length !== Object.keys(currentFeedback).length;
 
   if (!didStripStaleIds && !needsWorkoutIdBind) {
     return {
@@ -180,7 +208,13 @@ export function scopeTodayStateToWorkout(
       completedExerciseIds: nextCompleted,
       skippedExerciseIds: nextSkipped,
       exerciseReps: nextReps,
-      ...(isDifferentWorkout ? { warmupCompleted: false } : {}),
+      ...(todayState.exerciseSets !== undefined || Object.keys(nextSets).length > 0
+        ? { exerciseSets: nextSets }
+        : {}),
+      ...(todayState.exerciseFeedback !== undefined || Object.keys(nextFeedback).length > 0
+        ? { exerciseFeedback: nextFeedback }
+        : {}),
+      ...(isDifferentWorkout ? { warmupCompleted: false, sessionStartedAt: null } : {}),
     },
     didStripStaleIds,
     strippedIds: uniqueStripped,
@@ -217,10 +251,16 @@ export interface BuildReliableWorkoutLogParams {
    */
   exerciseCompletedSets?: Record<string, number>;
   /**
+   * Optional Phase 5.1 structured per-set records keyed by active exercise ID.
+   * Falls back to `todayState.exerciseSets` when `todayState` belongs to the active workout.
+   * RIR recorded on sets is NEVER auto-converted into RPE.
+   */
+  exerciseSets?: Record<string, PerformedSetRecord[]>;
+  /**
    * Optional per-exercise execution feedback explicitly entered by the user
-   * (per-exercise RPE, execution quality, and confirmed exercise pain rating).
-   * Values are attached ONLY to confirmed `'completed'` exercises and are NEVER
-   * copied or inferred from global session `extras.rpe` or session `painRating`.
+   * (per-exercise RPE, execution quality, legacy pain rating, and 0–10 painEvents).
+   * Falls back to `todayState.exerciseFeedback` when `todayState` belongs to the active workout.
+   * Values are NEVER copied or inferred from global session `extras.rpe` or session `painRating`.
    */
   exerciseFeedback?: Record<string, ExerciseExecutionFeedback>;
   /**
@@ -393,6 +433,7 @@ export function buildReliableWorkoutLog(params: BuildReliableWorkoutLogParams): 
     extras,
     existingCompletedLog,
     exerciseCompletedSets,
+    exerciseSets,
     exerciseFeedback,
     sessionConfirmedWithoutExerciseTracking = false,
     preserveUnconfirmedOnPartial = false,
@@ -469,6 +510,11 @@ export function buildReliableWorkoutLog(params: BuildReliableWorkoutLogParams): 
   const hasExplicitSessionTicks = validTickedIds.length > 0;
   const isSessionExplicitlyConfirmed = sessionConfirmedWithoutExerciseTracking === true;
 
+  const effectiveSetsSource: Record<string, PerformedSetRecord[]> | undefined =
+    exerciseSets ?? (isTodayStateForSameWorkout ? todayState.exerciseSets : undefined);
+  const effectiveFeedbackSource: Record<string, ExerciseExecutionFeedback> | undefined =
+    exerciseFeedback ?? (isTodayStateForSameWorkout ? todayState.exerciseFeedback : undefined);
+
   const completedIds: string[] = [];
   const skippedIds: string[] = [];
   const performedExercises: PerformedExerciseRecord[] = [];
@@ -502,13 +548,22 @@ export function buildReliableWorkoutLog(params: BuildReliableWorkoutLogParams): 
 
     const originalPlanned = replacementByNewId.get(ex.id);
     const meta = getExerciseMetadata(ex);
-    const actualCount =
+    const cleanSets = sanitizePerformedSetRecords(effectiveSetsSource?.[ex.id]);
+    const setsSummary = summarizePerformedSets(cleanSets);
+
+    const repsFromToday =
       isTodayStateForSameWorkout && typeof todayState.exerciseReps?.[ex.id] === 'number'
         ? todayState.exerciseReps[ex.id]
         : undefined;
+    const actualCount =
+      repsFromToday !== undefined && repsFromToday > 0
+        ? repsFromToday
+        : setsSummary.totalPerformedCount > 0
+          ? setsSummary.totalPerformedCount
+          : undefined;
 
-    // Phase 2.2: NEVER copy planned `ex.sets` into `completedSets`.
-    // Only persist `completedSets` when the user explicitly enters a positive set count.
+    // Phase 2.2 + 5.1: NEVER copy planned `ex.sets` into `completedSets`.
+    // Populate `completedSets` ONLY from explicit `exerciseCompletedSets` or explicitly completed set records.
     const rawExplicitSets = exerciseCompletedSets?.[ex.id];
     const explicitCompletedSets =
       isConfirmedCompleted &&
@@ -516,11 +571,20 @@ export function buildReliableWorkoutLog(params: BuildReliableWorkoutLogParams): 
       Number.isFinite(rawExplicitSets) &&
       rawExplicitSets > 0
         ? Math.round(rawExplicitSets)
-        : undefined;
+        : isConfirmedCompleted && setsSummary.completedSetsCount > 0
+          ? setsSummary.completedSetsCount
+          : undefined;
 
-    // Phase 3.1: Attach per-exercise feedback ONLY when explicitly provided for a completed exercise.
-    // NEVER infer or copy from session extras.rpe or global session painRating.
-    const rawExFeedback = isConfirmedCompleted ? exerciseFeedback?.[ex.id] : undefined;
+    // Phase 3.1 + 5.1: Attach per-exercise feedback ONLY when explicitly provided.
+    // - NEVER infer or copy from session extras.rpe or global session painRating.
+    // - NEVER auto-convert set-level RIR into RPE.
+    // - Preserve lossless 0–10 `painEvents` whenever recorded (including if pain led to a skip).
+    // - Compatibility projection to legacy 1–5 `painRating` is strictly separated via `painRatingSource`
+    //   and NEVER inferred from absence of pain records.
+    const rawFeedbackAnyStatus = effectiveFeedbackSource?.[ex.id];
+    const cleanPainEvents = sanitizeExercisePainEvents(rawFeedbackAnyStatus?.painEvents);
+    const rawExFeedback = isConfirmedCompleted ? rawFeedbackAnyStatus : undefined;
+
     const explicitExRpe =
       rawExFeedback &&
       typeof rawExFeedback.rpe === 'number' &&
@@ -536,14 +600,30 @@ export function buildReliableWorkoutLog(params: BuildReliableWorkoutLogParams): 
         rawExFeedback.executionQuality === 'compromised')
         ? rawExFeedback.executionQuality
         : undefined;
-    const explicitExPain =
+
+    let resolvedExPain: number | undefined;
+    let resolvedPainSource: PainRatingSource | undefined;
+    if (
       rawExFeedback &&
       typeof rawExFeedback.painRating === 'number' &&
       Number.isFinite(rawExFeedback.painRating) &&
       rawExFeedback.painRating >= 1 &&
       rawExFeedback.painRating <= 5
-        ? Math.round(rawExFeedback.painRating)
-        : undefined;
+    ) {
+      resolvedExPain = Math.round(rawExFeedback.painRating);
+      resolvedPainSource = 'explicit_legacy';
+    } else if (rawExFeedback) {
+      const projected = projectPainEventsToLegacyPainRating(
+        cleanPainEvents,
+        rawExFeedback.explicitPainFreeConfirmed
+      );
+      if (projected !== undefined) {
+        resolvedExPain = projected;
+        resolvedPainSource = 'projected_from_pain_events';
+      }
+    }
+
+    const shouldAttachLaterality = Boolean(cleanSets || ex.laterality);
 
     performedExercises.push({
       exerciseId: ex.id,
@@ -558,7 +638,11 @@ export function buildReliableWorkoutLog(params: BuildReliableWorkoutLogParams): 
       ...(originalPlanned ? { wasReplaced: true } : {}),
       ...(explicitExRpe !== undefined ? { rpe: explicitExRpe } : {}),
       ...(explicitExQuality !== undefined ? { executionQuality: explicitExQuality } : {}),
-      ...(explicitExPain !== undefined ? { painRating: explicitExPain } : {}),
+      ...(resolvedExPain !== undefined ? { painRating: resolvedExPain } : {}),
+      ...(resolvedPainSource !== undefined ? { painRatingSource: resolvedPainSource } : {}),
+      ...(shouldAttachLaterality ? { laterality: resolveExerciseLaterality(ex) } : {}),
+      ...(cleanSets ? { sets: cleanSets } : {}),
+      ...(cleanPainEvents ? { painEvents: cleanPainEvents } : {}),
       activityType: meta.activityType,
       primaryCategory: meta.primaryCategory,
     });
@@ -628,10 +712,173 @@ export function normalizeWorkoutLog(log: WorkoutLog): WorkoutLog {
   };
 }
 
+function mergeSetRecordPair(
+  localSet: PerformedSetRecord,
+  remoteSet: PerformedSetRecord,
+  preferRemoteOnConflict: boolean
+): PerformedSetRecord {
+  const localTs = localSet.completedAt || '';
+  const remoteTs = remoteSet.completedAt || '';
+  if (localTs && remoteTs && localTs !== remoteTs) {
+    return remoteTs > localTs ? remoteSet : localSet;
+  }
+  if (localTs && !remoteTs) return localSet;
+  if (remoteTs && !localTs) return remoteSet;
+
+  // Non-pending status always beats pending when timestamps are absent
+  if (localSet.status !== 'pending' && remoteSet.status === 'pending') return localSet;
+  if (remoteSet.status !== 'pending' && localSet.status === 'pending') return remoteSet;
+
+  return preferRemoteOnConflict ? remoteSet : localSet;
+}
+
+function mergeExerciseSetsMaps(
+  localSetsRaw: Record<string, PerformedSetRecord[]> | undefined,
+  remoteSetsRaw: Record<string, PerformedSetRecord[]> | undefined,
+  preferRemoteOnConflict: boolean
+): Record<string, PerformedSetRecord[]> {
+  const localSets = sanitizeExerciseSetsMap(localSetsRaw);
+  const remoteSets = sanitizeExerciseSetsMap(remoteSetsRaw);
+  const allExerciseIds = new Set([...Object.keys(localSets), ...Object.keys(remoteSets)]);
+  const merged: Record<string, PerformedSetRecord[]> = {};
+
+  for (const exId of allExerciseIds) {
+    const lList = localSets[exId];
+    const rList = remoteSets[exId];
+    if (!lList) {
+      merged[exId] = rList;
+      continue;
+    }
+    if (!rList) {
+      merged[exId] = lList;
+      continue;
+    }
+
+    const bySetNum = new Map<number, PerformedSetRecord>();
+    for (const s of lList) bySetNum.set(s.setNumber, s);
+    for (const r of rList) {
+      const existing = bySetNum.get(r.setNumber);
+      if (!existing) {
+        bySetNum.set(r.setNumber, r);
+      } else {
+        bySetNum.set(r.setNumber, mergeSetRecordPair(existing, r, preferRemoteOnConflict));
+      }
+    }
+
+    const sorted = Array.from(bySetNum.values())
+      .sort((a, b) => a.setNumber - b.setNumber)
+      .slice(0, 30);
+    if (sorted.length > 0) {
+      merged[exId] = sorted;
+    }
+  }
+
+  return merged;
+}
+
+function painEventKey(e: ExercisePainEvent): string {
+  return `${e.location}|${e.side}|${e.intensity}|${e.onset}|${e.setNumber ?? ''}|${e.note ?? ''}`;
+}
+
+function mergeExerciseFeedbackMaps(
+  localFbRaw: Record<string, ExerciseExecutionFeedback> | undefined,
+  remoteFbRaw: Record<string, ExerciseExecutionFeedback> | undefined,
+  preferRemoteOnConflict: boolean
+): Record<string, ExerciseExecutionFeedback> {
+  const localFb = sanitizeExerciseFeedbackMap(localFbRaw);
+  const remoteFb = sanitizeExerciseFeedbackMap(remoteFbRaw);
+  const allExerciseIds = new Set([...Object.keys(localFb), ...Object.keys(remoteFb)]);
+  const merged: Record<string, ExerciseExecutionFeedback> = {};
+
+  for (const exId of allExerciseIds) {
+    const l = localFb[exId];
+    const r = remoteFb[exId];
+    if (!l) {
+      merged[exId] = r;
+      continue;
+    }
+    if (!r) {
+      merged[exId] = l;
+      continue;
+    }
+
+    const lTs = l.updatedAt || '';
+    const rTs = r.updatedAt || '';
+    const remoteWinsScalar =
+      lTs && rTs && lTs !== rTs
+        ? rTs > lTs
+        : rTs && !lTs
+          ? true
+          : lTs && !rTs
+            ? false
+            : preferRemoteOnConflict;
+
+    const primary = remoteWinsScalar ? r : l;
+    const secondary = remoteWinsScalar ? l : r;
+
+    // Union-deduplicate painEvents so pain recorded on any device is never silently dropped
+    const painMap = new Map<string, ExercisePainEvent>();
+    for (const ev of [...(secondary.painEvents || []), ...(primary.painEvents || [])]) {
+      painMap.set(painEventKey(ev), ev);
+    }
+    const mergedPainEvents = Array.from(painMap.values()).slice(0, 20);
+
+    const latestUpdatedAt =
+      lTs && rTs ? (rTs >= lTs ? rTs : lTs) : lTs || rTs || undefined;
+
+    const combined: ExerciseExecutionFeedback = {
+      ...(primary.rpe !== undefined
+        ? { rpe: primary.rpe }
+        : secondary.rpe !== undefined
+          ? { rpe: secondary.rpe }
+          : {}),
+      ...(primary.executionQuality !== undefined
+        ? { executionQuality: primary.executionQuality }
+        : secondary.executionQuality !== undefined
+          ? { executionQuality: secondary.executionQuality }
+          : {}),
+      ...(primary.painRating !== undefined
+        ? { painRating: primary.painRating }
+        : secondary.painRating !== undefined
+          ? { painRating: secondary.painRating }
+          : {}),
+      ...(mergedPainEvents.length > 0 ? { painEvents: mergedPainEvents } : {}),
+      ...(primary.explicitPainFreeConfirmed === true && mergedPainEvents.length === 0
+        ? { explicitPainFreeConfirmed: true }
+        : secondary.explicitPainFreeConfirmed === true && mergedPainEvents.length === 0
+          ? { explicitPainFreeConfirmed: true }
+          : {}),
+      ...(latestUpdatedAt ? { updatedAt: latestUpdatedAt } : {}),
+    };
+
+    const clean = sanitizeExerciseExecutionFeedback(combined);
+    if (clean) {
+      merged[exId] = clean;
+    }
+  }
+
+  return merged;
+}
+
+function normalizeSessionStartedAt(val: unknown): string | null {
+  if (typeof val !== 'string') return null;
+  const trimmed = val.trim();
+  if (trimmed.length < 10 || trimmed.length > 40) return null;
+  return trimmed;
+}
+
+function pickEarlierSessionStartedAt(localVal: unknown, remoteVal: unknown): string | null {
+  const l = normalizeSessionStartedAt(localVal);
+  const r = normalizeSessionStartedAt(remoteVal);
+  if (l && r) return l <= r ? l : r;
+  return l || r || null;
+}
+
 /**
  * Safe TodayState merge across local and server/cloud sources.
  * Prevents the cross-device stale ID leak where two different workouts on the same dateKey
- * had their completedExerciseIds blindly Set-unioned together.
+ * had their completedExerciseIds blindly Set-unioned together, and safely merges
+ * Phase 5.1 per-set tracking (`exerciseSets`) and live feedback (`exerciseFeedback`).
  */
 export function mergeTodayStatesSafely(
   localToday: TodayState,
@@ -640,10 +887,22 @@ export function mergeTodayStatesSafely(
   preferRemoteOnConflict = false
 ): TodayState {
   if (!remoteToday || remoteToday.dateKey !== currentZagrebDate) {
+    const cleanSets = sanitizeExerciseSetsMap(localToday.exerciseSets);
+    const cleanFeedback = sanitizeExerciseFeedbackMap(localToday.exerciseFeedback);
+    const cleanStartedAt = normalizeSessionStartedAt(localToday.sessionStartedAt);
     return {
       ...localToday,
       skippedExerciseIds: localToday.skippedExerciseIds || [],
       workoutId: localToday.workoutId ?? null,
+      ...(localToday.exerciseSets !== undefined || Object.keys(cleanSets).length > 0
+        ? { exerciseSets: cleanSets }
+        : {}),
+      ...(localToday.exerciseFeedback !== undefined || Object.keys(cleanFeedback).length > 0
+        ? { exerciseFeedback: cleanFeedback }
+        : {}),
+      ...(localToday.sessionStartedAt !== undefined || cleanStartedAt !== null
+        ? { sessionStartedAt: cleanStartedAt }
+        : {}),
     };
   }
 
@@ -664,6 +923,9 @@ export function mergeTodayStatesSafely(
 
   if (workoutIdsConflict || customSwapConflict) {
     if (preferRemoteOnConflict) {
+      const remoteSets = sanitizeExerciseSetsMap(remoteToday.exerciseSets);
+      const remoteFeedback = sanitizeExerciseFeedbackMap(remoteToday.exerciseFeedback);
+      const remoteStartedAt = normalizeSessionStartedAt(remoteToday.sessionStartedAt);
       return {
         dateKey: currentZagrebDate,
         workoutId: remoteWid,
@@ -671,16 +933,31 @@ export function mergeTodayStatesSafely(
         skippedExerciseIds: Array.from(new Set(remoteToday.skippedExerciseIds || [])),
         exerciseReps: { ...(remoteToday.exerciseReps || {}) },
         exerciseReplacements: { ...(remoteToday.exerciseReplacements || {}) },
+        ...(Object.keys(remoteSets).length > 0 ? { exerciseSets: remoteSets } : {}),
+        ...(Object.keys(remoteFeedback).length > 0 ? { exerciseFeedback: remoteFeedback } : {}),
+        ...(remoteStartedAt !== null ? { sessionStartedAt: remoteStartedAt } : {}),
         customWorkoutSwap: remoteSwap,
         customAiWorkout: remoteToday.customAiWorkout || null,
         warmupCompleted: Boolean(remoteToday.warmupCompleted),
       };
     }
+    const localSets = sanitizeExerciseSetsMap(localToday.exerciseSets);
+    const localFeedback = sanitizeExerciseFeedbackMap(localToday.exerciseFeedback);
+    const localStartedAt = normalizeSessionStartedAt(localToday.sessionStartedAt);
     return {
       ...localToday,
       dateKey: currentZagrebDate,
       workoutId: localWid,
       skippedExerciseIds: localToday.skippedExerciseIds || [],
+      ...(localToday.exerciseSets !== undefined || Object.keys(localSets).length > 0
+        ? { exerciseSets: localSets }
+        : {}),
+      ...(localToday.exerciseFeedback !== undefined || Object.keys(localFeedback).length > 0
+        ? { exerciseFeedback: localFeedback }
+        : {}),
+      ...(localToday.sessionStartedAt !== undefined || localStartedAt !== null
+        ? { sessionStartedAt: localStartedAt }
+        : {}),
     };
   }
 
@@ -698,6 +975,21 @@ export function mergeTodayStatesSafely(
     ])
   ).filter(id => !completedSet.has(id));
 
+  const mergedSets = mergeExerciseSetsMaps(
+    localToday.exerciseSets,
+    remoteToday.exerciseSets,
+    preferRemoteOnConflict
+  );
+  const mergedFeedback = mergeExerciseFeedbackMaps(
+    localToday.exerciseFeedback,
+    remoteToday.exerciseFeedback,
+    preferRemoteOnConflict
+  );
+  const mergedStartedAt = pickEarlierSessionStartedAt(
+    localToday.sessionStartedAt,
+    remoteToday.sessionStartedAt
+  );
+
   return {
     dateKey: currentZagrebDate,
     workoutId: localWid || remoteWid || null,
@@ -709,6 +1001,9 @@ export function mergeTodayStatesSafely(
     exerciseReplacements: preferRemoteOnConflict
       ? { ...(localToday.exerciseReplacements || {}), ...(remoteToday.exerciseReplacements || {}) }
       : { ...(remoteToday.exerciseReplacements || {}), ...(localToday.exerciseReplacements || {}) },
+    ...(Object.keys(mergedSets).length > 0 ? { exerciseSets: mergedSets } : {}),
+    ...(Object.keys(mergedFeedback).length > 0 ? { exerciseFeedback: mergedFeedback } : {}),
+    ...(mergedStartedAt !== null ? { sessionStartedAt: mergedStartedAt } : {}),
     customWorkoutSwap: localSwap || remoteSwap || null,
     customAiWorkout: localToday.customAiWorkout || remoteToday.customAiWorkout || null,
     warmupCompleted: Boolean(localToday.warmupCompleted || remoteToday.warmupCompleted),

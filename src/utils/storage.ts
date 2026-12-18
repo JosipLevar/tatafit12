@@ -3,7 +3,9 @@ import {
   WorkoutLog,
   Badge,
   ExerciseItem,
+  ExerciseExecutionFeedback,
   DailyWorkout,
+  PerformedSetRecord,
   WorkoutType,
   ProfileId,
 } from '../types/workout';
@@ -11,6 +13,10 @@ import { INITIAL_BADGES } from '../data/badges';
 import { DEFAULT_USER_EQUIPMENT, normalizeUserEquipmentInventory } from '../data/exerciseCatalog';
 import { getZagrebDateString } from './dateUtils';
 import { mergeTodayStatesSafely } from './workoutLogging';
+import {
+  sanitizeExerciseFeedbackMap,
+  sanitizeExerciseSetsMap,
+} from './workoutLogSanitizer';
 import {
   applyXpReconciliation,
   isXpMigrationInitialized,
@@ -279,6 +285,12 @@ export interface TodayState {
   skippedExerciseIds?: string[];
   exerciseReps: Record<string, number>;
   exerciseReplacements?: Record<string, ExerciseItem>;
+  /** Phase 5.1: Per-set execution records keyed by active exerciseId (survives modal close & sync). */
+  exerciseSets?: Record<string, PerformedSetRecord[]>;
+  /** Phase 5.1: Structured per-exercise live feedback (explicit RPE, quality, legacy pain, 0–10 painEvents). */
+  exerciseFeedback?: Record<string, ExerciseExecutionFeedback>;
+  /** Phase 5.1: Optional ISO timestamp when active workout execution started on this dateKey. */
+  sessionStartedAt?: string | null;
   customWorkoutSwap?: WorkoutType | null;
   customAiWorkout?: DailyWorkout | null;
   warmupCompleted?: boolean;
@@ -295,6 +307,9 @@ export function loadTodayState(
     skippedExerciseIds: [],
     exerciseReps: {},
     exerciseReplacements: {},
+    exerciseSets: {},
+    exerciseFeedback: {},
+    sessionStartedAt: null,
     customWorkoutSwap: null,
     customAiWorkout: null,
     warmupCompleted: false,
@@ -309,6 +324,12 @@ export function loadTodayState(
     if (parsed.dateKey !== dateKey) {
       return emptyState;
     }
+    const sessionStartedAt =
+      typeof parsed.sessionStartedAt === 'string' &&
+      parsed.sessionStartedAt.trim().length >= 10 &&
+      parsed.sessionStartedAt.trim().length <= 40
+        ? parsed.sessionStartedAt.trim()
+        : null;
     return {
       ...emptyState,
       ...parsed,
@@ -317,6 +338,9 @@ export function loadTodayState(
       skippedExerciseIds: Array.isArray(parsed.skippedExerciseIds) ? parsed.skippedExerciseIds : [],
       exerciseReps: parsed.exerciseReps || {},
       exerciseReplacements: parsed.exerciseReplacements || {},
+      exerciseSets: sanitizeExerciseSetsMap(parsed.exerciseSets),
+      exerciseFeedback: sanitizeExerciseFeedbackMap(parsed.exerciseFeedback),
+      sessionStartedAt,
       customWorkoutSwap: parsed.customWorkoutSwap || null,
       customAiWorkout: parsed.customAiWorkout || null,
       warmupCompleted: Boolean(parsed.warmupCompleted),

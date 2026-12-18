@@ -30,6 +30,8 @@ import {
   ALLOWED_WORKOUT_TYPES,
   deserializeWorkoutLogFromFirestore,
   makeSafeLogDocId,
+  sanitizeExerciseFeedbackMap,
+  sanitizeExerciseSetsMap,
   sanitizeWorkoutLogForFirestore,
 } from './workoutLogSanitizer';
 import {
@@ -279,6 +281,15 @@ export function sanitizeTodayStateForFirestore(ts: TodayState): Record<string, u
     });
   }
 
+  const exerciseSets = sanitizeExerciseSetsMap(ts.exerciseSets);
+  const exerciseFeedback = sanitizeExerciseFeedbackMap(ts.exerciseFeedback);
+  const sessionStartedAt =
+    typeof ts.sessionStartedAt === 'string' &&
+    ts.sessionStartedAt.trim().length >= 10 &&
+    ts.sessionStartedAt.trim().length <= 40
+      ? ts.sessionStartedAt.trim()
+      : null;
+
   return {
     dateKey,
     workoutId,
@@ -286,6 +297,9 @@ export function sanitizeTodayStateForFirestore(ts: TodayState): Record<string, u
     skippedExerciseIds,
     exerciseReps,
     exerciseReplacements,
+    ...(Object.keys(exerciseSets).length > 0 ? { exerciseSets } : {}),
+    ...(Object.keys(exerciseFeedback).length > 0 ? { exerciseFeedback } : {}),
+    ...(sessionStartedAt !== null ? { sessionStartedAt } : {}),
     customWorkoutSwap,
     customAiWorkout,
     warmupCompleted: Boolean(ts.warmupCompleted),

@@ -24,7 +24,7 @@
         },
         "todayState": {
           "type": "object",
-          "description": "Active daily state for Zagreb dateKey including workoutId, completedExerciseIds, skippedExerciseIds, exerciseReps, exerciseReplacements, customWorkoutSwap, customAiWorkout, and warmupCompleted."
+          "description": "Active daily state for Zagreb dateKey including workoutId, completedExerciseIds, skippedExerciseIds, exerciseReps, exerciseReplacements, optional Phase 5.1 exerciseSets (map <= 60), exerciseFeedback (map <= 60), sessionStartedAt, customWorkoutSwap, customAiWorkout, and warmupCompleted."
         },
         "createdAt": {
           "type": "string",
@@ -196,7 +196,7 @@
         },
         "performedExercises": {
           "type": "array",
-          "description": "Bounded list (max 30) of structured per-exercise performance records actually completed in this session."
+          "description": "Bounded list (max 30) of structured per-exercise performance records actually recorded in this session, optionally including Phase 5.1 sets (PerformedSetRecord[] <= 30), painEvents (0-10 ExercisePainEvent[] <= 20), laterality, and painRatingSource."
         },
         "replacedExercises": {
           "type": "array",

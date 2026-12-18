@@ -1,9 +1,20 @@
 import {
   ActivityType,
   BalanceCategory,
+  BodyLocationId,
+  BodySide,
+  ExerciseExecutionFeedback,
+  ExercisePainEvent,
+  LateralityMode,
+  LoadType,
+  PainOnset,
+  PainRatingSource,
   PerformedExerciseRecord,
   PerformedExerciseStatus,
+  PerformedSetLoad,
+  PerformedSetRecord,
   ReplacedExerciseLogEntry,
+  SetStatus,
   TataWorkoutMode,
   WorkoutLog,
   WorkoutMetrics,
@@ -47,6 +58,65 @@ const ALLOWED_PERFORMED_STATUSES = new Set<PerformedExerciseStatus>([
   'unconfirmed',
 ]);
 
+export const ALLOWED_SET_STATUSES = new Set<SetStatus>([
+  'pending',
+  'completed',
+  'partial',
+  'skipped',
+]);
+
+export const ALLOWED_LOAD_TYPES = new Set<LoadType>([
+  'bodyweight',
+  'band',
+  'weight_kg',
+  'assisted',
+]);
+
+export const ALLOWED_LATERALITY_MODES = new Set<LateralityMode>([
+  'bilateral',
+  'unilateral',
+]);
+
+export const ALLOWED_BODY_LOCATIONS = new Set<BodyLocationId>([
+  'neck_cervical',
+  'upper_back_thoracic',
+  'lower_back_lumbar',
+  'si_joint_pelvis',
+  'hip',
+  'groin_adductor',
+  'glute_piriformis',
+  'knee',
+  'hamstring',
+  'quad',
+  'calf_achilles',
+  'ankle_foot',
+  'shoulder',
+  'elbow',
+  'wrist_hand',
+]);
+
+export const ALLOWED_BODY_SIDES = new Set<BodySide>([
+  'left',
+  'right',
+  'bilateral',
+  'midline',
+]);
+
+export const ALLOWED_PAIN_ONSETS = new Set<PainOnset>([
+  'before_exercise',
+  'during_exercise',
+  'after_exercise',
+]);
+
+export const ALLOWED_PAIN_RATING_SOURCES = new Set<PainRatingSource>([
+  'explicit_legacy',
+  'projected_from_pain_events',
+]);
+
+const MAX_SETS_PER_EXERCISE = 30;
+const MAX_PAIN_EVENTS_PER_EXERCISE = 20;
+const MAX_TODAY_STATE_EXERCISE_ENTRIES = 60;
+
 function stripUndefinedDeep<T>(value: T): T {
   if (Array.isArray(value)) {
     return value.map(item => stripUndefinedDeep(item)) as unknown as T;
@@ -66,6 +136,276 @@ function stripUndefinedDeep<T>(value: T): T {
 function clampNum(val: unknown, min: number, max: number, fallback: number): number {
   const n = typeof val === 'number' && !Number.isNaN(val) ? val : fallback;
   return Math.max(min, Math.min(max, n));
+}
+
+function parseBoundedInt(val: unknown, min: number, max: number): number | undefined {
+  if (typeof val !== 'number' || !Number.isFinite(val)) return undefined;
+  const rounded = Math.round(val);
+  if (rounded < min || rounded > max) return undefined;
+  return rounded;
+}
+
+function parseBoundedDecimal(
+  val: unknown,
+  min: number,
+  max: number,
+  decimals: number
+): number | undefined {
+  if (typeof val !== 'number' || !Number.isFinite(val)) return undefined;
+  if (val < min || val > max) return undefined;
+  const factor = Math.pow(10, decimals);
+  return Math.round(val * factor) / factor;
+}
+
+function parseIsoTimestampString(val: unknown): string | undefined {
+  if (typeof val !== 'string') return undefined;
+  const trimmed = val.trim();
+  if (trimmed.length < 10 || trimmed.length > 40) return undefined;
+  return trimmed;
+}
+
+/**
+ * Strictly validates and sanitizes a `PerformedSetLoad`.
+ * Returns `undefined` when absent or invalid — NEVER prefills default load.
+ */
+export function sanitizePerformedSetLoad(raw: unknown): PerformedSetLoad | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.type !== 'string' || !ALLOWED_LOAD_TYPES.has(obj.type as LoadType)) {
+    return undefined;
+  }
+
+  const valueKg = parseBoundedDecimal(obj.valueKg, 0, 500, 2);
+  const label =
+    typeof obj.label === 'string' && obj.label.trim().length > 0
+      ? obj.label.trim().slice(0, 60)
+      : undefined;
+
+  return stripUndefinedDeep({
+    type: obj.type as LoadType,
+    valueKg,
+    label,
+  });
+}
+
+/**
+ * Strictly validates and sanitizes a single `PerformedSetRecord`.
+ * Rejects invalid `setNumber` or `status`, drops out-of-range optional fields,
+ * and NEVER prefills RIR, load, reps, or duration.
+ */
+export function sanitizePerformedSetRecord(raw: unknown): PerformedSetRecord | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+
+  const setNumber =
+    typeof obj.setNumber === 'number' &&
+    Number.isFinite(obj.setNumber) &&
+    Number.isInteger(obj.setNumber) &&
+    obj.setNumber >= 1 &&
+    obj.setNumber <= 50
+      ? obj.setNumber
+      : undefined;
+  if (setNumber === undefined) return undefined;
+
+  if (typeof obj.status !== 'string' || !ALLOWED_SET_STATUSES.has(obj.status as SetStatus)) {
+    return undefined;
+  }
+
+  const reps = parseBoundedInt(obj.reps, 0, 10000);
+  const durationSeconds = parseBoundedInt(obj.durationSeconds, 0, 86400);
+  const leftReps = parseBoundedInt(obj.leftReps, 0, 10000);
+  const rightReps = parseBoundedInt(obj.rightReps, 0, 10000);
+  const leftDurationSeconds = parseBoundedInt(obj.leftDurationSeconds, 0, 86400);
+  const rightDurationSeconds = parseBoundedInt(obj.rightDurationSeconds, 0, 86400);
+  const rir = parseBoundedDecimal(obj.rir, 0, 10, 1);
+  const load = sanitizePerformedSetLoad(obj.load);
+  const completedAt = parseIsoTimestampString(obj.completedAt);
+
+  return stripUndefinedDeep({
+    setNumber,
+    status: obj.status as SetStatus,
+    reps,
+    durationSeconds,
+    leftReps,
+    rightReps,
+    leftDurationSeconds,
+    rightDurationSeconds,
+    rir,
+    load,
+    completedAt,
+  });
+}
+
+/**
+ * Sanitizes an array of `PerformedSetRecord`s:
+ * - Drops invalid records
+ * - Deduplicates by `setNumber` (latest valid entry wins)
+ * - Sorts ascending by `setNumber`
+ * - Bounds to max 30 sets per exercise
+ * Returns `undefined` when empty/absent.
+ */
+export function sanitizePerformedSetRecords(raw: unknown): PerformedSetRecord[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const bySetNumber = new Map<number, PerformedSetRecord>();
+  for (const item of raw) {
+    const clean = sanitizePerformedSetRecord(item);
+    if (clean) {
+      bySetNumber.set(clean.setNumber, clean);
+    }
+  }
+  if (bySetNumber.size === 0) return undefined;
+  return Array.from(bySetNumber.values())
+    .sort((a, b) => a.setNumber - b.setNumber)
+    .slice(0, MAX_SETS_PER_EXERCISE);
+}
+
+/**
+ * Strictly validates and sanitizes a single `ExercisePainEvent`.
+ * Preserves original 0–10 pain intensity without loss of precision (up to 1 decimal).
+ * Drops invalid events instead of fabricating defaults.
+ */
+export function sanitizeExercisePainEvent(raw: unknown): ExercisePainEvent | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+
+  if (
+    typeof obj.location !== 'string' ||
+    !ALLOWED_BODY_LOCATIONS.has(obj.location as BodyLocationId)
+  ) {
+    return undefined;
+  }
+  if (typeof obj.side !== 'string' || !ALLOWED_BODY_SIDES.has(obj.side as BodySide)) {
+    return undefined;
+  }
+  if (typeof obj.onset !== 'string' || !ALLOWED_PAIN_ONSETS.has(obj.onset as PainOnset)) {
+    return undefined;
+  }
+
+  const intensity = parseBoundedDecimal(obj.intensity, 0, 10, 1);
+  if (intensity === undefined) return undefined;
+
+  const setNumber =
+    typeof obj.setNumber === 'number' &&
+    Number.isFinite(obj.setNumber) &&
+    Number.isInteger(obj.setNumber) &&
+    obj.setNumber >= 1 &&
+    obj.setNumber <= 50
+      ? obj.setNumber
+      : undefined;
+
+  const note =
+    typeof obj.note === 'string' && obj.note.trim().length > 0
+      ? obj.note.trim().slice(0, 200)
+      : undefined;
+
+  return stripUndefinedDeep({
+    location: obj.location as BodyLocationId,
+    side: obj.side as BodySide,
+    intensity,
+    onset: obj.onset as PainOnset,
+    setNumber,
+    note,
+  });
+}
+
+/**
+ * Sanitizes an array of `ExercisePainEvent`s (max 20 events).
+ * Returns `undefined` when empty/absent — absence NEVER implies pain-free status.
+ */
+export function sanitizeExercisePainEvents(raw: unknown): ExercisePainEvent[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const cleaned: ExercisePainEvent[] = [];
+  for (const item of raw) {
+    if (cleaned.length >= MAX_PAIN_EVENTS_PER_EXERCISE) break;
+    const clean = sanitizeExercisePainEvent(item);
+    if (clean) cleaned.push(clean);
+  }
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+/**
+ * Strictly validates and sanitizes a single `ExerciseExecutionFeedback` record.
+ * Keeps RPE strictly separate from set-level RIR and NEVER prefills pain or RPE.
+ */
+export function sanitizeExerciseExecutionFeedback(
+  raw: unknown
+): ExerciseExecutionFeedback | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+
+  const rpe = parseBoundedDecimal(obj.rpe, 1, 10, 1);
+  const executionQuality =
+    obj.executionQuality === 'clean' ||
+    obj.executionQuality === 'solid' ||
+    obj.executionQuality === 'compromised'
+      ? obj.executionQuality
+      : undefined;
+  const painRating = parseBoundedInt(obj.painRating, 1, 5);
+  const painEvents = sanitizeExercisePainEvents(obj.painEvents);
+  const explicitPainFreeConfirmed =
+    obj.explicitPainFreeConfirmed === true ? true : undefined;
+  const updatedAt = parseIsoTimestampString(obj.updatedAt);
+
+  const out = stripUndefinedDeep<ExerciseExecutionFeedback>({
+    rpe,
+    executionQuality,
+    painRating,
+    painEvents,
+    explicitPainFreeConfirmed,
+    updatedAt,
+  });
+
+  if (
+    out.rpe === undefined &&
+    out.executionQuality === undefined &&
+    out.painRating === undefined &&
+    out.painEvents === undefined &&
+    out.explicitPainFreeConfirmed === undefined
+  ) {
+    return undefined;
+  }
+
+  return out;
+}
+
+/**
+ * Sanitizes `TodayState.exerciseSets` map (max 60 exercise keys, max 30 sets each).
+ */
+export function sanitizeExerciseSetsMap(raw: unknown): Record<string, PerformedSetRecord[]> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const result: Record<string, PerformedSetRecord[]> = {};
+  let count = 0;
+  for (const [exerciseId, setsRaw] of Object.entries(raw as Record<string, unknown>)) {
+    if (count >= MAX_TODAY_STATE_EXERCISE_ENTRIES) break;
+    if (typeof exerciseId !== 'string' || exerciseId.trim().length === 0) continue;
+    const cleanSets = sanitizePerformedSetRecords(setsRaw);
+    if (cleanSets && cleanSets.length > 0) {
+      result[exerciseId.slice(0, 120)] = cleanSets;
+      count += 1;
+    }
+  }
+  return result;
+}
+
+/**
+ * Sanitizes `TodayState.exerciseFeedback` map (max 60 exercise keys).
+ */
+export function sanitizeExerciseFeedbackMap(
+  raw: unknown
+): Record<string, ExerciseExecutionFeedback> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const result: Record<string, ExerciseExecutionFeedback> = {};
+  let count = 0;
+  for (const [exerciseId, fbRaw] of Object.entries(raw as Record<string, unknown>)) {
+    if (count >= MAX_TODAY_STATE_EXERCISE_ENTRIES) break;
+    if (typeof exerciseId !== 'string' || exerciseId.trim().length === 0) continue;
+    const cleanFb = sanitizeExerciseExecutionFeedback(fbRaw);
+    if (cleanFb) {
+      result[exerciseId.slice(0, 120)] = cleanFb;
+      count += 1;
+    }
+  }
+  return result;
 }
 
 export function makeSafeLogDocId(log: WorkoutLog): string {
@@ -239,6 +579,18 @@ export function sanitizeWorkoutLogForFirestore(
         item.executionQuality === 'compromised'
           ? item.executionQuality
           : undefined;
+      const safeLaterality =
+        typeof item.laterality === 'string' &&
+        ALLOWED_LATERALITY_MODES.has(item.laterality as LateralityMode)
+          ? (item.laterality as LateralityMode)
+          : undefined;
+      const safePainRatingSource =
+        typeof item.painRatingSource === 'string' &&
+        ALLOWED_PAIN_RATING_SOURCES.has(item.painRatingSource as PainRatingSource)
+          ? (item.painRatingSource as PainRatingSource)
+          : undefined;
+      const safeSets = sanitizePerformedSetRecords(item.sets);
+      const safePainEvents = sanitizeExercisePainEvents(item.painEvents);
       return stripUndefinedDeep({
         exerciseId: String(item.exerciseId || '').slice(0, 120),
         originalExerciseId: item.originalExerciseId
@@ -268,6 +620,10 @@ export function sanitizeWorkoutLogForFirestore(
           typeof item.painRating === 'number' && !Number.isNaN(item.painRating)
             ? clampNum(item.painRating, 1, 5, 1)
             : undefined,
+        painRatingSource: safePainRatingSource,
+        laterality: safeLaterality,
+        sets: safeSets,
+        painEvents: safePainEvents,
         isTimed: typeof item.isTimed === 'boolean' ? item.isTimed : undefined,
         wasReplaced: typeof item.wasReplaced === 'boolean' ? item.wasReplaced : undefined,
         activityType: item.activityType ? String(item.activityType).slice(0, 24) : undefined,
@@ -313,6 +669,18 @@ export function deserializeWorkoutLogFromFirestore(d: Record<string, unknown>): 
           raw.executionQuality === 'compromised'
             ? raw.executionQuality
             : undefined;
+        const safeLaterality =
+          typeof raw.laterality === 'string' &&
+          ALLOWED_LATERALITY_MODES.has(raw.laterality as LateralityMode)
+            ? (raw.laterality as LateralityMode)
+            : undefined;
+        const safePainRatingSource =
+          typeof raw.painRatingSource === 'string' &&
+          ALLOWED_PAIN_RATING_SOURCES.has(raw.painRatingSource as PainRatingSource)
+            ? (raw.painRatingSource as PainRatingSource)
+            : undefined;
+        const safeSets = sanitizePerformedSetRecords(raw.sets);
+        const safePainEvents = sanitizeExercisePainEvents(raw.painEvents);
 
         const record: PerformedExerciseRecord = {
           exerciseId: String(raw.exerciseId || ''),
@@ -336,6 +704,10 @@ export function deserializeWorkoutLogFromFirestore(d: Record<string, unknown>): 
           ...(typeof raw.painRating === 'number' && !Number.isNaN(raw.painRating)
             ? { painRating: raw.painRating }
             : {}),
+          ...(safePainRatingSource ? { painRatingSource: safePainRatingSource } : {}),
+          ...(safeLaterality ? { laterality: safeLaterality } : {}),
+          ...(safeSets ? { sets: safeSets } : {}),
+          ...(safePainEvents ? { painEvents: safePainEvents } : {}),
           ...(typeof raw.isTimed === 'boolean' ? { isTimed: raw.isTimed } : {}),
           ...(typeof raw.wasReplaced === 'boolean' ? { wasReplaced: raw.wasReplaced } : {}),
           ...(typeof raw.activityType === 'string'

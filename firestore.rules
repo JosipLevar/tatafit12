@@ -149,6 +149,9 @@ service cloud.firestore {
           'skippedExerciseIds',
           'exerciseReps',
           'exerciseReplacements',
+          'exerciseSets',
+          'exerciseFeedback',
+          'sessionStartedAt',
           'customWorkoutSwap',
           'customAiWorkout',
           'warmupCompleted'
@@ -161,6 +164,9 @@ service cloud.firestore {
         && (!('skippedExerciseIds' in ts) || isBoundedStringList(ts.skippedExerciseIds, 60))
         && ts.exerciseReps is map && ts.exerciseReps.size() <= 60
         && (!('exerciseReplacements' in ts) || (ts.exerciseReplacements is map && ts.exerciseReplacements.size() <= 30))
+        && (!('exerciseSets' in ts) || (ts.exerciseSets is map && ts.exerciseSets.size() <= 60))
+        && (!('exerciseFeedback' in ts) || (ts.exerciseFeedback is map && ts.exerciseFeedback.size() <= 60))
+        && (!('sessionStartedAt' in ts) || ts.sessionStartedAt == null || (ts.sessionStartedAt is string && ts.sessionStartedAt.size() >= 10 && ts.sessionStartedAt.size() <= 40))
         && (!('customWorkoutSwap' in ts) || ts.customWorkoutSwap == null || (ts.customWorkoutSwap is string && ts.customWorkoutSwap.size() <= 40))
         && (!('customAiWorkout' in ts) || ts.customAiWorkout == null || (ts.customAiWorkout is map && ts.customAiWorkout.size() <= 20))
         && (!('warmupCompleted' in ts) || ts.warmupCompleted is bool);

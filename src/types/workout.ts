@@ -146,6 +146,8 @@ export interface ExerciseMetadata {
   isResilienceSupport?: boolean;
   /** True when safe and biomechanically valid execution requires a fixed external band anchor (door anchor / sturdy post). */
   requiresAnchor?: boolean;
+  /** Optional explicit laterality classification ('bilateral' | 'unilateral'). */
+  laterality?: LateralityMode;
 }
 
 export interface ExerciseItem {
@@ -158,6 +160,8 @@ export interface ExerciseItem {
   isTotalDailyTarget?: boolean; // true when targetCount already represents total daily volume across all sets
   tempo?: string;           // e.g. "2-0-2 kontrolirano", "Ritmično"
   restSeconds?: number;     // e.g. 60
+  /** Optional explicit laterality classification ('bilateral' | 'unilateral'). */
+  laterality?: LateralityMode;
   isTimed?: boolean;        // e.g. for timed rounds (180s = 3 min)
   durationSeconds?: number;
   description: string;      // Detaljan opis izvođenja
@@ -254,13 +258,99 @@ export type WorkoutLoggingCompleteness =
   | 'no_confirmed_exercises'
   | 'legacy_unstructured';
 
+// ============================================================================
+// TATAFIT 2.0 – PHASE 5.1: PER-SET TRACKING, LATERALITY & STRUCTURED PAIN TYPES
+// ============================================================================
+
+export type SetStatus = 'pending' | 'completed' | 'partial' | 'skipped';
+
+export type LoadType = 'bodyweight' | 'band' | 'weight_kg' | 'assisted';
+
+export type LateralityMode = 'bilateral' | 'unilateral';
+
+export interface PerformedSetLoad {
+  type: LoadType;
+  /** External weight/assistance in kilograms (0–500); omitted unless explicitly entered. */
+  valueKg?: number;
+  /** Optional short descriptor (e.g. band resistance or implement label, max 60 chars). */
+  label?: string;
+}
+
+export interface PerformedSetRecord {
+  /** 1-based set index (1–50). */
+  setNumber: number;
+  status: SetStatus;
+  /** Actual reps performed for bilateral rep-based sets (0–10000). */
+  reps?: number;
+  /** Actual duration in seconds for bilateral timed sets (0–86400). */
+  durationSeconds?: number;
+  /** Actual left-side reps for unilateral rep-based sets (0–10000). */
+  leftReps?: number;
+  /** Actual right-side reps for unilateral rep-based sets (0–10000). */
+  rightReps?: number;
+  /** Actual left-side duration in seconds for unilateral timed sets (0–86400). */
+  leftDurationSeconds?: number;
+  /** Actual right-side duration in seconds for unilateral timed sets (0–86400). */
+  rightDurationSeconds?: number;
+  /**
+   * Explicitly entered Reps in Reserve (0–10).
+   * Strictly separated from RPE — NEVER auto-converted to or stored as RPE, and NEVER prefilled.
+   */
+  rir?: number;
+  /** Explicitly entered load for this set; NEVER prefilled. */
+  load?: PerformedSetLoad;
+  /** Optional ISO timestamp when this set was logged/updated. */
+  completedAt?: string;
+}
+
+export type BodyLocationId =
+  | 'neck_cervical'
+  | 'upper_back_thoracic'
+  | 'lower_back_lumbar'
+  | 'si_joint_pelvis'
+  | 'hip'
+  | 'groin_adductor'
+  | 'glute_piriformis'
+  | 'knee'
+  | 'hamstring'
+  | 'quad'
+  | 'calf_achilles'
+  | 'ankle_foot'
+  | 'shoulder'
+  | 'elbow'
+  | 'wrist_hand';
+
+export type BodySide = 'left' | 'right' | 'bilateral' | 'midline';
+
+export type PainOnset = 'before_exercise' | 'during_exercise' | 'after_exercise';
+
+export interface ExercisePainEvent {
+  location: BodyLocationId;
+  side: BodySide;
+  /** Original pain intensity on 0–10 scale preserved without precision loss. */
+  intensity: number;
+  onset: PainOnset;
+  /** Optional 1-based set number when pain occurred (1–50). */
+  setNumber?: number;
+  /** Optional brief note (max 200 chars). */
+  note?: string;
+}
+
+export type PainRatingSource = 'explicit_legacy' | 'projected_from_pain_events';
+
 export interface ExerciseExecutionFeedback {
-  /** Explicitly selected per-exercise RPE (1–10); undefined when user did not rate this exercise. */
+  /** Explicitly selected per-exercise RPE (1–10); undefined when user did not rate this exercise. NEVER derived from RIR. */
   rpe?: number;
   /** Explicitly selected execution quality; undefined when user did not rate this exercise. */
   executionQuality?: 'clean' | 'solid' | 'compromised';
-  /** Explicitly confirmed per-exercise pain/discomfort rating (1 = pain-free, 2 = mild, 3+ = discomfort); undefined when not confirmed. */
+  /** Explicitly confirmed per-exercise legacy pain/discomfort rating (1–5); undefined when not confirmed. */
   painRating?: number;
+  /** Structured 0–10 pain events for this exercise; absence NEVER implies confirmed pain-free execution. */
+  painEvents?: ExercisePainEvent[];
+  /** True ONLY when the user explicitly confirms 0/10 pain-free execution; absence NEVER means pain-free. */
+  explicitPainFreeConfirmed?: boolean;
+  /** Optional ISO timestamp when live feedback was last updated (for deterministic multi-device merge). */
+  updatedAt?: string;
 }
 
 export interface PerformedExerciseRecord {
@@ -272,10 +362,24 @@ export interface PerformedExerciseRecord {
   completedSets?: number;
   plannedReps?: string;
   actualCount?: number;
+  /** Explicitly measured per-exercise RPE (1–10). Strictly separate from set-level RIR (NEVER converted from RIR). */
   rpe?: number;
   executionQuality?: 'clean' | 'solid' | 'compromised';
-  /** Explicitly confirmed per-exercise pain/discomfort rating (1–5); NEVER inferred from session default 1. */
+  /**
+   * Legacy 1–5 per-exercise pain rating used by progression engine.
+   * Either directly confirmed (`painRatingSource === 'explicit_legacy'`) or explicitly projected
+   * from `painEvents` / `explicitPainFreeConfirmed` (`painRatingSource === 'projected_from_pain_events'`).
+   * Absence of pain records NEVER produces a pain-free rating (1).
+   */
   painRating?: number;
+  /** Distinguishes direct legacy 1–5 input from a compatibility projection derived from 0–10 painEvents. */
+  painRatingSource?: PainRatingSource;
+  /** Optional explicit or resolved laterality for this exercise record. */
+  laterality?: LateralityMode;
+  /** Phase 5.1: Structured per-set execution records (reps/duration, L/R unilateral, RIR, load, status). */
+  sets?: PerformedSetRecord[];
+  /** Phase 5.1: Source-of-truth 0–10 pain events preserved without precision loss. */
+  painEvents?: ExercisePainEvent[];
   isTimed?: boolean;
   wasReplaced?: boolean;
   activityType?: ActivityType;
