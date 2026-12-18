@@ -34,6 +34,7 @@ import {
 } from './workoutLogSanitizer';
 import {
   compactLegacyKeysForStorage,
+  mergePersistedChallengeLedgerEntries,
   resolveMergedXpMigrationState,
 } from './xpEngine';
 import {
@@ -395,6 +396,10 @@ export function mergeCloudAndLocalData(
     bestStreak: reconciledBestStreak,
     xp: resolvedXp.xp,
     xpBaseline: resolvedXp.xpBaseline,
+    xpLedger: {
+      ...(baseMerged.xpLedger || {}),
+      ...mergePersistedChallengeLedgerEntries(localProgression.xpLedger, cp.xpLedger),
+    },
     xpLegacyLogKeys: resolvedXp.xpLegacyLogKeys,
     xpLegacyCutoffDate: resolvedXp.xpLegacyCutoffDate,
     xpMigratedAt: resolvedXp.xpMigratedAt,

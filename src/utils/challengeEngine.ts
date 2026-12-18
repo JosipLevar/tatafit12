@@ -348,6 +348,7 @@ export function doesConfirmedLogMatchChallenge(
       const matched =
         log.type === 'hip_mobility' ||
         log.type === 'back_bulletproof' ||
+        tataCategory === 'mobility_reset' ||
         tataCategory === 'spine_hip_reset' ||
         hasPrimaryHipMobilityEx;
       return { matched };

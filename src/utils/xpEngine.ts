@@ -192,6 +192,29 @@ export function getChallengeXpEventId(challengeInstanceId: string): string {
   return `ch:${challengeInstanceId}`;
 }
 
+/**
+ * Merges persisted `ch:*` challenge XP entries from local and remote ledgers idempotently
+ * so already-awarded challenge rewards are never lost or duplicated across syncs even
+ * after `challengeState.history` is capped at 60 entries.
+ */
+export function mergePersistedChallengeLedgerEntries(
+  localLedger?: Record<string, number> | null,
+  remoteLedger?: Record<string, number> | null
+): Record<string, number> {
+  const merged: Record<string, number> = {};
+  const addValid = (ledger?: Record<string, number> | null) => {
+    if (!ledger || typeof ledger !== 'object') return;
+    for (const [key, val] of Object.entries(ledger)) {
+      if (!key.startsWith('ch:') || key.length <= 3 || key.length > 180) continue;
+      if (typeof val !== 'number' || !Number.isFinite(val) || val <= 0 || val > 1000) continue;
+      merged[key] = Math.floor(val);
+    }
+  };
+  addValid(localLedger);
+  addValid(remoteLedger);
+  return merged;
+}
+
 export function classifyWorkoutXpBucket(log: WorkoutLog): XpActivityBucket {
   if (log.status !== 'completed') return 'none';
   if (isStandaloneTataModeLog(log)) return 'tata_mode';
@@ -1011,26 +1034,63 @@ export function computeXpReconciliation(
     }
   }
 
-  // Completed Challenges (Step 3B.2): awarded strictly once per unique completed instance ID
+  // Completed Challenges (Step 3B.2 / 3B.2.1):
+  // 1. Preserve already-awarded `ch:*` entries in progression.xpLedger so capping
+  //    challengeState.history at 60 items NEVER revokes previously earned challenge XP.
+  const seenChallengeEventIds = new Set<string>();
+  const breakdownIndexByEventId = new Map<string, number>();
+
+  if (progression.xpLedger && typeof progression.xpLedger === 'object') {
+    for (const [eventId, rawVal] of Object.entries(progression.xpLedger)) {
+      if (!eventId.startsWith('ch:') || eventId.length <= 3 || eventId.length > 180) continue;
+      if (typeof rawVal !== 'number' || !Number.isFinite(rawVal) || rawVal <= 0 || rawVal > 1000) {
+        continue;
+      }
+      const amount = Math.floor(rawVal);
+      seenChallengeEventIds.add(eventId);
+      xpLedger[eventId] = amount;
+      breakdownIndexByEventId.set(eventId, breakdown.length);
+      breakdown.push({
+        eventId,
+        kind: 'challenge',
+        xp: amount,
+      });
+    }
+  }
+
+  // 2. Award any completed challenges from challengeState.history strictly once per unique instance ID
   const challengeHistory = progression.challengeState?.history;
   if (Array.isArray(challengeHistory) && challengeHistory.length > 0) {
-    const seenChallengeInstances = new Set<string>();
     for (const record of challengeHistory) {
       if (
         !record ||
         record.status !== 'completed' ||
         typeof record.id !== 'string' ||
-        record.id.length === 0 ||
-        seenChallengeInstances.has(record.id)
+        record.id.length === 0
       ) {
         continue;
       }
       const rewardXp = CHALLENGE_XP_REWARDS[record.challengeId];
       if (typeof rewardXp !== 'number' || rewardXp <= 0) continue;
 
-      seenChallengeInstances.add(record.id);
       const eventId = getChallengeXpEventId(record.id);
+      if (seenChallengeEventIds.has(eventId)) {
+        xpLedger[eventId] = rewardXp;
+        const idx = breakdownIndexByEventId.get(eventId);
+        if (idx !== undefined) {
+          breakdown[idx] = {
+            eventId,
+            kind: 'challenge',
+            xp: rewardXp,
+            dateKey: record.completedDateKey || record.endedDateKey,
+          };
+        }
+        continue;
+      }
+
+      seenChallengeEventIds.add(eventId);
       xpLedger[eventId] = rewardXp;
+      breakdownIndexByEventId.set(eventId, breakdown.length);
       breakdown.push({
         eventId,
         kind: 'challenge',

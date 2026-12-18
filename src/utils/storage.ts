@@ -14,6 +14,7 @@ import { mergeTodayStatesSafely } from './workoutLogging';
 import {
   applyXpReconciliation,
   isXpMigrationInitialized,
+  mergePersistedChallengeLedgerEntries,
   resolveMergedXpMigrationState,
 } from './xpEngine';
 import {
@@ -472,6 +473,10 @@ export async function syncUserDataWithServer(profileId: ProfileId = 'joza'): Pro
       bestStreak: reconciledBestStreak,
       xp: resolvedXp.xp,
       xpBaseline: resolvedXp.xpBaseline,
+      xpLedger: {
+        ...(baseMerged.xpLedger || {}),
+        ...mergePersistedChallengeLedgerEntries(localProgression.xpLedger, serverProg.xpLedger),
+      },
       xpLegacyLogKeys: resolvedXp.xpLegacyLogKeys,
       xpLegacyCutoffDate: resolvedXp.xpLegacyCutoffDate,
       xpMigratedAt: resolvedXp.xpMigratedAt,

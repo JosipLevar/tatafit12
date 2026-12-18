@@ -547,3 +547,155 @@ test('C9. Enforces cooldown after completion/abandonment and allows re-accepting
   // 1210 + 65 (hip3) + 65 (hip4) + 80 (second Free Hips completion) = 1420
   assert.equal(secondComplete.updatedProgression.xp, 1420);
 });
+
+// ============================================================================
+// 10. Free Hips eksplicitno prepoznaje Tata Mode mobility_reset i spine_hip_reset
+// ============================================================================
+
+test('C10. Free Hips counts both Tata Mode mobility_reset and spine_hip_reset as confirmed hip mobility activities', () => {
+  let prog = makeMigratedProgression(1000);
+  prog = acceptChallenge(prog, [], 'free_hips', '2026-12-01').updatedProgression;
+
+  // Use non-hip workoutType ('recovery_choice') and non-hip exercise ID so match relies strictly
+  // on explicit Tata Mode category detection (`mobility_reset` and `spine_hip_reset`).
+  const mobilityResetLog = makeTataModeLog(
+    '2026-12-01',
+    'mobility_reset',
+    5,
+    1,
+    ['spine_cat_camel'],
+    'recovery_choice'
+  );
+  const afterMobilityReset = reconcileChallengesAndXp(prog, [mobilityResetLog], '2026-12-01');
+  assert.equal(afterMobilityReset.newlyCompletedChallenges.length, 0);
+  assert.equal(afterMobilityReset.updatedProgression.challengeState?.active.length, 1);
+  assert.equal(afterMobilityReset.updatedProgression.challengeState?.active[0].progress, 1);
+
+  const spineHipResetLog = makeTataModeLog(
+    '2026-12-02',
+    'spine_hip_reset',
+    5,
+    1,
+    ['spine_cat_camel'],
+    'recovery_choice'
+  );
+  const afterBoth = reconcileChallengesAndXp(
+    afterMobilityReset.updatedProgression,
+    [mobilityResetLog, spineHipResetLog],
+    '2026-12-02'
+  );
+  assert.equal(afterBoth.newlyCompletedChallenges.length, 1);
+  assert.equal(afterBoth.newlyCompletedChallenges[0].challengeId, 'free_hips');
+  assert.equal(afterBoth.updatedProgression.challengeState?.active.length, 0);
+  // 1000 baseline + 30 (5m Tata) + 30 (5m Tata) + 80 (Free Hips) = 1140
+  assert.equal(afterBoth.updatedProgression.xp, 1140);
+});
+
+// ============================================================================
+// 11. Više od 60 završenih izazova ne smije izgubiti starije XP nagrade niti ih duplicirati
+// ============================================================================
+
+test('C11. >60 completed challenges preserve older XP rewards permanently in xpLedger without duplication on re-reconciliation or cloud sync', () => {
+  const TOTAL_COMPLETED = 65;
+  const FREE_HIPS_XP = 80;
+  let prog = makeMigratedProgression(1000);
+  const allLogs: WorkoutLog[] = [];
+
+  // Complete 65 Free Hips challenges sequentially (respecting cooldown), pushing the oldest 5 out of the 60-item history cap
+  let cursorDate = '2026-12-01';
+  const completedIds: string[] = [];
+
+  for (let i = 0; i < TOTAL_COMPLETED; i++) {
+    const acc = acceptChallenge(prog, allLogs, 'free_hips', cursorDate);
+    assert.equal(acc.accepted, true, `Expected challenge #${i + 1} on ${cursorDate} to be accepted`);
+    const instId = acc.instance!.id;
+    completedIds.push(instId);
+
+    const log1 = makeConfirmedLog(cursorDate, `hip_a_${i}`, 'hip_mobility', ['hip_90_90_switches']);
+    const nextDay = addDaysToDateKey(cursorDate, 1);
+    const log2 = makeConfirmedLog(nextDay, `hip_b_${i}`, 'hip_mobility', ['hip_90_90_switches']);
+    allLogs.push(log1, log2);
+
+    const rec = reconcileChallengesAndXp(acc.updatedProgression, allLogs, nextDay);
+    assert.equal(rec.newlyCompletedChallenges.length, 1);
+    prog = rec.updatedProgression;
+
+    // Advance past 3-day cooldown for the next cycle
+    cursorDate = addDaysToDateKey(nextDay, CHALLENGE_COOLDOWN_DAYS + 1);
+  }
+
+  // History stays cleanly capped at 60 items
+  assert.equal(prog.challengeState?.history.length, 60);
+
+  // All 65 challenge XP rewards (including the oldest 5 trimmed from history!) MUST still be in xpLedger
+  const oldestFiveIds = completedIds.slice(0, 5);
+  for (const oldId of oldestFiveIds) {
+    assert.equal(
+      prog.challengeState?.history.some(h => h.id === oldId),
+      false,
+      `Expected ${oldId} to be trimmed from 60-item history`
+    );
+    assert.equal(
+      prog.xpLedger?.[getChallengeXpEventId(oldId)],
+      FREE_HIPS_XP,
+      `Expected trimmed challenge ${oldId} reward to remain in xpLedger`
+    );
+  }
+
+  const chEntries = Object.entries(prog.xpLedger || {}).filter(([k]) => k.startsWith('ch:'));
+  assert.equal(chEntries.length, TOTAL_COMPLETED);
+
+  // Expected total XP: 1000 baseline + 65 * (2 * 65 activity XP) + 65 * 80 challenge XP = 1000 + 8450 + 5200 = 14650
+  const expectedXp = 1000 + TOTAL_COMPLETED * 130 + TOTAL_COMPLETED * FREE_HIPS_XP;
+  assert.equal(prog.xp, expectedXp);
+
+  // Repeated XP reconciliation and repeated challenge reconciliation MUST NOT lose or duplicate rewards
+  const reXp = applyXpReconciliation(prog, allLogs);
+  assert.equal(reXp.updatedProgression.xp, expectedXp);
+  assert.equal(
+    Object.keys(reXp.reconciliation.xpLedger).filter(k => k.startsWith('ch:')).length,
+    TOTAL_COMPLETED
+  );
+
+  const reChallenges = reconcileChallengesAndXp(reXp.updatedProgression, allLogs, cursorDate);
+  assert.equal(reChallenges.updatedProgression.xp, expectedXp);
+
+  // Repeated cloud sync + Firestore sanitization MUST preserve all 65 rewards with zero duplication
+  const emptyToday = {
+    dateKey: cursorDate,
+    workoutId: null,
+    completedExerciseIds: [],
+    exerciseReps: {},
+  };
+  const sanitizedCloud = sanitizeProgressionForFirestore(reChallenges.updatedProgression) as Partial<UserProgression>;
+  const synced1 = mergeCloudAndLocalData(
+    reChallenges.updatedProgression,
+    allLogs,
+    emptyToday,
+    sanitizedCloud,
+    allLogs,
+    emptyToday,
+    { asOfDateKey: cursorDate }
+  );
+  assert.equal(synced1.progression.xp, expectedXp);
+  assert.equal(
+    Object.keys(synced1.progression.xpLedger || {}).filter(k => k.startsWith('ch:')).length,
+    TOTAL_COMPLETED
+  );
+
+  const synced2 = mergeCloudAndLocalData(
+    synced1.progression,
+    synced1.workoutLogs,
+    synced1.todayState,
+    sanitizeProgressionForFirestore(synced1.progression) as Partial<UserProgression>,
+    synced1.workoutLogs,
+    synced1.todayState,
+    { asOfDateKey: cursorDate }
+  );
+  assert.equal(synced2.progression.xp, expectedXp);
+  assert.equal(
+    Object.keys(synced2.progression.xpLedger || {}).filter(k => k.startsWith('ch:')).length,
+    TOTAL_COMPLETED
+  );
+});
+
