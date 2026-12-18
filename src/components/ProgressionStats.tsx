@@ -17,6 +17,7 @@ import { formatZagrebDateNice, getZagrebDateString, isSameZagrebWeek } from '../
 import { computeBenchmarkScaling } from '../utils/benchmarkProgression';
 import { analyzeLoadAndJointReaction, formatLogMetricsLine } from '../utils/loadMonitor';
 import { WorkoutCalendar } from './WorkoutCalendar';
+import { WeeklyReviewCard } from './WeeklyReviewCard';
 import {
   Dumbbell,
   ShieldCheck,
@@ -86,6 +87,13 @@ export const ProgressionStats: React.FC<ProgressionStatsProps> = ({
 
   return (
     <div className="space-y-6">
+      {/* TataFit 2.0 Korak 3B.3: Weekly Review (last 7 days vs previous 7 days) */}
+      <WeeklyReviewCard
+        progression={progression}
+        logs={logs}
+        asOfDateKey={todayStr}
+      />
+
       {/* Interactive Monthly Calendar & Day Workout Inspector */}
       <WorkoutCalendar
         progression={progression}
