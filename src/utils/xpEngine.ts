@@ -83,6 +83,8 @@ export interface XpEventBreakdown {
 export interface XpReconciliationResult {
   xpBaseline: number;
   xpLegacyLogKeys: string[];
+  xpLegacyCutoffDate?: string;
+  xpMigratedAt?: string;
   xpLedger: Record<string, number>;
   earnedLedgerXp: number;
   totalXp: number;
@@ -516,26 +518,276 @@ export interface XpReconcileOptions {
   excludeLogKeysFromLegacyBaseline?: string[];
 }
 
+export interface XpMigrationState {
+  xpBaseline: number;
+  xpLegacyLogKeys: string[];
+  xpLegacyCutoffDate?: string;
+  xpMigratedAt?: string;
+}
+
+const VALID_DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const MAX_BOUNDARY_LEGACY_KEYS = 200;
+
+export function isXpMigrationInitialized(
+  progression: Partial<UserProgression> | null | undefined
+): boolean {
+  return Boolean(
+    progression &&
+      typeof progression.xpBaseline === 'number' &&
+      Number.isFinite(progression.xpBaseline)
+  );
+}
+
+/**
+ * Checks whether a WorkoutLog belongs to pre-migration history covered by `xpBaseline`.
+ * Supports arbitrarily large historical log counts (500, 1000, 10000+) without truncation risk:
+ * 1. Explicit key match in `xpLegacyLogKeys` (covers cutoff-day logs & pre-3B.1.1 profiles).
+ * 2. Date cutoff: `log.dateKey < xpLegacyCutoffDate` (unless `completedAt > xpMigratedAt`,
+ *    which allows retroactive post-migration calendar entries to earn XP normally).
+ * 3. Same-cutoff-day overflow fallback: if >200 legacy logs shared the exact cutoff date,
+ *    `xpLegacyLogKeys` is kept empty and `completedAt <= xpMigratedAt` marks them legacy.
+ */
+export function isLegacyWorkoutLog(
+  log: Pick<WorkoutLog, 'dateKey' | 'workoutId' | 'completedAt'>,
+  legacyKeySet: Set<string>,
+  legacyCutoffDate?: string | null,
+  legacyMigratedAt?: string | null
+): boolean {
+  const key = getWorkoutLogKey(log);
+  if (legacyKeySet.has(key)) {
+    return true;
+  }
+
+  if (legacyCutoffDate && VALID_DATE_KEY_RE.test(legacyCutoffDate) && VALID_DATE_KEY_RE.test(log.dateKey)) {
+    if (log.dateKey < legacyCutoffDate) {
+      if (
+        legacyMigratedAt &&
+        typeof log.completedAt === 'string' &&
+        log.completedAt.length >= 10 &&
+        log.completedAt > legacyMigratedAt
+      ) {
+        return false;
+      }
+      return true;
+    }
+
+    if (
+      log.dateKey === legacyCutoffDate &&
+      legacyKeySet.size === 0 &&
+      legacyMigratedAt &&
+      typeof log.completedAt === 'string' &&
+      log.completedAt.length >= 10 &&
+      log.completedAt <= legacyMigratedAt
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Compacts legacy key arrays that exceed Firestore array bounds without losing ANY legacy log.
+ * Derives `xpLegacyCutoffDate` from the keys' `YYYY-MM-DD__` prefixes and retains only cutoff-day keys.
+ */
+export function compactLegacyKeysForStorage(
+  keys: string[],
+  existingCutoffDate?: string,
+  maxKeys = 500
+): { xpLegacyLogKeys: string[]; xpLegacyCutoffDate?: string } {
+  const uniqueValid = Array.from(
+    new Set(keys.filter((k): k is string => typeof k === 'string' && k.length > 0 && k.length <= 160))
+  );
+
+  let cutoffDate =
+    typeof existingCutoffDate === 'string' && VALID_DATE_KEY_RE.test(existingCutoffDate)
+      ? existingCutoffDate
+      : undefined;
+
+  if (uniqueValid.length <= maxKeys) {
+    return { xpLegacyLogKeys: uniqueValid, xpLegacyCutoffDate: cutoffDate };
+  }
+
+  // Derive cutoff date from YYYY-MM-DD__ prefix of legacy keys so zero older keys are lost
+  let maxKeyDate = cutoffDate || '';
+  for (const key of uniqueValid) {
+    const prefix = key.slice(0, 10);
+    if (VALID_DATE_KEY_RE.test(prefix) && prefix > maxKeyDate) {
+      maxKeyDate = prefix;
+    }
+  }
+
+  if (maxKeyDate) {
+    cutoffDate = maxKeyDate;
+    const boundaryOnly = uniqueValid.filter(key => {
+      const prefix = key.slice(0, 10);
+      return !VALID_DATE_KEY_RE.test(prefix) || prefix === maxKeyDate;
+    });
+    return {
+      xpLegacyLogKeys: boundaryOnly.length <= maxKeys ? boundaryOnly : [],
+      xpLegacyCutoffDate: cutoffDate,
+    };
+  }
+
+  return { xpLegacyLogKeys: uniqueValid.slice(0, maxKeys), xpLegacyCutoffDate: cutoffDate };
+}
+
+/**
+ * Resolves XP Lite migration fields safely when merging local and remote (Firebase or Express) profiles.
+ * - Never re-migrates an already migrated authoritative profile.
+ * - Never overwrites an unmigrated remote profile's higher XP or legacy logs with a smaller local seed baseline.
+ */
+export function resolveMergedXpMigrationState(
+  localProg: UserProgression,
+  remoteProg: Partial<UserProgression> | null,
+  remoteLogs: WorkoutLog[],
+  preferRemote: boolean
+): {
+  xp: number;
+  xpBaseline?: number;
+  xpLegacyLogKeys?: string[];
+  xpLegacyCutoffDate?: string;
+  xpMigratedAt?: string;
+} {
+  const localMigrated = isXpMigrationInitialized(localProg);
+  const remoteMigrated = isXpMigrationInitialized(remoteProg);
+
+  // Live subcollection-only update (no remote profile snapshot passed): preserve local migration state
+  if (!remoteProg) {
+    return {
+      xp: Math.max(0, localProg.xp || 0),
+      xpBaseline: localMigrated ? localProg.xpBaseline : undefined,
+      xpLegacyLogKeys: localProg.xpLegacyLogKeys,
+      xpLegacyCutoffDate: localProg.xpLegacyCutoffDate,
+      xpMigratedAt: localProg.xpMigratedAt,
+    };
+  }
+
+  // Both sides already migrated: trust primary side's migration anchor without re-migrating
+  if (localMigrated && remoteMigrated) {
+    const primary = preferRemote ? remoteProg : localProg;
+    return {
+      xp: Math.max(0, primary.xp ?? localProg.xp ?? 0),
+      xpBaseline: primary.xpBaseline,
+      xpLegacyLogKeys: primary.xpLegacyLogKeys,
+      xpLegacyCutoffDate: primary.xpLegacyCutoffDate,
+      xpMigratedAt: primary.xpMigratedAt,
+    };
+  }
+
+  // Remote is already migrated, local is not: adopt remote migration anchor cleanly
+  if (remoteMigrated) {
+    return {
+      xp: Math.max(0, remoteProg.xp ?? localProg.xp ?? 0),
+      xpBaseline: remoteProg.xpBaseline,
+      xpLegacyLogKeys: remoteProg.xpLegacyLogKeys,
+      xpLegacyCutoffDate: remoteProg.xpLegacyCutoffDate,
+      xpMigratedAt: remoteProg.xpMigratedAt,
+    };
+  }
+
+  // Local is already migrated, remote is NOT migrated yet
+  if (localMigrated) {
+    const remoteHasUnmigratedData = (remoteProg.xp || 0) > 0 || remoteLogs.length > 0;
+    if (!remoteHasUnmigratedData) {
+      // Brand-new empty remote profile: preserve local migration anchor
+      return {
+        xp: Math.max(0, localProg.xp || 0),
+        xpBaseline: localProg.xpBaseline,
+        xpLegacyLogKeys: localProg.xpLegacyLogKeys,
+        xpLegacyCutoffDate: localProg.xpLegacyCutoffDate,
+        xpMigratedAt: localProg.xpMigratedAt,
+      };
+    }
+
+    // Remote has real pre-XP-Lite data (e.g. 2500 XP + old cloud logs while local had a fresh 950 seed):
+    // Run one-time migration on the combined data preserving Math.max(local.xp, remote.xp) so zero XP is lost
+    // and zero unmigrated remote logs receive retroactive XP.
+    return {
+      xp: Math.max(localProg.xp || 0, remoteProg.xp || 0),
+      xpBaseline: undefined,
+      xpLegacyLogKeys: undefined,
+      xpLegacyCutoffDate: undefined,
+      xpMigratedAt: undefined,
+    };
+  }
+
+  // Neither side migrated yet: preserve highest existing XP and migrate once across all merged logs
+  return {
+    xp: Math.max(localProg.xp || 0, remoteProg.xp || 0),
+    xpBaseline: undefined,
+    xpLegacyLogKeys: undefined,
+    xpLegacyCutoffDate: undefined,
+    xpMigratedAt: undefined,
+  };
+}
+
 export function ensureXpBaselineInitialized(
   progression: UserProgression,
   existingLogs: WorkoutLog[],
   options?: XpReconcileOptions
-): { xpBaseline: number; xpLegacyLogKeys: string[] } {
-  if (typeof progression.xpBaseline === 'number' && Number.isFinite(progression.xpBaseline)) {
+): XpMigrationState {
+  if (isXpMigrationInitialized(progression)) {
     return {
-      xpBaseline: Math.max(0, Math.floor(progression.xpBaseline)),
+      xpBaseline: Math.max(0, Math.floor(progression.xpBaseline!)),
       xpLegacyLogKeys: Array.from(new Set(progression.xpLegacyLogKeys || [])),
+      xpLegacyCutoffDate:
+        typeof progression.xpLegacyCutoffDate === 'string' &&
+        VALID_DATE_KEY_RE.test(progression.xpLegacyCutoffDate)
+          ? progression.xpLegacyCutoffDate
+          : undefined,
+      xpMigratedAt:
+        typeof progression.xpMigratedAt === 'string' && progression.xpMigratedAt.length >= 10
+          ? progression.xpMigratedAt
+          : undefined,
     };
   }
 
   const excluded = new Set(options?.excludeLogKeysFromLegacyBaseline || []);
   const baseline = Math.max(0, Math.floor(progression.xp || 0));
-  const legacyKeys = Array.from(
-    new Set(existingLogs.map(getWorkoutLogKey).filter(key => !excluded.has(key)))
+  const legacyCandidates = existingLogs.filter(
+    log => log && log.dateKey && log.workoutId && !excluded.has(getWorkoutLogKey(log))
   );
+
+  const nowIso = new Date().toISOString();
+
+  if (legacyCandidates.length === 0) {
+    return {
+      xpBaseline: baseline,
+      xpLegacyLogKeys: [],
+      xpLegacyCutoffDate: undefined,
+      xpMigratedAt: nowIso,
+    };
+  }
+
+  let maxDateKey = '';
+  let maxCompletedAt = '';
+  for (const log of legacyCandidates) {
+    if (VALID_DATE_KEY_RE.test(log.dateKey) && log.dateKey > maxDateKey) {
+      maxDateKey = log.dateKey;
+    }
+    if (typeof log.completedAt === 'string' && log.completedAt.length >= 10 && log.completedAt > maxCompletedAt) {
+      maxCompletedAt = log.completedAt;
+    }
+  }
+
+  const xpMigratedAt = maxCompletedAt && maxCompletedAt > nowIso ? maxCompletedAt : nowIso;
+
+  // Store ONLY boundary-day keys (plus any logs with non-standard dateKey) so 500+ / 10,000+
+  // historical logs NEVER bloat Firestore documents or suffer array truncation.
+  const boundaryKeys = Array.from(
+    new Set(
+      legacyCandidates
+        .filter(log => !maxDateKey || !VALID_DATE_KEY_RE.test(log.dateKey) || log.dateKey === maxDateKey)
+        .map(getWorkoutLogKey)
+    )
+  ).sort();
+
   return {
     xpBaseline: baseline,
-    xpLegacyLogKeys: legacyKeys,
+    xpLegacyLogKeys: boundaryKeys.length <= MAX_BOUNDARY_LEGACY_KEYS ? boundaryKeys : [],
+    xpLegacyCutoffDate: maxDateKey || undefined,
+    xpMigratedAt,
   };
 }
 
@@ -556,7 +808,7 @@ function getIsoWeekEndDateKey(weekId: string): string {
  * Deterministic, idempotent XP Engine Lite reconciliation.
  *
  * - Deduplicates logs by stable event key (`dateKey__workoutId`).
- * - Never awards retroactive XP to logs in `xpLegacyLogKeys`.
+ * - Never awards retroactive XP to pre-migration legacy logs (via `xpLegacyCutoffDate` + `xpLegacyLogKeys`).
  * - Enforces daily caps: max 1 main strength workout/day, max 220 XP/day main, max 90 XP/day Tata Mode.
  * - Enforces Tata Mode same-category diminishing returns (100% / 50% / 0%) & max 1 partial/category/day.
  * - Awards ISO weekly Consistency (+80 XP, >=3 A/B/C days) and Balance (+60 XP, >=3/5 domains) once per week.
@@ -567,11 +819,8 @@ export function computeXpReconciliation(
   workoutLogs: WorkoutLog[],
   options?: XpReconcileOptions
 ): XpReconciliationResult {
-  const { xpBaseline, xpLegacyLogKeys } = ensureXpBaselineInitialized(
-    progression,
-    workoutLogs,
-    options
-  );
+  const { xpBaseline, xpLegacyLogKeys, xpLegacyCutoffDate, xpMigratedAt } =
+    ensureXpBaselineInitialized(progression, workoutLogs, options);
   const legacyKeySet = new Set(xpLegacyLogKeys);
 
   // Deduplicate logs by unique log key (prevents duplicate saves/syncs from double-counting)
@@ -585,8 +834,7 @@ export function computeXpReconciliation(
   // Group non-legacy logs by dateKey for daily caps
   const logsByDate = new Map<string, WorkoutLog[]>();
   for (const log of uniqueLogs) {
-    const key = getWorkoutLogKey(log);
-    if (legacyKeySet.has(key)) continue;
+    if (isLegacyWorkoutLog(log, legacyKeySet, xpLegacyCutoffDate, xpMigratedAt)) continue;
     const list = logsByDate.get(log.dateKey) || [];
     list.push(log);
     logsByDate.set(log.dateKey, list);
@@ -679,23 +927,23 @@ export function computeXpReconciliation(
   }
 
   // Weekly bonuses (ISO weeks in Europe/Zagreb)
-  // Only evaluate ISO weeks that have at least 1 non-legacy verified workout
-  // so legacy historical weeks never retroactively dump bonus XP on top of xpBaseline.
+  // Only evaluate non-legacy verified workouts so legacy pre-migration workouts
+  // never retroactively trigger Consistency (+80) or Balance (+60) bonuses on top of xpBaseline.
   const activeNonLegacyWeeks = new Set<string>();
   const logsByWeek = new Map<string, WorkoutLog[]>();
 
   for (const log of uniqueLogs) {
     if (log.status !== 'completed') continue;
+    if (isLegacyWorkoutLog(log, legacyKeySet, xpLegacyCutoffDate, xpMigratedAt)) continue;
+
     const weekId = getZagrebWeekId(log.dateKey);
     const list = logsByWeek.get(weekId) || [];
     list.push(log);
     logsByWeek.set(weekId, list);
 
-    if (!legacyKeySet.has(getWorkoutLogKey(log))) {
-      const { isVerified } = computeRawWorkoutXp(log);
-      if (isVerified) {
-        activeNonLegacyWeeks.add(weekId);
-      }
+    const { isVerified } = computeRawWorkoutXp(log);
+    if (isVerified) {
+      activeNonLegacyWeeks.add(weekId);
     }
   }
 
@@ -755,6 +1003,8 @@ export function computeXpReconciliation(
   return {
     xpBaseline,
     xpLegacyLogKeys,
+    ...(xpLegacyCutoffDate ? { xpLegacyCutoffDate } : {}),
+    ...(xpMigratedAt ? { xpMigratedAt } : {}),
     xpLedger,
     earnedLedgerXp,
     totalXp,
@@ -785,6 +1035,10 @@ export function applyXpReconciliation(
     xpBaseline: reconciliation.xpBaseline,
     xpLedger: reconciliation.xpLedger,
     xpLegacyLogKeys: reconciliation.xpLegacyLogKeys,
+    ...(reconciliation.xpLegacyCutoffDate
+      ? { xpLegacyCutoffDate: reconciliation.xpLegacyCutoffDate }
+      : {}),
+    ...(reconciliation.xpMigratedAt ? { xpMigratedAt: reconciliation.xpMigratedAt } : {}),
   };
 
   return {

@@ -321,8 +321,8 @@ function TataFitDashboard({
           onSwitchProfile();
           return;
         }
+        setProgression(res.progression);
         if (res.synced) {
-          setProgression(res.progression);
           setWorkoutLogs(res.workoutLogs);
           setTodayState(res.todayState);
           if (res.todayState.exerciseReplacements) {

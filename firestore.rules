@@ -94,6 +94,8 @@ service cloud.firestore {
           'xpBaseline',
           'xpLedger',
           'xpLegacyLogKeys',
+          'xpLegacyCutoffDate',
+          'xpMigratedAt',
           'spentXp',
           'streakFreezes',
           'unlockedBadges',
@@ -111,6 +113,8 @@ service cloud.firestore {
         && (!('xpBaseline' in prog) || (prog.xpBaseline is number && prog.xpBaseline >= 0 && prog.xpBaseline <= 10000000))
         && (!('xpLedger' in prog) || (prog.xpLedger is map && prog.xpLedger.size() <= 1000))
         && (!('xpLegacyLogKeys' in prog) || isBoundedStringList(prog.xpLegacyLogKeys, 500))
+        && (!('xpLegacyCutoffDate' in prog) || (prog.xpLegacyCutoffDate is string && prog.xpLegacyCutoffDate.size() == 10 && prog.xpLegacyCutoffDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')))
+        && (!('xpMigratedAt' in prog) || (prog.xpMigratedAt is string && prog.xpMigratedAt.size() >= 10 && prog.xpMigratedAt.size() <= 40))
         && isBoundedStringList(prog.unlockedBadges, 100)
         && isValidPreferences(prog.preferences)
         && (!('redeemedRewardIds' in prog) || isBoundedStringList(prog.redeemedRewardIds, 100))

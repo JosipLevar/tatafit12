@@ -32,7 +32,11 @@ import {
   makeSafeLogDocId,
   sanitizeWorkoutLogForFirestore,
 } from './workoutLogSanitizer';
-import { applyXpReconciliation } from './xpEngine';
+import {
+  applyXpReconciliation,
+  compactLegacyKeysForStorage,
+  resolveMergedXpMigrationState,
+} from './xpEngine';
 
 export {
   deserializeWorkoutLogFromFirestore,
@@ -104,13 +108,16 @@ export function sanitizeProgressionForFirestore(prog: UserProgression): Record<s
     .filter(id => ALL_VALID_EQUIPMENT_IDS.has(id))
     .slice(0, 20);
 
-  const xpLegacyLogKeys = Array.from(
-    new Set(
-      (prog.xpLegacyLogKeys || []).filter(
-        (k): k is string => typeof k === 'string' && k.length > 0 && k.length <= 160
-      )
-    )
-  ).slice(0, 500);
+  const { xpLegacyLogKeys, xpLegacyCutoffDate } = compactLegacyKeysForStorage(
+    prog.xpLegacyLogKeys || [],
+    prog.xpLegacyCutoffDate,
+    500
+  );
+
+  const xpMigratedAt =
+    typeof prog.xpMigratedAt === 'string' && prog.xpMigratedAt.length >= 10
+      ? prog.xpMigratedAt.slice(0, 40)
+      : undefined;
 
   const xpLedgerEntries = Object.entries(prog.xpLedger || {})
     .filter(([k, v]) => typeof k === 'string' && k.length > 0 && k.length <= 180 && typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1000)
@@ -156,6 +163,12 @@ export function sanitizeProgressionForFirestore(prog: UserProgression): Record<s
   }
   if (xpLegacyLogKeys.length > 0 || prog.xpLegacyLogKeys !== undefined) {
     sanitized.xpLegacyLogKeys = xpLegacyLogKeys;
+  }
+  if (xpLegacyCutoffDate) {
+    sanitized.xpLegacyCutoffDate = xpLegacyCutoffDate;
+  }
+  if (xpMigratedAt) {
+    sanitized.xpMigratedAt = xpMigratedAt;
   }
 
   return sanitized;
@@ -307,22 +320,12 @@ export function mergeCloudAndLocalData(
     ? { ...localProgression, ...cp }
     : { ...cp, ...localProgression };
 
-  const mergedXpBaseline =
-    typeof cp.xpBaseline === 'number' && Number.isFinite(cp.xpBaseline)
-      ? cp.xpBaseline
-      : typeof localProgression.xpBaseline === 'number' && Number.isFinite(localProgression.xpBaseline)
-      ? localProgression.xpBaseline
-      : undefined;
-
-  const mergedLegacyKeys =
-    cp.xpLegacyLogKeys || localProgression.xpLegacyLogKeys
-      ? Array.from(
-          new Set([
-            ...(localProgression.xpLegacyLogKeys || []),
-            ...(cp.xpLegacyLogKeys || []),
-          ])
-        )
-      : undefined;
+  const resolvedXp = resolveMergedXpMigrationState(
+    localProgression,
+    cloudProgression,
+    cloudLogs,
+    true
+  );
 
   const rawMergedProg: UserProgression = {
     ...baseMerged,
@@ -339,11 +342,11 @@ export function mergeCloudAndLocalData(
     ),
     currentStreak: reconciledCurrentStreak,
     bestStreak: reconciledBestStreak,
-    xp: mergedXpBaseline !== undefined
-      ? Math.max(0, localProgression.xp || 0)
-      : Math.max(localProgression.xp || 0, cp.xp || 0),
-    ...(mergedXpBaseline !== undefined ? { xpBaseline: mergedXpBaseline } : {}),
-    ...(mergedLegacyKeys !== undefined ? { xpLegacyLogKeys: mergedLegacyKeys } : {}),
+    xp: resolvedXp.xp,
+    xpBaseline: resolvedXp.xpBaseline,
+    xpLegacyLogKeys: resolvedXp.xpLegacyLogKeys,
+    xpLegacyCutoffDate: resolvedXp.xpLegacyCutoffDate,
+    xpMigratedAt: resolvedXp.xpMigratedAt,
     spentXp: Math.max(localProgression.spentXp || 0, cp.spentXp || 0),
     backRehabCount: Math.max(
       localProgression.backRehabCount || 0,

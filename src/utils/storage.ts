@@ -11,7 +11,11 @@ import { INITIAL_BADGES } from '../data/badges';
 import { DEFAULT_USER_EQUIPMENT, normalizeUserEquipmentInventory } from '../data/exerciseCatalog';
 import { getZagrebDateString } from './dateUtils';
 import { mergeTodayStatesSafely } from './workoutLogging';
-import { applyXpReconciliation } from './xpEngine';
+import {
+  applyXpReconciliation,
+  isXpMigrationInitialized,
+  resolveMergedXpMigrationState,
+} from './xpEngine';
 
 const LEGACY_KEYS = {
   PROGRESSION: 'ossdaily_progression_v1',
@@ -53,16 +57,6 @@ export function getDefaultProgression(_profileId: ProfileId = 'joza'): UserProgr
     lastCompletedDate: '2026-11-13',
     lastSkippedDate: null,
     xp: 950,
-    xpBaseline: 950,
-    xpLedger: {},
-    xpLegacyLogKeys: [
-      '2026-11-08__workout_back_bulletproof_primary',
-      '2026-11-09__walking_challenge_10k_steps_2026-11-09',
-      '2026-11-10__animal_flow_primal_foundations_2026-11-10',
-      '2026-11-11__challenge_pushup_centurion_2026-11-11',
-      '2026-11-12__emom_16min_dad_engine_2026-11-12',
-      '2026-11-13__workout_back_bulletproof_primary_2026-11-13',
-    ],
     spentXp: 0,
     redeemedRewardIds: [],
     restDaysCount: 0,
@@ -192,6 +186,35 @@ export function saveProgression(progression: UserProgression, profileId: Profile
   } catch (e) {
     console.error('Failed to save progression:', e);
   }
+}
+
+/**
+ * Controlled one-time XP Engine Lite migration for a local-only profile.
+ * - If `xpBaseline` is already initialized, returns immediately without modifying baseline/ledger.
+ * - Otherwise preserves the actual loaded `progression.xp` as `xpBaseline` and marks all
+ *   existing local WorkoutLogs as legacy (0 retroactive XP).
+ */
+export function migrateLocalProfileXpLite(profileId: ProfileId = 'joza'): {
+  progression: UserProgression;
+  workoutLogs: WorkoutLog[];
+  migrated: boolean;
+} {
+  const progression = loadProgression(profileId);
+  const workoutLogs = loadWorkoutLogs(profileId);
+
+  if (isXpMigrationInitialized(progression)) {
+    return { progression, workoutLogs, migrated: false };
+  }
+
+  const { updatedProgression } = applyXpReconciliation(progression, workoutLogs);
+  try {
+    const keys = getProfileKeys(profileId);
+    localStorage.setItem(keys.PROGRESSION, JSON.stringify(updatedProgression));
+  } catch (e) {
+    console.error('Failed to persist migrated local progression:', e);
+  }
+
+  return { progression: updatedProgression, workoutLogs, migrated: true };
 }
 
 export function loadWorkoutLogs(profileId: ProfileId = 'joza'): WorkoutLog[] {
@@ -369,8 +392,9 @@ export async function syncUserDataWithServer(profileId: ProfileId = 'joza'): Pro
     const serverData = json?.data;
 
     if (!serverData) {
+      const { progression: migratedLocal } = migrateLocalProfileXpLite(profileId);
       triggerBackgroundServerSync(profileId);
-      return { progression: localProgression, workoutLogs: localLogs, todayState: localToday, synced: true };
+      return { progression: migratedLocal, workoutLogs: localLogs, todayState: localToday, synced: true };
     }
 
     const serverLogs: WorkoutLog[] = Array.isArray(serverData.workoutLogs) ? serverData.workoutLogs : [];
@@ -420,24 +444,12 @@ export async function syncUserDataWithServer(profileId: ProfileId = 'joza'): Pro
       ? { ...serverProg, ...localProgression }
       : { ...localProgression, ...serverProg };
 
-    const mergedXpBaseline =
-      typeof localProgression.xpBaseline === 'number' && typeof serverProg.xpBaseline === 'number'
-        ? Math.max(localProgression.xpBaseline, serverProg.xpBaseline)
-        : typeof localProgression.xpBaseline === 'number'
-          ? localProgression.xpBaseline
-          : typeof serverProg.xpBaseline === 'number'
-            ? serverProg.xpBaseline
-            : undefined;
-
-    const mergedXpLegacyLogKeys =
-      Array.isArray(localProgression.xpLegacyLogKeys) || Array.isArray(serverProg.xpLegacyLogKeys)
-        ? Array.from(
-            new Set([
-              ...(localProgression.xpLegacyLogKeys || []),
-              ...(serverProg.xpLegacyLogKeys || []),
-            ])
-          ).sort()
-        : undefined;
+    const resolvedXp = resolveMergedXpMigrationState(
+      localProgression,
+      serverProg,
+      serverLogs,
+      !localIsNewer
+    );
 
     const rawMergedProg: UserProgression = {
       ...baseMerged,
@@ -454,9 +466,11 @@ export async function syncUserDataWithServer(profileId: ProfileId = 'joza'): Pro
       ),
       currentStreak: reconciledCurrentStreak,
       bestStreak: reconciledBestStreak,
-      xp: Math.max(localProgression.xp || 0, serverProg.xp || 0),
-      xpBaseline: mergedXpBaseline,
-      xpLegacyLogKeys: mergedXpLegacyLogKeys,
+      xp: resolvedXp.xp,
+      xpBaseline: resolvedXp.xpBaseline,
+      xpLegacyLogKeys: resolvedXp.xpLegacyLogKeys,
+      xpLegacyCutoffDate: resolvedXp.xpLegacyCutoffDate,
+      xpMigratedAt: resolvedXp.xpMigratedAt,
       spentXp: Math.max(localProgression.spentXp || 0, serverProg.spentXp || 0),
       backRehabCount: Math.max(localProgression.backRehabCount || 0, serverProg.backRehabCount || 0),
       animalFlowLevel: Math.max(localProgression.animalFlowLevel || 1, serverProg.animalFlowLevel || 1),
@@ -509,6 +523,7 @@ export async function syncUserDataWithServer(profileId: ProfileId = 'joza'): Pro
     const needsPushToServer =
       mergedLogs.length > serverLogs.length ||
       (mergedProg.xp || 0) !== (serverProg.xp || 0) ||
+      mergedProg.xpBaseline !== serverProg.xpBaseline ||
       (mergedProg.spentXp || 0) > (serverProg.spentXp || 0) ||
       (mergedProg.lastCompletedDate || '') > serverLast ||
       (mergedProg.totalWorkoutsCompleted || 0) > (serverProg.totalWorkoutsCompleted || 0) ||
@@ -535,7 +550,8 @@ export async function syncUserDataWithServer(profileId: ProfileId = 'joza'): Pro
     return { progression: mergedProg, workoutLogs: mergedLogs, todayState: mergedToday, synced: true };
   } catch (err) {
     console.warn('Could not sync with server, using local storage:', err);
-    return { progression: localProgression, workoutLogs: localLogs, todayState: localToday, synced: false };
+    const { progression: migratedLocal } = migrateLocalProfileXpLite(profileId);
+    return { progression: migratedLocal, workoutLogs: localLogs, todayState: localToday, synced: false };
   }
 }
 

@@ -383,8 +383,12 @@ export interface UserProgression {
   xpBaseline?: number;
   /** Idempotent event ledger mapping unique eventId -> XP awarded (activities + ISO weekly bonuses). */
   xpLedger?: Record<string, number>;
-  /** Event keys of historical logs already covered by xpBaseline so they stay in history without retroactive XP. */
+  /** Event keys of historical logs on the legacy cutoff boundary (or pre-3B.1.1 migrated profiles) so they stay in history without retroactive XP. */
   xpLegacyLogKeys?: string[];
+  /** Latest YYYY-MM-DD dateKey among pre-migration logs; all logs strictly before this date (unless completedAt > xpMigratedAt) are legacy regardless of history size. */
+  xpLegacyCutoffDate?: string;
+  /** ISO timestamp recorded once when XP Engine Lite migration initialized xpBaseline. */
+  xpMigratedAt?: string;
   spentXp?: number;             // XP potrošen na nagrade
   streakFreezes: number;        // "Bebina noćna straža" zamrzavanja
   unlockedBadges: string[];
