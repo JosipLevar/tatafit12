@@ -11,6 +11,7 @@ import { INITIAL_BADGES } from '../data/badges';
 import { DEFAULT_USER_EQUIPMENT, normalizeUserEquipmentInventory } from '../data/exerciseCatalog';
 import { getZagrebDateString } from './dateUtils';
 import { mergeTodayStatesSafely } from './workoutLogging';
+import { applyXpReconciliation } from './xpEngine';
 
 const LEGACY_KEYS = {
   PROGRESSION: 'ossdaily_progression_v1',
@@ -52,6 +53,16 @@ export function getDefaultProgression(_profileId: ProfileId = 'joza'): UserProgr
     lastCompletedDate: '2026-11-13',
     lastSkippedDate: null,
     xp: 950,
+    xpBaseline: 950,
+    xpLedger: {},
+    xpLegacyLogKeys: [
+      '2026-11-08__workout_back_bulletproof_primary',
+      '2026-11-09__walking_challenge_10k_steps_2026-11-09',
+      '2026-11-10__animal_flow_primal_foundations_2026-11-10',
+      '2026-11-11__challenge_pushup_centurion_2026-11-11',
+      '2026-11-12__emom_16min_dad_engine_2026-11-12',
+      '2026-11-13__workout_back_bulletproof_primary_2026-11-13',
+    ],
     spentXp: 0,
     redeemedRewardIds: [],
     restDaysCount: 0,
@@ -123,8 +134,14 @@ export function getProfileToken(profileId: ProfileId): string {
 }
 
 let syncTimeout: ReturnType<typeof setTimeout> | null = null;
+let cloudPrimaryActive = false;
+
+export function setCloudPrimaryActive(active: boolean): void {
+  cloudPrimaryActive = active;
+}
+
 export function triggerBackgroundServerSync(profileId: ProfileId = 'joza') {
-  if (typeof window === 'undefined') return;
+  if (typeof window === 'undefined' || cloudPrimaryActive) return;
   if (syncTimeout) clearTimeout(syncTimeout);
   syncTimeout = setTimeout(() => {
     try {
@@ -403,7 +420,26 @@ export async function syncUserDataWithServer(profileId: ProfileId = 'joza'): Pro
       ? { ...serverProg, ...localProgression }
       : { ...localProgression, ...serverProg };
 
-    const mergedProg: UserProgression = {
+    const mergedXpBaseline =
+      typeof localProgression.xpBaseline === 'number' && typeof serverProg.xpBaseline === 'number'
+        ? Math.max(localProgression.xpBaseline, serverProg.xpBaseline)
+        : typeof localProgression.xpBaseline === 'number'
+          ? localProgression.xpBaseline
+          : typeof serverProg.xpBaseline === 'number'
+            ? serverProg.xpBaseline
+            : undefined;
+
+    const mergedXpLegacyLogKeys =
+      Array.isArray(localProgression.xpLegacyLogKeys) || Array.isArray(serverProg.xpLegacyLogKeys)
+        ? Array.from(
+            new Set([
+              ...(localProgression.xpLegacyLogKeys || []),
+              ...(serverProg.xpLegacyLogKeys || []),
+            ])
+          ).sort()
+        : undefined;
+
+    const rawMergedProg: UserProgression = {
       ...baseMerged,
       lastCompletedDate: mergedLastCompletedDate,
       totalWorkoutsCompleted: Math.max(
@@ -419,6 +455,8 @@ export async function syncUserDataWithServer(profileId: ProfileId = 'joza'): Pro
       currentStreak: reconciledCurrentStreak,
       bestStreak: reconciledBestStreak,
       xp: Math.max(localProgression.xp || 0, serverProg.xp || 0),
+      xpBaseline: mergedXpBaseline,
+      xpLegacyLogKeys: mergedXpLegacyLogKeys,
       spentXp: Math.max(localProgression.spentXp || 0, serverProg.spentXp || 0),
       backRehabCount: Math.max(localProgression.backRehabCount || 0, serverProg.backRehabCount || 0),
       animalFlowLevel: Math.max(localProgression.animalFlowLevel || 1, serverProg.animalFlowLevel || 1),
@@ -452,6 +490,8 @@ export async function syncUserDataWithServer(profileId: ProfileId = 'joza'): Pro
           },
     };
 
+    const mergedProg = applyXpReconciliation(rawMergedProg, mergedLogs).updatedProgression;
+
     const currentZagrebDate = getZagrebDateString();
     const mergedToday = mergeTodayStatesSafely(
       localToday,
@@ -468,7 +508,7 @@ export async function syncUserDataWithServer(profileId: ProfileId = 'joza'): Pro
     // Push merged data back to server if local browser had newer workouts/XP/dates
     const needsPushToServer =
       mergedLogs.length > serverLogs.length ||
-      (mergedProg.xp || 0) > (serverProg.xp || 0) ||
+      (mergedProg.xp || 0) !== (serverProg.xp || 0) ||
       (mergedProg.spentXp || 0) > (serverProg.spentXp || 0) ||
       (mergedProg.lastCompletedDate || '') > serverLast ||
       (mergedProg.totalWorkoutsCompleted || 0) > (serverProg.totalWorkoutsCompleted || 0) ||
@@ -594,7 +634,7 @@ function ensureBackNov13LogPresent(profileId: ProfileId): void {
             !prog.lastCompletedDate || prog.lastCompletedDate < '2026-11-13'
               ? '2026-11-13'
               : prog.lastCompletedDate,
-          xp: Math.max(prog.xp || 0, 950),
+          xp: typeof prog.xpBaseline === 'number' ? prog.xp : Math.max(prog.xp || 0, 950),
         };
         localStorage.setItem(keys.PROGRESSION, JSON.stringify(updatedProg));
       }

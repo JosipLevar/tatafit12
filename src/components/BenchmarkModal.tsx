@@ -146,16 +146,16 @@ export const BenchmarkModal: React.FC<BenchmarkModalProps> = ({
           {autoPulledCount === 4 ? (
             <span>
               <strong className="text-emerald-300">Sva 4 rezultata povučena automatski!</strong>{' '}
-              Brojke iz tvojih odrađenih vježbi i štoperice su već upisane ispod — samo provjeri i stisni <strong>Spremi</strong> (+225 XP).
+              Brojke iz tvojih odrađenih vježbi i štoperice su već upisane ispod — samo provjeri i stisni <strong>Spremi</strong> (+120 XP).
             </span>
           ) : autoPulledCount > 0 ? (
             <span>
               <strong className="text-amber-300">Automatski povučeno {autoPulledCount}/4 rezultata</strong>{' '}
-              iz današnjih vježbi i štoperice. Provjeri ih i po potrebi dopuni preostale (+225 XP).
+              iz današnjih vježbi i štoperice. Provjeri ih i po potrebi dopuni preostale (+120 XP).
             </span>
           ) : (
             <span>
-              Upiši svoje točne maksimalne čiste rezultate za ovaj mjesec (+150 XP trening + 75 XP bonus!) bez ikakvog gornjeg ograničenja.
+              Upiši svoje točne maksimalne čiste rezultate za ovaj mjesec (+120 XP) bez ikakvog gornjeg ograničenja.
             </span>
           )}
         </div>
@@ -339,7 +339,7 @@ export const BenchmarkModal: React.FC<BenchmarkModalProps> = ({
             className="px-5 py-2.5 rounded-xl text-xs font-bold bg-amber-400 hover:bg-amber-300 text-slate-950 flex items-center gap-2 transition-all shadow-lg shadow-amber-500/10 cursor-pointer"
           >
             <CheckCircle2 className="w-4 h-4" />
-            Spremi Benchmark & Završi Dan (+225 XP)
+            Spremi Benchmark & Završi Dan (+120 XP)
           </button>
         </div>
       </div>

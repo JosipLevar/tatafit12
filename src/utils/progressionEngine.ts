@@ -1,5 +1,6 @@
 import { BenchmarkResult, TataWorkoutMode, UserProgression, WorkoutLog, WorkoutMetrics, WorkoutType } from '../types/workout';
 import { getZagrebDateString } from './dateUtils';
+import { applyXpReconciliation, getWorkoutLogKey } from './xpEngine';
 
 export interface CompletionResult {
   updatedProgression: UserProgression;
@@ -40,12 +41,8 @@ export function computeConsecutiveStreak(logs: WorkoutLog[], endDateKey: string 
 
 /**
  * Obrada završenog treninga:
- * Pošten sustav bodovanja prilagođen tati (nema kažnjavanja odmora!):
- * - Puni trening (Full mode): +150 XP
- * - Standardni trening (Standard mode): +120 XP
- * - Brzi Micro mode (5-8 min): +100 XP
- * - Mobilnost / Oporavak: +50 XP
- * - Bez boli (Pain rating 1): +25 XP
+ * XP se deterministički i idempotentno izračunava putem XP Engine Lite (`xpEngine.ts`),
+ * dok progresija, niz (streak) i bedževi ostaju nepromijenjeni.
  */
 export function processWorkoutCompletion(
   workoutType: WorkoutType,
@@ -61,35 +58,18 @@ export function processWorkoutCompletion(
 ): CompletionResult {
   const effectiveDateStr = targetDateKey || getZagrebDateString();
   const newlyUnlockedBadges: string[] = [];
-  const updated: UserProgression = JSON.parse(JSON.stringify(currentProgression));
+  const updatedBase: UserProgression = JSON.parse(JSON.stringify(currentProgression));
 
-  // Izračun XP-a
-  let xpGained = 150;
-  if (modeUsed === 'micro') {
-    xpGained = 100;
-  } else if (modeUsed === 'standard') {
-    xpGained = 120;
-  }
-
-  if (workoutType === 'recovery_choice') {
-    xpGained = 50;
-  } else if (
-    workoutType === 'back_bulletproof' ||
-    workoutType === 'hip_mobility' ||
-    workoutType === 'spine_thoracic'
-  ) {
-    xpGained += 30; // Spine & Hip Resilience bonus
-  } else if (workoutType === 'animal_flow') {
-    xpGained += 20;
-  } else if (workoutType === 'benchmark') {
-    xpGained = 150; // Osnovni XP za benchmark dan (+75 bonus u recordBenchmarkResult)
-  }
-
-  if (painRating === 1) {
-    xpGained += 25; // Bonus za trening bez ikakve boli
-  }
-
-  updated.xp += xpGained;
+  // Deterministički XP izračun (bez dupliranja pri ponovljenom spremanju/sinkronizaciji)
+  const { updatedProgression: updated, xpDelta: xpGained } = applyXpReconciliation(
+    updatedBase,
+    allLogs,
+    {
+      excludeLogKeysFromLegacyBaseline: [
+        getWorkoutLogKey({ dateKey: effectiveDateStr, workoutId }),
+      ],
+    }
+  );
   updated.totalWorkoutsCompleted += 1;
 
   // Streak logika (s podrškom za zamrzavanja niza i naknadni unos prošlih dana)
@@ -271,8 +251,7 @@ export function processWorkoutCompletion(
 /**
  * Obrada pametno evidentiranog DANA ODMORA (Recovery / Rest day):
  * - NEMA kazne!
- * - Nagrađuje mudru odluku s +25 XP
- * - Čuva kontinuitet niza (streak)
+ * - Rest Day uvijek daje 0 XP (čuva kontinuitet niza / streak)
  */
 export function processRestDayLog(
   _reason: string,
@@ -282,10 +261,10 @@ export function processRestDayLog(
 ): CompletionResult {
   const effectiveDateStr = targetDateKey || getZagrebDateString();
   const newlyUnlockedBadges: string[] = [];
-  const updated: UserProgression = JSON.parse(JSON.stringify(currentProgression));
+  const updatedBase: UserProgression = JSON.parse(JSON.stringify(currentProgression));
 
-  const xpGained = 25;
-  updated.xp += xpGained;
+  const { updatedProgression: updated } = applyXpReconciliation(updatedBase, allLogs);
+  const xpGained = 0;
   updated.restDaysCount = (updated.restDaysCount || 0) + 1;
 
   // Dan odmora čuva i nastavlja kontinuitet (i za naknadni unos prošlih dana)
@@ -413,15 +392,13 @@ export function recordBenchmarkResult(
     updated.benchmarkHistory = [];
   }
 
-  const alreadyRecordedForDate = updated.benchmarkHistory.some(b => b.dateKey === result.dateKey);
   updated.benchmarkHistory = [
     ...updated.benchmarkHistory.filter(b => b.dateKey !== result.dateKey),
     result,
   ];
 
-  // Benchmark nosi +75 bonus XP (jednokratno po danu testiranja)
-  const bonusXp = alreadyRecordedForDate ? 0 : 75;
-  updated.xp += bonusXp;
+  // Benchmark dobiva točno 120 XP putem XP Engine Lite kad se spremi benchmark WorkoutLog (bez duplog +75 bonusa)
+  const bonusXp = 0;
 
   const existingBadges = new Set(updated.unlockedBadges);
   if (!existingBadges.has('badge_benchmark_champion')) {
@@ -468,5 +445,6 @@ export function reconcileProgressionAfterLogMove(
     updated.bestStreak = updated.currentStreak;
   }
 
-  return updated;
+  const { updatedProgression: xpReconciled } = applyXpReconciliation(updated, updatedLogs);
+  return xpReconciled;
 }

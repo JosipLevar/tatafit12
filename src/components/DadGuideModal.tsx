@@ -55,7 +55,7 @@ export const DadGuideModal: React.FC<DadGuideModalProps> = ({
             <ul className="list-disc list-inside space-y-1 text-slate-400 pt-1">
               <li><strong>Micro / Standard / Full Mode:</strong> Kad imaš malo vremena ili sna biraj 5–8 min (Micro — broji se kao puni trening za niz i tjedni zbroj!), redovni trening (Standard ~20 min) ili prošireni blok (Full ~35+ min).</li>
               <li><strong>Sekcije kroz dan:</strong> Podijeli trening u manje blokove između mijenjanja pelena i uspavljivanja.</li>
-              <li><strong>XP Bodovi & Trgovina Nagrada:</strong> Zarađuj XP za svaki trening i pametni odmor, otključavaj bedževe i troši dostupne bodove u XP Shopu.</li>
+              <li><strong>XP Bodovi & Trgovina Nagrada:</strong> Zarađuj XP za potvrđene treninge, Tata Mode sesije i tjedne bonuse, napreduj kroz levele i troši dostupne bodove u XP Shopu.</li>
             </ul>
           </div>
 

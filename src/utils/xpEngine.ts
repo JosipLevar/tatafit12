@@ -1,0 +1,795 @@
+import {
+  DevelopmentDomain,
+  UserProgression,
+  WorkoutLog,
+  WorkoutType,
+} from '../types/workout';
+import { getZagrebWeekId } from './dateUtils';
+import {
+  deriveMicroCompletionStatus,
+  isStandaloneTataModeLog,
+  parseTataModeCategoryFromWorkoutId,
+} from './tataModeEngine';
+import { analyzeCompletedLogExecution } from './trainingBalanceEngine';
+
+// ============================================================================
+// TATAFIT 2.0 – XP ENGINE LITE (Phase 4, Step 3B.1)
+// Pure, deterministic, idempotent motivational XP & Level calculation.
+// ============================================================================
+
+export type XpActivityBucket =
+  | 'strength'
+  | 'cardio'
+  | 'movement_skills'
+  | 'mobility'
+  | 'walking'
+  | 'active_recovery'
+  | 'benchmark'
+  | 'tata_mode'
+  | 'none';
+
+export const MAIN_ACTIVITY_BASE_XP: Record<Exclude<XpActivityBucket, 'tata_mode' | 'none'>, number> = {
+  strength: 120,
+  cardio: 80,
+  movement_skills: 75,
+  mobility: 65,
+  walking: 60,
+  active_recovery: 25,
+  benchmark: 120,
+};
+
+export const TATA_MODE_DURATION_XP: Record<3 | 5 | 8 | 10 | 15, number> = {
+  3: 20,
+  5: 30,
+  8: 45,
+  10: 55,
+  15: 75,
+};
+
+export const DAILY_MAIN_XP_CAP = 220;
+export const DAILY_TATA_MODE_XP_CAP = 90;
+export const DAILY_MAX_STRENGTH_WORKOUTS_FOR_XP = 1;
+
+export const WEEKLY_CONSISTENCY_BONUS_XP = 80;
+export const WEEKLY_BALANCE_BONUS_XP = 60;
+export const WEEKLY_CONSISTENCY_REQUIRED_DAYS = 3;
+export const WEEKLY_BALANCE_REQUIRED_DOMAINS = 3;
+
+const CONSISTENCY_ELIGIBLE_TYPES = new Set<WorkoutType>([
+  'strength_a',
+  'strength_b',
+  'strength_c',
+]);
+
+export interface XpLevelInfo {
+  level: number;
+  totalXp: number;
+  currentLevelStartXp: number;
+  nextLevelStartXp: number;
+  xpIntoLevel: number;
+  xpRequiredForNextLevel: number;
+  progressPercent: number;
+}
+
+export interface XpEventBreakdown {
+  eventId: string;
+  kind: 'activity' | 'weekly_consistency' | 'weekly_balance';
+  xp: number;
+  dateKey?: string;
+  weekId?: string;
+  bucket?: XpActivityBucket;
+}
+
+export interface XpReconciliationResult {
+  xpBaseline: number;
+  xpLegacyLogKeys: string[];
+  xpLedger: Record<string, number>;
+  earnedLedgerXp: number;
+  totalXp: number;
+  levelInfo: XpLevelInfo;
+  breakdown: XpEventBreakdown[];
+}
+
+function clamp(val: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, val));
+}
+
+// ----------------------------------------------------------------------------
+// Level Progression Formulas
+// ----------------------------------------------------------------------------
+
+/**
+ * XP required to advance from `level` to `level + 1`:
+ * 300 + (level - 1) * 120
+ */
+export function getXpForNextLevel(level: number): number {
+  const safeLevel = Math.max(1, Math.floor(level));
+  return 300 + (safeLevel - 1) * 120;
+}
+
+/**
+ * Cumulative total XP required to reach `level`:
+ * 60 * (level - 1) * (level + 3)
+ * L1 = 0, L2 = 300, L3 = 720, L4 = 1260, L5 = 1920 ...
+ */
+export function getTotalXpForLevel(level: number): number {
+  const safeLevel = Math.max(1, Math.floor(level));
+  return 60 * (safeLevel - 1) * (safeLevel + 3);
+}
+
+/**
+ * Computes deterministic level progress strictly from total XP.
+ */
+export function getLevelInfo(totalXp: number): XpLevelInfo {
+  const safeXp = Math.max(0, Math.floor(Number.isFinite(totalXp) ? totalXp : 0));
+  let level = Math.floor((-2 + Math.sqrt(16 + (4 * safeXp) / 60)) / 2) + 1;
+  if (level < 1) level = 1;
+
+  while (getTotalXpForLevel(level + 1) <= safeXp) {
+    level += 1;
+  }
+  while (level > 1 && getTotalXpForLevel(level) > safeXp) {
+    level -= 1;
+  }
+
+  const currentLevelStartXp = getTotalXpForLevel(level);
+  const xpRequiredForNextLevel = getXpForNextLevel(level);
+  const nextLevelStartXp = currentLevelStartXp + xpRequiredForNextLevel;
+  const xpIntoLevel = safeXp - currentLevelStartXp;
+  const progressPercent = Math.min(
+    100,
+    Math.max(0, Math.round((xpIntoLevel / xpRequiredForNextLevel) * 100))
+  );
+
+  return {
+    level,
+    totalXp: safeXp,
+    currentLevelStartXp,
+    nextLevelStartXp,
+    xpIntoLevel,
+    xpRequiredForNextLevel,
+    progressPercent,
+  };
+}
+
+// ----------------------------------------------------------------------------
+// Event Identity & Activity Classification
+// ----------------------------------------------------------------------------
+
+/**
+ * Stable unique event key for a WorkoutLog (aligned with Firestore doc ID key).
+ */
+export function getWorkoutLogKey(log: Pick<WorkoutLog, 'dateKey' | 'workoutId'>): string {
+  return `${log.dateKey}__${log.workoutId}`;
+}
+
+export function getActivityXpEventId(log: Pick<WorkoutLog, 'dateKey' | 'workoutId'>): string {
+  return `act:${getWorkoutLogKey(log)}`;
+}
+
+export function getWeeklyConsistencyEventId(weekId: string): string {
+  return `wk_consistency:${weekId}`;
+}
+
+export function getWeeklyBalanceEventId(weekId: string): string {
+  return `wk_balance:${weekId}`;
+}
+
+export function classifyWorkoutXpBucket(log: WorkoutLog): XpActivityBucket {
+  if (log.status !== 'completed') return 'none';
+  if (isStandaloneTataModeLog(log)) return 'tata_mode';
+
+  switch (log.type) {
+    case 'strength_a':
+    case 'strength_b':
+    case 'strength_c':
+    case 'strength_d':
+    case 'calisthenics':
+    case 'challenge':
+    case 'pyramid':
+    case 'isometrics':
+    case 'emom':
+    case 'core_challenge':
+    case 'squat_challenge':
+      return 'strength';
+    case 'running':
+    case 'tabata':
+      return 'cardio';
+    case 'animal_flow':
+    case 'shadow_boxing':
+    case 'bjj_flow':
+      return 'movement_skills';
+    case 'back_bulletproof':
+    case 'hip_mobility':
+    case 'spine_thoracic':
+      return 'mobility';
+    case 'walking_challenge':
+      return 'walking';
+    case 'recovery_choice':
+      return 'active_recovery';
+    case 'benchmark':
+      return 'benchmark';
+    default:
+      return 'none';
+  }
+}
+
+function getEffectiveDurationMinutes(log: WorkoutLog): number {
+  const sec = log.metrics?.actualDurationSec;
+  if (typeof sec === 'number' && Number.isFinite(sec) && sec > 0) {
+    return sec / 60;
+  }
+  if (typeof log.durationMinutes === 'number' && Number.isFinite(log.durationMinutes) && log.durationMinutes > 0) {
+    return log.durationMinutes;
+  }
+  return 0;
+}
+
+/**
+ * Counts explicitly confirmed completed exercises (C) against all active planned exercises (T).
+ * Both skipped and unconfirmed exercises stay in T so partial completion is strictly proportional.
+ */
+export function getExerciseCompletionCounts(log: WorkoutLog): { completed: number; total: number } {
+  const plannedLen = Array.isArray(log.plannedExerciseIds) ? log.plannedExerciseIds.length : 0;
+
+  if (Array.isArray(log.performedExercises) && log.performedExercises.length > 0) {
+    let completed = 0;
+    let skipped = 0;
+    let unconfirmed = 0;
+
+    for (const row of log.performedExercises) {
+      if (row.status === 'completed') completed += 1;
+      else if (row.status === 'skipped') skipped += 1;
+      else if (row.status === 'unconfirmed') unconfirmed += 1;
+      // 'replaced' rows are superseded original slots and do not inflate T
+    }
+
+    const activeTotal = completed + skipped + unconfirmed;
+    return {
+      completed,
+      total: Math.max(activeTotal, plannedLen),
+    };
+  }
+
+  if (plannedLen > 0) {
+    const plannedSet = new Set(log.plannedExerciseIds);
+    const completedIds = Array.isArray(log.completedExerciseIds)
+      ? Array.from(new Set(log.completedExerciseIds)).filter(id => plannedSet.has(id))
+      : [];
+    return {
+      completed: completedIds.length,
+      total: plannedLen,
+    };
+  }
+
+  if (Array.isArray(log.completedExerciseIds) && log.completedExerciseIds.length > 0) {
+    const completed = new Set(log.completedExerciseIds).size;
+    const skipped = Array.isArray(log.skippedExerciseIds) ? new Set(log.skippedExerciseIds).size : 0;
+    return {
+      completed,
+      total: completed + skipped,
+    };
+  }
+
+  return { completed: 0, total: 0 };
+}
+
+/**
+ * Extracts planned Tata Mode duration tier (3 / 5 / 8 / 10 / 15 min) from workoutId or durationMinutes.
+ */
+export function extractTataModeDurationTier(log: WorkoutLog): 3 | 5 | 8 | 10 | 15 {
+  const match = (log.workoutId || '').match(/_(\d+)m_/);
+  if (match) {
+    const parsed = Number(match[1]);
+    if (parsed === 3 || parsed === 5 || parsed === 8 || parsed === 10 || parsed === 15) {
+      return parsed;
+    }
+  }
+  const dur = Math.round(getEffectiveDurationMinutes(log));
+  if (dur >= 14) return 15;
+  if (dur >= 10) return 10;
+  if (dur >= 8) return 8;
+  if (dur >= 5) return 5;
+  return 3;
+}
+
+// ----------------------------------------------------------------------------
+// Per-Log Raw XP Calculation (before daily caps)
+// ----------------------------------------------------------------------------
+
+function computeRunningRawXp(log: WorkoutLog, effectiveBase: number): number {
+  const isMicro = log.modeUsed === 'micro';
+  const actualKm =
+    typeof log.metrics?.actualDistanceKm === 'number' && log.metrics.actualDistanceKm > 0
+      ? log.metrics.actualDistanceKm
+      : 0;
+  const effectiveMin = getEffectiveDurationMinutes(log);
+  const fullKm = isMicro
+    ? 1.0
+    : clamp(
+        typeof log.metrics?.plannedDistanceKm === 'number' && log.metrics.plannedDistanceKm > 0
+          ? log.metrics.plannedDistanceKm
+          : 2.0,
+        1.5,
+        5.0
+      );
+  const fullMin = isMicro ? 10 : 20;
+  const minKm = 0.5;
+  const minMin = isMicro ? 5 : 10;
+
+  if (actualKm >= minKm || effectiveMin >= minMin) {
+    const kmRatio = actualKm > 0 ? clamp(actualKm / fullKm, 0, 1) : 0;
+    const timeRatio = effectiveMin > 0 ? clamp(effectiveMin / fullMin, 0, 1) : 0;
+    return Math.round(effectiveBase * Math.max(kmRatio, timeRatio));
+  }
+
+  return 0;
+}
+
+function computeWalkingRawXp(log: WorkoutLog, effectiveBase: number): number {
+  const isMicro = log.modeUsed === 'micro';
+  const actualSteps =
+    typeof log.metrics?.actualSteps === 'number' && log.metrics.actualSteps > 0
+      ? log.metrics.actualSteps
+      : 0;
+  const actualKm =
+    typeof log.metrics?.actualDistanceKm === 'number' && log.metrics.actualDistanceKm > 0
+      ? log.metrics.actualDistanceKm
+      : 0;
+  const effectiveMin = getEffectiveDurationMinutes(log);
+
+  const fullSteps = isMicro
+    ? 2500
+    : clamp(
+        typeof log.metrics?.plannedSteps === 'number' && log.metrics.plannedSteps > 0
+          ? log.metrics.plannedSteps
+          : 7000,
+        5000,
+        10000
+      );
+  const fullKm = isMicro ? 1.8 : 5.0;
+  const fullMin = isMicro ? 20 : 45;
+
+  const minSteps = isMicro ? 1000 : 2000;
+  const minKm = isMicro ? 0.7 : 1.5;
+  const minMin = isMicro ? 8 : 15;
+
+  if (actualSteps >= minSteps || actualKm >= minKm || effectiveMin >= minMin) {
+    const stepsRatio = actualSteps > 0 ? clamp(actualSteps / fullSteps, 0, 1) : 0;
+    const kmRatio = actualKm > 0 ? clamp(actualKm / fullKm, 0, 1) : 0;
+    const timeRatio = effectiveMin > 0 ? clamp(effectiveMin / fullMin, 0, 1) : 0;
+    return Math.round(effectiveBase * Math.max(stepsRatio, kmRatio, timeRatio));
+  }
+
+  return 0;
+}
+
+function computeActiveRecoveryRawXp(log: WorkoutLog, effectiveBase: number): number {
+  const { completed, total } = getExerciseCompletionCounts(log);
+  const effectiveMin = getEffectiveDurationMinutes(log);
+  const minMin = 5;
+  const fullMin = log.modeUsed === 'micro' ? 8 : 10;
+
+  if (total > 0) {
+    if (completed <= 0) return 0;
+    const ratio = clamp(completed / total, 0, 1);
+    return Math.round(effectiveBase * ratio);
+  }
+
+  if (effectiveMin < minMin) return 0;
+  const timeRatio = clamp(effectiveMin / fullMin, 0, 1);
+  return Math.round(effectiveBase * timeRatio);
+}
+
+/**
+ * Computes raw XP for a single WorkoutLog BEFORE daily caps / repetition limits.
+ * Returns `{ rawXp, isVerified, isPartialTata }`.
+ */
+export function computeRawWorkoutXp(log: WorkoutLog): {
+  bucket: XpActivityBucket;
+  rawXp: number;
+  isVerified: boolean;
+  isPartialTata: boolean;
+} {
+  // Rest days and skipped workouts always grant 0 XP
+  if (log.status !== 'completed') {
+    return { bucket: 'none', rawXp: 0, isVerified: false, isPartialTata: false };
+  }
+
+  const bucket = classifyWorkoutXpBucket(log);
+  if (bucket === 'none') {
+    return { bucket: 'none', rawXp: 0, isVerified: false, isPartialTata: false };
+  }
+
+  // Standalone Tata Mode session
+  if (bucket === 'tata_mode') {
+    const microStatus = deriveMicroCompletionStatus(log);
+    if (microStatus === 'unconfirmed') {
+      return { bucket, rawXp: 0, isVerified: false, isPartialTata: false };
+    }
+
+    const tier = extractTataModeDurationTier(log);
+    const fullXp = TATA_MODE_DURATION_XP[tier];
+    const { completed, total } = getExerciseCompletionCounts(log);
+
+    if (microStatus === 'full') {
+      return { bucket, rawXp: fullXp, isVerified: true, isPartialTata: false };
+    }
+
+    if (total <= 0 || completed <= 0) {
+      return { bucket, rawXp: 0, isVerified: false, isPartialTata: false };
+    }
+
+    const proportional = Math.round(fullXp * clamp(completed / total, 0, 1));
+    const cappedPartial = Math.min(Math.floor(fullXp * 0.5), proportional);
+    return {
+      bucket,
+      rawXp: Math.max(0, cappedPartial),
+      isVerified: cappedPartial > 0,
+      isPartialTata: true,
+    };
+  }
+
+  // Main workout (including inline modeUsed: 'micro' -> 50% of base category XP)
+  const baseCategoryXp = MAIN_ACTIVITY_BASE_XP[bucket];
+  const effectiveBase =
+    log.modeUsed === 'micro' ? Math.floor(baseCategoryXp * 0.5) : baseCategoryXp;
+  const { completed, total } = getExerciseCompletionCounts(log);
+
+  // Activities that may not have an exercise checklist (running, walking, active recovery)
+  if (log.type === 'running') {
+    const metricXp = computeRunningRawXp(log, effectiveBase);
+    if (metricXp > 0) {
+      return { bucket, rawXp: metricXp, isVerified: true, isPartialTata: false };
+    }
+    if (total > 0 && completed > 0) {
+      const exXp = Math.round(effectiveBase * clamp(completed / total, 0, 1));
+      return { bucket, rawXp: exXp, isVerified: exXp > 0, isPartialTata: false };
+    }
+    return { bucket, rawXp: 0, isVerified: false, isPartialTata: false };
+  }
+
+  if (log.type === 'walking_challenge') {
+    const metricXp = computeWalkingRawXp(log, effectiveBase);
+    if (metricXp > 0) {
+      return { bucket, rawXp: metricXp, isVerified: true, isPartialTata: false };
+    }
+    if (total > 0 && completed > 0) {
+      const exXp = Math.round(effectiveBase * clamp(completed / total, 0, 1));
+      return { bucket, rawXp: exXp, isVerified: exXp > 0, isPartialTata: false };
+    }
+    return { bucket, rawXp: 0, isVerified: false, isPartialTata: false };
+  }
+
+  if (log.type === 'recovery_choice') {
+    const recXp = computeActiveRecoveryRawXp(log, effectiveBase);
+    return { bucket, rawXp: recXp, isVerified: recXp > 0, isPartialTata: false };
+  }
+
+  if (log.type === 'benchmark') {
+    if (total > 0) {
+      if (completed <= 0) {
+        return { bucket, rawXp: 0, isVerified: false, isPartialTata: false };
+      }
+      const exXp = Math.round(effectiveBase * clamp(completed / total, 0, 1));
+      return { bucket, rawXp: exXp, isVerified: exXp > 0, isPartialTata: false };
+    }
+    const confirmedDuration = getEffectiveDurationMinutes(log) > 0 || log.sessionConfirmedWithoutExerciseTracking === true;
+    return {
+      bucket,
+      rawXp: confirmedDuration ? effectiveBase : 0,
+      isVerified: confirmedDuration,
+      isPartialTata: false,
+    };
+  }
+
+  // Exercise-based main workouts (strength, mobility, movement skills, tabata)
+  if (total > 0) {
+    if (completed <= 0) {
+      // Unconfirmed or 0 completed exercises -> 0 XP
+      return { bucket, rawXp: 0, isVerified: false, isPartialTata: false };
+    }
+    const xp = completed >= total ? effectiveBase : Math.round(effectiveBase * clamp(completed / total, 0, 1));
+    return { bucket, rawXp: xp, isVerified: xp > 0, isPartialTata: false };
+  }
+
+  // Fallback for session explicitly confirmed without exercise list only when duration is recorded
+  if (log.sessionConfirmedWithoutExerciseTracking === true && getEffectiveDurationMinutes(log) >= 5) {
+    return { bucket, rawXp: effectiveBase, isVerified: true, isPartialTata: false };
+  }
+
+  return { bucket, rawXp: 0, isVerified: false, isPartialTata: false };
+}
+
+// ----------------------------------------------------------------------------
+// Legacy Baseline Initialization & Full Deterministic Reconciliation
+// ----------------------------------------------------------------------------
+
+/**
+ * Simple one-time baseline preservation for existing users:
+ * - Preserves current `progression.xp` as `xpBaseline`
+ * - Marks existing logs in `xpLegacyLogKeys` so they stay in history without retroactive XP
+ * - Idempotent: calling again when `xpBaseline` is already defined is a no-op
+ */
+export interface XpReconcileOptions {
+  /** Event keys (dateKey__workoutId) to exclude when lazily initializing legacy baseline on first run. */
+  excludeLogKeysFromLegacyBaseline?: string[];
+}
+
+export function ensureXpBaselineInitialized(
+  progression: UserProgression,
+  existingLogs: WorkoutLog[],
+  options?: XpReconcileOptions
+): { xpBaseline: number; xpLegacyLogKeys: string[] } {
+  if (typeof progression.xpBaseline === 'number' && Number.isFinite(progression.xpBaseline)) {
+    return {
+      xpBaseline: Math.max(0, Math.floor(progression.xpBaseline)),
+      xpLegacyLogKeys: Array.from(new Set(progression.xpLegacyLogKeys || [])),
+    };
+  }
+
+  const excluded = new Set(options?.excludeLogKeysFromLegacyBaseline || []);
+  const baseline = Math.max(0, Math.floor(progression.xp || 0));
+  const legacyKeys = Array.from(
+    new Set(existingLogs.map(getWorkoutLogKey).filter(key => !excluded.has(key)))
+  );
+  return {
+    xpBaseline: baseline,
+    xpLegacyLogKeys: legacyKeys,
+  };
+}
+
+function getIsoWeekEndDateKey(weekId: string): string {
+  // Parse YYYY-Www -> Sunday of that ISO week (UTC safe)
+  const match = weekId.match(/^(\d{4})-W(\d{2})$/);
+  if (!match) return '2099-12-31';
+  const year = Number(match[1]);
+  const week = Number(match[2]);
+  const jan4 = new Date(Date.UTC(year, 0, 4));
+  const jan4Day = (jan4.getUTCDay() + 6) % 7; // 0 = Mon
+  const week1Mon = new Date(jan4.getTime() - jan4Day * 86400000);
+  const sunday = new Date(week1Mon.getTime() + ((week - 1) * 7 + 6) * 86400000);
+  return sunday.toISOString().slice(0, 10);
+}
+
+/**
+ * Deterministic, idempotent XP Engine Lite reconciliation.
+ *
+ * - Deduplicates logs by stable event key (`dateKey__workoutId`).
+ * - Never awards retroactive XP to logs in `xpLegacyLogKeys`.
+ * - Enforces daily caps: max 1 main strength workout/day, max 220 XP/day main, max 90 XP/day Tata Mode.
+ * - Enforces Tata Mode same-category diminishing returns (100% / 50% / 0%) & max 1 partial/category/day.
+ * - Awards ISO weekly Consistency (+80 XP, >=3 A/B/C days) and Balance (+60 XP, >=3/5 domains) once per week.
+ * - Re-saving, editing, moving, or deleting logs automatically recalculates the exact XP total.
+ */
+export function computeXpReconciliation(
+  progression: UserProgression,
+  workoutLogs: WorkoutLog[],
+  options?: XpReconcileOptions
+): XpReconciliationResult {
+  const { xpBaseline, xpLegacyLogKeys } = ensureXpBaselineInitialized(
+    progression,
+    workoutLogs,
+    options
+  );
+  const legacyKeySet = new Set(xpLegacyLogKeys);
+
+  // Deduplicate logs by unique log key (prevents duplicate saves/syncs from double-counting)
+  const uniqueLogsMap = new Map<string, WorkoutLog>();
+  for (const log of workoutLogs) {
+    if (!log || !log.dateKey || !log.workoutId) continue;
+    uniqueLogsMap.set(getWorkoutLogKey(log), log);
+  }
+  const uniqueLogs = Array.from(uniqueLogsMap.values());
+
+  // Group non-legacy logs by dateKey for daily caps
+  const logsByDate = new Map<string, WorkoutLog[]>();
+  for (const log of uniqueLogs) {
+    const key = getWorkoutLogKey(log);
+    if (legacyKeySet.has(key)) continue;
+    const list = logsByDate.get(log.dateKey) || [];
+    list.push(log);
+    logsByDate.set(log.dateKey, list);
+  }
+
+  const xpLedger: Record<string, number> = {};
+  const breakdown: XpEventBreakdown[] = [];
+
+  // Process each day deterministically
+  const sortedDates = Array.from(logsByDate.keys()).sort();
+  for (const dateKey of sortedDates) {
+    const dayLogs = (logsByDate.get(dateKey) || []).slice().sort((a, b) => {
+      const timeCmp = (a.completedAt || '').localeCompare(b.completedAt || '');
+      if (timeCmp !== 0) return timeCmp;
+      return getWorkoutLogKey(a).localeCompare(getWorkoutLogKey(b));
+    });
+
+    let remainingMainCap = DAILY_MAIN_XP_CAP;
+    let strengthWorkoutsAwardedToday = 0;
+    let remainingTataCap = DAILY_TATA_MODE_XP_CAP;
+    const tataCategoryCount = new Map<string, number>();
+    const tataCategoryPartialUsed = new Set<string>();
+
+    for (const log of dayLogs) {
+      const eventId = getActivityXpEventId(log);
+      const { bucket, rawXp, isVerified, isPartialTata } = computeRawWorkoutXp(log);
+
+      if (!isVerified || rawXp <= 0) {
+        continue;
+      }
+
+      if (bucket === 'tata_mode') {
+        const category = parseTataModeCategoryFromWorkoutId(log.workoutId) || log.type || 'general';
+        const slotIndex = tataCategoryCount.get(category) || 0;
+        tataCategoryCount.set(category, slotIndex + 1);
+
+        let categoryMultiplier = 0;
+        if (slotIndex === 0) categoryMultiplier = 1.0;
+        else if (slotIndex === 1) categoryMultiplier = 0.5;
+        else categoryMultiplier = 0;
+
+        if (isPartialTata && tataCategoryPartialUsed.has(category)) {
+          // Max 1 partial session per category per day gets XP; still consumed a slot above
+          continue;
+        }
+
+        const afterRepeat = Math.floor(rawXp * categoryMultiplier);
+        const awarded = Math.min(afterRepeat, remainingTataCap);
+
+        if (awarded > 0) {
+          remainingTataCap -= awarded;
+          if (isPartialTata) {
+            tataCategoryPartialUsed.add(category);
+          }
+          xpLedger[eventId] = awarded;
+          breakdown.push({
+            eventId,
+            kind: 'activity',
+            xp: awarded,
+            dateKey,
+            bucket,
+          });
+        }
+        continue;
+      }
+
+      // Main workout daily caps
+      if (bucket === 'strength') {
+        if (strengthWorkoutsAwardedToday >= DAILY_MAX_STRENGTH_WORKOUTS_FOR_XP) {
+          continue;
+        }
+      }
+
+      const awarded = Math.min(rawXp, remainingMainCap);
+      if (awarded > 0) {
+        remainingMainCap -= awarded;
+        if (bucket === 'strength') {
+          strengthWorkoutsAwardedToday += 1;
+        }
+        xpLedger[eventId] = awarded;
+        breakdown.push({
+          eventId,
+          kind: 'activity',
+          xp: awarded,
+          dateKey,
+          bucket,
+        });
+      }
+    }
+  }
+
+  // Weekly bonuses (ISO weeks in Europe/Zagreb)
+  // Only evaluate ISO weeks that have at least 1 non-legacy verified workout
+  // so legacy historical weeks never retroactively dump bonus XP on top of xpBaseline.
+  const activeNonLegacyWeeks = new Set<string>();
+  const logsByWeek = new Map<string, WorkoutLog[]>();
+
+  for (const log of uniqueLogs) {
+    if (log.status !== 'completed') continue;
+    const weekId = getZagrebWeekId(log.dateKey);
+    const list = logsByWeek.get(weekId) || [];
+    list.push(log);
+    logsByWeek.set(weekId, list);
+
+    if (!legacyKeySet.has(getWorkoutLogKey(log))) {
+      const { isVerified } = computeRawWorkoutXp(log);
+      if (isVerified) {
+        activeNonLegacyWeeks.add(weekId);
+      }
+    }
+  }
+
+  const sortedWeeks = Array.from(activeNonLegacyWeeks).sort();
+  for (const weekId of sortedWeeks) {
+    const weekLogs = logsByWeek.get(weekId) || [];
+    const weekEndDateKey = getIsoWeekEndDateKey(weekId);
+
+    // 1. Consistency Bonus (+80 XP): >= 3 verified main A/B/C workouts on different days
+    const abcDates = new Set<string>();
+    const coveredDomains = new Set<DevelopmentDomain>();
+
+    for (const log of weekLogs) {
+      const { isVerified } = computeRawWorkoutXp(log);
+      if (!isVerified) continue;
+
+      if (!isStandaloneTataModeLog(log) && CONSISTENCY_ELIGIBLE_TYPES.has(log.type)) {
+        abcDates.add(log.dateKey);
+      }
+
+      // 2. Balance Bonus (+60 XP): >= 3 of 5 development pillars via Training Balance Engine
+      const analyzed = analyzeCompletedLogExecution(log, weekEndDateKey);
+      if (analyzed) {
+        for (const domain of analyzed.activeDomains) {
+          coveredDomains.add(domain);
+        }
+      }
+    }
+
+    if (abcDates.size >= WEEKLY_CONSISTENCY_REQUIRED_DAYS) {
+      const eventId = getWeeklyConsistencyEventId(weekId);
+      xpLedger[eventId] = WEEKLY_CONSISTENCY_BONUS_XP;
+      breakdown.push({
+        eventId,
+        kind: 'weekly_consistency',
+        xp: WEEKLY_CONSISTENCY_BONUS_XP,
+        weekId,
+      });
+    }
+
+    if (coveredDomains.size >= WEEKLY_BALANCE_REQUIRED_DOMAINS) {
+      const eventId = getWeeklyBalanceEventId(weekId);
+      xpLedger[eventId] = WEEKLY_BALANCE_BONUS_XP;
+      breakdown.push({
+        eventId,
+        kind: 'weekly_balance',
+        xp: WEEKLY_BALANCE_BONUS_XP,
+        weekId,
+      });
+    }
+  }
+
+  const earnedLedgerXp = Object.values(xpLedger).reduce((sum, val) => sum + val, 0);
+  const totalXp = Math.max(0, xpBaseline + earnedLedgerXp);
+  const levelInfo = getLevelInfo(totalXp);
+
+  return {
+    xpBaseline,
+    xpLegacyLogKeys,
+    xpLedger,
+    earnedLedgerXp,
+    totalXp,
+    levelInfo,
+    breakdown,
+  };
+}
+
+/**
+ * Applies XP Engine Lite reconciliation to a UserProgression snapshot.
+ * Returns the updated progression plus the exact XP delta caused by this reconciliation.
+ */
+export function applyXpReconciliation(
+  progression: UserProgression,
+  workoutLogs: WorkoutLog[],
+  options?: XpReconcileOptions
+): {
+  updatedProgression: UserProgression;
+  xpDelta: number;
+  reconciliation: XpReconciliationResult;
+} {
+  const prevXp = Math.max(0, Math.floor(progression.xp || 0));
+  const reconciliation = computeXpReconciliation(progression, workoutLogs, options);
+
+  const updatedProgression: UserProgression = {
+    ...progression,
+    xp: reconciliation.totalXp,
+    xpBaseline: reconciliation.xpBaseline,
+    xpLedger: reconciliation.xpLedger,
+    xpLegacyLogKeys: reconciliation.xpLegacyLogKeys,
+  };
+
+  return {
+    updatedProgression,
+    xpDelta: reconciliation.totalXp - prevXp,
+    reconciliation,
+  };
+}

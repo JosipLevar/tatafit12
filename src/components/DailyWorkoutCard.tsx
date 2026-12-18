@@ -340,7 +340,7 @@ export const DailyWorkoutCard: React.FC<DailyWorkoutCardProps> = ({
               <Trophy className="w-5 h-5 text-amber-300 shrink-0" />
               <div className="min-w-0">
                 <span className="text-xs font-extrabold text-amber-300 block">
-                  Mjesečni Benchmark Dan · +225 XP
+                  Mjesečni Benchmark Dan · +120 XP
                 </span>
                 <p className="text-[11px] text-slate-300 mt-0.5">
                   {recordedBenchCount === 4
@@ -737,8 +737,8 @@ export const DailyWorkoutCard: React.FC<DailyWorkoutCardProps> = ({
                     exerciseReps.bench_max_pushups,
                     exerciseReps.bench_upper_back_hold,
                   ].filter(v => (v || 0) > 0).length === 4
-                    ? 'Pregledaj & Spremi Benchmark (+225 XP)'
-                    : 'Završi Benchmark & Spremi (+225 XP)'}
+                    ? 'Pregledaj & Spremi Benchmark (+120 XP)'
+                    : 'Završi Benchmark & Spremi (+120 XP)'}
                 </span>
               </button>
             ) : (
@@ -765,10 +765,10 @@ export const DailyWorkoutCard: React.FC<DailyWorkoutCardProps> = ({
                   <button
                     onClick={onLogRestDay}
                     className="flex-1 min-h-[44px] px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 hover:border-emerald-500/40 text-slate-300 hover:text-emerald-300 font-bold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                    title="Zabilježi dan odmora – čuva niz (streak) i nagrađuje s +25 XP!"
+                    title="Zabilježi dan odmora – čuva niz (streak) bez forsiranja!"
                   >
                     <HeartPulse className="w-4 h-4 text-emerald-400 shrink-0" />
-                    <span>Pametan Odmor (+25 XP)</span>
+                    <span>Pametan Odmor (čuva niz)</span>
                   </button>
                 )}
 
@@ -809,7 +809,7 @@ export const DailyWorkoutCard: React.FC<DailyWorkoutCardProps> = ({
             </ul>
 
             <div className="p-2.5 rounded-xl bg-emerald-950/30 border border-emerald-500/30 text-[11px] text-emerald-300 leading-normal">
-              <strong>Bolja opcija:</strong> Ako si umoran, klikni <strong>"Pametan Odmor"</strong> — čuva niz i donosi +25 XP.
+              <strong>Bolja opcija:</strong> Ako si umoran, klikni <strong>"Pametan Odmor"</strong> — čuva niz bez forsiranja.
             </div>
 
             <div className="flex items-center gap-2 pt-1">

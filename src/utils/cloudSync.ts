@@ -32,6 +32,7 @@ import {
   makeSafeLogDocId,
   sanitizeWorkoutLogForFirestore,
 } from './workoutLogSanitizer';
+import { applyXpReconciliation } from './xpEngine';
 
 export {
   deserializeWorkoutLogFromFirestore,
@@ -103,7 +104,20 @@ export function sanitizeProgressionForFirestore(prog: UserProgression): Record<s
     .filter(id => ALL_VALID_EQUIPMENT_IDS.has(id))
     .slice(0, 20);
 
-  return {
+  const xpLegacyLogKeys = Array.from(
+    new Set(
+      (prog.xpLegacyLogKeys || []).filter(
+        (k): k is string => typeof k === 'string' && k.length > 0 && k.length <= 160
+      )
+    )
+  ).slice(0, 500);
+
+  const xpLedgerEntries = Object.entries(prog.xpLedger || {})
+    .filter(([k, v]) => typeof k === 'string' && k.length > 0 && k.length <= 180 && typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1000)
+    .slice(0, 1000);
+  const xpLedger = Object.fromEntries(xpLedgerEntries);
+
+  const sanitized: Record<string, unknown> = {
     calisthenicsLevel: clampNum(prog.calisthenicsLevel, 1, 100, 1),
     runningLevel: clampNum(prog.runningLevel, 1, 100, 1),
     runningDistanceKm: clampNum(prog.runningDistanceKm, 0, 100, 1),
@@ -133,6 +147,18 @@ export function sanitizeProgressionForFirestore(prog: UserProgression): Record<s
     equipmentInventory,
     preferences,
   };
+
+  if (typeof prog.xpBaseline === 'number' && Number.isFinite(prog.xpBaseline)) {
+    sanitized.xpBaseline = clampNum(prog.xpBaseline, 0, 10000000, 0);
+  }
+  if (Object.keys(xpLedger).length > 0 || prog.xpLedger !== undefined) {
+    sanitized.xpLedger = xpLedger;
+  }
+  if (xpLegacyLogKeys.length > 0 || prog.xpLegacyLogKeys !== undefined) {
+    sanitized.xpLegacyLogKeys = xpLegacyLogKeys;
+  }
+
+  return sanitized;
 }
 
 export function sanitizeTodayStateForFirestore(ts: TodayState): Record<string, unknown> {
@@ -229,15 +255,20 @@ export function mergeCloudAndLocalData(
   localToday: TodayState,
   cloudProgression: Partial<UserProgression> | null,
   cloudLogs: WorkoutLog[],
-  cloudToday: Partial<TodayState> | null
+  cloudToday: Partial<TodayState> | null,
+  options?: { authoritativeCloudLogs?: boolean }
 ): {
   progression: UserProgression;
   workoutLogs: WorkoutLog[];
   todayState: TodayState;
 } {
   const logMap = new Map<string, WorkoutLog>();
-  localLogs.forEach(l => logMap.set(`${l.dateKey}_${l.workoutId}`, l));
-  cloudLogs.forEach(l => logMap.set(`${l.dateKey}_${l.workoutId}`, l));
+  if (options?.authoritativeCloudLogs) {
+    cloudLogs.forEach(l => logMap.set(`${l.dateKey}_${l.workoutId}`, l));
+  } else {
+    localLogs.forEach(l => logMap.set(`${l.dateKey}_${l.workoutId}`, l));
+    cloudLogs.forEach(l => logMap.set(`${l.dateKey}_${l.workoutId}`, l));
+  }
   const mergedLogs = Array.from(logMap.values()).sort((a, b) => b.dateKey.localeCompare(a.dateKey));
 
   const cp = cloudProgression || {};
@@ -276,7 +307,24 @@ export function mergeCloudAndLocalData(
     ? { ...localProgression, ...cp }
     : { ...cp, ...localProgression };
 
-  const mergedProg: UserProgression = {
+  const mergedXpBaseline =
+    typeof cp.xpBaseline === 'number' && Number.isFinite(cp.xpBaseline)
+      ? cp.xpBaseline
+      : typeof localProgression.xpBaseline === 'number' && Number.isFinite(localProgression.xpBaseline)
+      ? localProgression.xpBaseline
+      : undefined;
+
+  const mergedLegacyKeys =
+    cp.xpLegacyLogKeys || localProgression.xpLegacyLogKeys
+      ? Array.from(
+          new Set([
+            ...(localProgression.xpLegacyLogKeys || []),
+            ...(cp.xpLegacyLogKeys || []),
+          ])
+        )
+      : undefined;
+
+  const rawMergedProg: UserProgression = {
     ...baseMerged,
     lastCompletedDate: mergedLastCompletedDate,
     totalWorkoutsCompleted: Math.max(
@@ -291,7 +339,11 @@ export function mergeCloudAndLocalData(
     ),
     currentStreak: reconciledCurrentStreak,
     bestStreak: reconciledBestStreak,
-    xp: Math.max(localProgression.xp || 0, cp.xp || 0),
+    xp: mergedXpBaseline !== undefined
+      ? Math.max(0, localProgression.xp || 0)
+      : Math.max(localProgression.xp || 0, cp.xp || 0),
+    ...(mergedXpBaseline !== undefined ? { xpBaseline: mergedXpBaseline } : {}),
+    ...(mergedLegacyKeys !== undefined ? { xpLegacyLogKeys: mergedLegacyKeys } : {}),
     spentXp: Math.max(localProgression.spentXp || 0, cp.spentXp || 0),
     backRehabCount: Math.max(
       localProgression.backRehabCount || 0,
@@ -336,6 +388,9 @@ export function mergeCloudAndLocalData(
           backInjuryAwareness: true,
         },
   };
+
+  // Reconcile XP deterministically from merged workouts (prevents duplicate XP on repeated sync)
+  const { updatedProgression: mergedProg } = applyXpReconciliation(rawMergedProg, mergedLogs);
 
   const currentZagrebDate = getZagrebDateString();
   const mergedToday = mergeTodayStatesSafely(
@@ -430,16 +485,30 @@ export async function saveWorkoutLogToCloud(
           painRating: safeLog.painRating,
           difficultyFeedback: safeLog.difficultyFeedback,
           userNotes: safeLog.userNotes,
+          completedExerciseIds: safeLog.completedExerciseIds,
           updatedAt: serverTimestamp(),
         };
         if (safeLog.challengeRepsCompleted !== undefined) {
           patch.challengeRepsCompleted = safeLog.challengeRepsCompleted;
+        }
+        if (safeLog.modeUsed !== undefined) {
+          patch.modeUsed = safeLog.modeUsed;
         }
         if (safeLog.rpe !== undefined) {
           patch.rpe = safeLog.rpe;
         }
         if (safeLog.metrics !== undefined) {
           patch.metrics = safeLog.metrics;
+        }
+        if (safeLog.performedExercises !== undefined) {
+          patch.performedExercises = safeLog.performedExercises;
+        }
+        if (safeLog.skippedExerciseIds !== undefined) {
+          patch.skippedExerciseIds = safeLog.skippedExerciseIds;
+        }
+        if (safeLog.sessionConfirmedWithoutExerciseTracking !== undefined) {
+          patch.sessionConfirmedWithoutExerciseTracking =
+            safeLog.sessionConfirmedWithoutExerciseTracking;
         }
         await updateDoc(logRef, patch);
       }

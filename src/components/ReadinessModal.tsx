@@ -135,7 +135,7 @@ export const ReadinessModal: React.FC<ReadinessModalProps> = ({
         recommendedSplit: true,
         recommendationReason:
           jointPain === 'severe' || jointPain === 'moderate'
-            ? 'Osjetljivost u zglobovima ili leđima: Prioritet je lagana dekompresija ili pametan odmor (+25 XP) bez forsiranja.'
+            ? 'Osjetljivost u zglobovima ili leđima: Prioritet je lagana dekompresija ili pametan odmor bez forsiranja.'
             : `Samo ${selectedBucket.label} sna u zadnja 24h uz iscrpljenost: Fokus na oporavak, Micro režim ili pametan odmor bez stresa na živčani sustav.`,
         isVolumeReduced: true,
         volumeReductionPercentage: 50,

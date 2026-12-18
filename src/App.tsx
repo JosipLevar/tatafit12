@@ -67,6 +67,7 @@ import {
   setActiveProfileSession,
   clearActiveProfileSession,
   getProfileToken,
+  setCloudPrimaryActive,
   TodayState
 } from './utils/storage';
 import { 
@@ -76,6 +77,7 @@ import {
   recordBenchmarkResult,
   reconcileProgressionAfterLogMove
 } from './utils/progressionEngine';
+import { applyXpReconciliation, getWorkoutLogKey } from './utils/xpEngine';
 import { getEffectiveDailyTarget, getWorkoutDurationInfo, transformExerciseForMode } from './utils/exerciseTarget';
 import { computeBenchmarkScaling } from './utils/benchmarkProgression';
 import { analyzeLoadAndJointReaction } from './utils/loadMonitor';
@@ -96,6 +98,9 @@ function postProfileData(
     removedLogKeys?: string[];
   }
 ) {
+  if (auth.currentUser?.emailVerified) {
+    return Promise.resolve();
+  }
   const token = getProfileToken(profileId);
   return fetch('/api/user-data', {
     method: 'POST',
@@ -307,6 +312,9 @@ function TataFitDashboard({
   useEffect(() => {
     if (!authReady) return;
 
+    const isCloudPrimary = Boolean(firebaseUser && firebaseUser.emailVerified);
+    setCloudPrimaryActive(isCloudPrimary);
+
     if (!firebaseUser || !firebaseUser.emailVerified) {
       syncUserDataWithServer(profileId).then(res => {
         if (res.authInvalid) {
@@ -364,15 +372,20 @@ function TataFitDashboard({
           },
           cloudLogs => {
             if (cancelled) return;
+            const prevLocalProg = loadProgression(profileId);
             const liveMerged = mergeCloudAndLocalData(
-              loadProgression(profileId),
+              prevLocalProg,
               loadWorkoutLogs(profileId),
               loadTodayState(getZagrebDateString(), profileId),
               null,
               cloudLogs,
-              null
+              null,
+              { authoritativeCloudLogs: true }
             );
             applyMergedStateLocally(liveMerged);
+            if (liveMerged.progression.xp !== prevLocalProg.xp) {
+              scheduleCloudProfileSave(liveMerged.progression, liveMerged.todayState, false);
+            }
           }
         );
       })
@@ -1191,14 +1204,20 @@ function TataFitDashboard({
     }
 
     if (isUpdatingExistingCompleted) {
+      const reconciled = applyXpReconciliation(progression, updatedLogs);
+      setProgression(reconciled.updatedProgression);
+      saveProgression(reconciled.updatedProgression, profileId);
+
       postProfileData(profileId, {
-        progression,
+        progression: reconciled.updatedProgression,
         workoutLogs: updatedLogs,
         todayState: nextTodayState,
       });
       if (firebaseUser) {
-        saveProfileToCloud(firebaseUser, progression, nextTodayState)
-          .then(() => saveWorkoutLogToCloud(firebaseUser, newLog, progression, nextTodayState))
+        saveProfileToCloud(firebaseUser, reconciled.updatedProgression, nextTodayState)
+          .then(() =>
+            saveWorkoutLogToCloud(firebaseUser, newLog, reconciled.updatedProgression, nextTodayState)
+          )
           .catch(err => console.warn('Cloud sync warning:', err));
       }
       setCalendarCompletionTarget(null);
@@ -1474,21 +1493,34 @@ function TataFitDashboard({
   );
 
   // Save standalone Tata Mode micro-session directly into WorkoutLog v2 + cloud sync
-  // WITHOUT mutating legacy XP/progression or shifting the A/B/C/D strength queue.
+  // and reconcile XP Engine Lite WITHOUT shifting the A/B/C/D strength queue.
   const handleSaveTataModeLog = (microLog: WorkoutLog) => {
     const updatedLogs = saveWorkoutLog(microLog, profileId);
     setWorkoutLogs(updatedLogs);
 
+    const reconciled = applyXpReconciliation(progression, updatedLogs, {
+      excludeLogKeysFromLegacyBaseline: [getWorkoutLogKey(microLog)],
+    });
+    setProgression(reconciled.updatedProgression);
+    saveProgression(reconciled.updatedProgression, profileId);
+
     postProfileData(profileId, {
-      progression,
+      progression: reconciled.updatedProgression,
       workoutLogs: updatedLogs,
       todayState: todayStateRef.current,
     });
 
     if (firebaseUser) {
-      saveWorkoutLogToCloud(firebaseUser, microLog, progression, todayStateRef.current).catch(err =>
-        console.warn('Cloud Tata Mode sync warning:', err)
-      );
+      saveProfileToCloud(firebaseUser, reconciled.updatedProgression, todayStateRef.current)
+        .then(() =>
+          saveWorkoutLogToCloud(
+            firebaseUser,
+            microLog,
+            reconciled.updatedProgression,
+            todayStateRef.current
+          )
+        )
+        .catch(err => console.warn('Cloud Tata Mode sync warning:', err));
     }
   };
 

@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Flame, Clock, Zap, Info, Cloud, Lock } from 'lucide-react';
 import { getTimeUntilZagrebMidnight } from '../utils/dateUtils';
+import { getLevelInfo } from '../utils/xpEngine';
 import { DailyReadiness, ProfileId, UserProgression } from '../types/workout';
 
 interface HeaderProps {
@@ -36,6 +37,7 @@ export const Header: React.FC<HeaderProps> = ({
 
   const availableXp = Math.max(0, progression.xp - (progression.spentXp || 0));
   const spentXp = progression.spentXp || 0;
+  const levelInfo = getLevelInfo(progression.xp);
 
   const zoneMeta = !todayReadiness
     ? {
@@ -106,18 +108,25 @@ export const Header: React.FC<HeaderProps> = ({
           {onOpenXpStore ? (
             <button
               onClick={onOpenXpStore}
-              className="flex items-center gap-1 px-2.5 py-1.5 min-h-[36px] rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-300 hover:bg-amber-500/25 transition-all text-xs font-mono font-bold cursor-pointer"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 min-h-[36px] rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-300 hover:bg-amber-500/25 transition-all text-xs font-mono font-bold cursor-pointer"
               title={
                 spentXp > 0
-                  ? `Dostupno za Shop: ${availableXp} XP (Ukupno zarađeno: ${progression.xp} XP · Potrošeno: ${spentXp} XP)`
-                  : `Otvori Trgovinu Nagrada (${availableXp} XP)`
+                  ? `Level ${levelInfo.level} (${levelInfo.xpIntoLevel}/${levelInfo.xpRequiredForNextLevel} XP) · Dostupno za Shop: ${availableXp} XP (Ukupno: ${progression.xp} XP · Potrošeno: ${spentXp} XP)`
+                  : `Level ${levelInfo.level} (${levelInfo.xpIntoLevel}/${levelInfo.xpRequiredForNextLevel} XP) · Otvori Trgovinu Nagrada (${availableXp} XP)`
               }
             >
+              <span className="text-[10px] font-sans font-extrabold px-1.5 py-0.5 rounded-md bg-amber-400/20 text-amber-200">
+                Lv.{levelInfo.level}
+              </span>
               <Zap className="w-3.5 h-3.5 fill-amber-400 text-amber-400 shrink-0" />
               <span>{availableXp}</span>
             </button>
           ) : (
-            <div className="flex items-center gap-1 px-2 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-emerald-400 font-mono text-xs font-medium">
+            <div
+              className="flex items-center gap-1.5 px-2 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-emerald-400 font-mono text-xs font-medium"
+              title={`Level ${levelInfo.level} (${levelInfo.xpIntoLevel}/${levelInfo.xpRequiredForNextLevel} XP)`}
+            >
+              <span className="text-[10px] font-sans font-bold text-slate-300">Lv.{levelInfo.level}</span>
               <Zap className="w-3 h-3 fill-emerald-400 shrink-0" />
               <span>{progression.xp}</span>
             </div>

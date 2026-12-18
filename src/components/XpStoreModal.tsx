@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { 
   X, 
   Coins, 
@@ -16,6 +16,7 @@ import {
 import { XpReward, UserProgression } from '../types/workout';
 import { XP_REWARDS } from '../data/rewards';
 import { redeemXpReward } from '../utils/progressionEngine';
+import { getLevelInfo } from '../utils/xpEngine';
 
 interface XpStoreModalProps {
   isOpen: boolean;
@@ -32,12 +33,15 @@ export const XpStoreModal: React.FC<XpStoreModalProps> = ({
 }) => {
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [isRedeeming, setIsRedeeming] = useState<boolean>(false);
+  const redeemLockRef = useRef<boolean>(false);
 
   if (!isOpen) return null;
 
   const totalXp = progression.xp;
   const spentXp = progression.spentXp || 0;
   const availableXp = Math.max(0, totalXp - spentXp);
+  const levelInfo = getLevelInfo(totalXp);
 
   const getIconComponent = (iconName: string) => {
     switch (iconName) {
@@ -52,17 +56,26 @@ export const XpStoreModal: React.FC<XpStoreModalProps> = ({
   };
 
   const handleRedeem = (reward: XpReward) => {
+    if (redeemLockRef.current || isRedeeming) return;
+    redeemLockRef.current = true;
+    setIsRedeeming(true);
     setErrorMessage(null);
     setSuccessMessage(null);
 
     const result = redeemXpReward(reward.id, reward.xpCost, progression);
     if (!result.success) {
       setErrorMessage(result.error || 'Nema dovoljno XP bodova!');
+      redeemLockRef.current = false;
+      setIsRedeeming(false);
       return;
     }
 
     onUpdateProgression(result.updatedProgression);
-    setSuccessMessage(`Uspješno otključano: "${reward.title}"! 🎉`);
+    setSuccessMessage(`Uspješno otključano: "${reward.title}"!`);
+    setTimeout(() => {
+      redeemLockRef.current = false;
+      setIsRedeeming(false);
+    }, 350);
     setTimeout(() => {
       setSuccessMessage(null);
     }, 4000);
@@ -94,20 +107,42 @@ export const XpStoreModal: React.FC<XpStoreModalProps> = ({
         </div>
 
         {/* Balance Card */}
-        <div className="bg-gradient-to-r from-amber-500/10 via-amber-600/5 to-slate-800/40 border border-amber-500/20 rounded-2xl p-4 mb-6 flex items-center justify-between">
-          <div>
-            <span className="text-xs text-slate-400 block font-medium">Tvoj raspoloživi balans:</span>
-            <div className="flex items-baseline gap-2">
-              <span className="text-3xl font-extrabold text-amber-400 font-mono">{availableXp}</span>
-              <span className="text-xs font-semibold text-amber-500/80">XP bodova</span>
+        <div className="bg-gradient-to-r from-amber-500/10 via-amber-600/5 to-slate-800/40 border border-amber-500/20 rounded-2xl p-4 mb-6 space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <span className="text-xs text-slate-400 block font-medium">Tvoj raspoloživi balans:</span>
+              <div className="flex items-baseline gap-2">
+                <span className="text-3xl font-extrabold text-amber-400 font-mono">{availableXp}</span>
+                <span className="text-xs font-semibold text-amber-500/80">XP bodova</span>
+              </div>
+              <span className="text-[11px] text-slate-400">Ukupno zarađeno: {totalXp} XP · Potrošeno: {spentXp} XP</span>
             </div>
-            <span className="text-[11px] text-slate-400">Ukupno zarađeno: {totalXp} XP · Potrošeno: {spentXp} XP</span>
+
+            <div className="text-right space-y-1.5">
+              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-amber-500/15 border border-amber-500/30 text-xs font-bold text-amber-300">
+                <span>Level {levelInfo.level}</span>
+              </div>
+              <div className="block">
+                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-slate-800/80 border border-slate-700 text-xs font-medium text-slate-300">
+                  <Moon className="w-3.5 h-3.5 text-indigo-400" />
+                  <span>Freezova: <strong className="text-white">{progression.streakFreezes}</strong></span>
+                </div>
+              </div>
+            </div>
           </div>
 
-          <div className="text-right">
-            <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800/80 border border-slate-700 text-xs font-medium text-slate-300">
-              <Moon className="w-3.5 h-3.5 text-indigo-400" />
-              <span>Freezova: <strong className="text-white">{progression.streakFreezes}</strong></span>
+          <div className="pt-2 border-t border-slate-800/70">
+            <div className="flex items-center justify-between text-[11px] text-slate-400 mb-1">
+              <span>Napredak do Levela {levelInfo.level + 1}</span>
+              <span className="font-mono text-slate-300">
+                {levelInfo.xpIntoLevel} / {levelInfo.xpRequiredForNextLevel} XP
+              </span>
+            </div>
+            <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
+              <div
+                className="h-full bg-gradient-to-r from-amber-400 to-emerald-400 transition-all duration-300"
+                style={{ width: `${levelInfo.progressPercent}%` }}
+              />
             </div>
           </div>
         </div>
@@ -168,14 +203,14 @@ export const XpStoreModal: React.FC<XpStoreModalProps> = ({
                   <button
                     type="button"
                     onClick={() => handleRedeem(reward)}
-                    disabled={!canAfford}
+                    disabled={!canAfford || isRedeeming}
                     className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all ${
-                      canAfford
+                      canAfford && !isRedeeming
                         ? 'bg-amber-400 hover:bg-amber-300 text-slate-950 cursor-pointer shadow-lg shadow-amber-500/10'
                         : 'bg-slate-800 text-slate-500 border border-slate-700/60 cursor-not-allowed'
                     }`}
                   >
-                    {canAfford ? 'Kupi' : 'Nedovoljno'}
+                    {isRedeeming ? '...' : canAfford ? 'Kupi' : 'Nedovoljno'}
                   </button>
                 </div>
               </div>
@@ -184,11 +219,11 @@ export const XpStoreModal: React.FC<XpStoreModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="mt-6 pt-4 border-t border-slate-800 flex items-center justify-between text-xs text-slate-400">
-          <span>Puni trening = +150 XP · 5 dana = ~750 XP</span>
+        <div className="mt-6 pt-4 border-t border-slate-800 flex items-center justify-between gap-2 text-xs text-slate-400">
+          <span>Snaga = 120 XP · Tata Mode = 20–75 XP · Tjedni bonusi = +140 XP</span>
           <button
             onClick={onClose}
-            className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-medium transition-colors"
+            className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-medium transition-colors shrink-0"
           >
             Zatvori
           </button>

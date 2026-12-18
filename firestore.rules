@@ -91,6 +91,9 @@ service cloud.firestore {
           'lastCompletedDate',
           'lastSkippedDate',
           'xp',
+          'xpBaseline',
+          'xpLedger',
+          'xpLegacyLogKeys',
           'spentXp',
           'streakFreezes',
           'unlockedBadges',
@@ -105,6 +108,9 @@ service cloud.firestore {
         && prog.currentStreak is number && prog.currentStreak >= 0 && prog.currentStreak <= 10000
         && prog.bestStreak is number && prog.bestStreak >= 0 && prog.bestStreak <= 10000
         && prog.xp is number && prog.xp >= 0 && prog.xp <= 10000000
+        && (!('xpBaseline' in prog) || (prog.xpBaseline is number && prog.xpBaseline >= 0 && prog.xpBaseline <= 10000000))
+        && (!('xpLedger' in prog) || (prog.xpLedger is map && prog.xpLedger.size() <= 1000))
+        && (!('xpLegacyLogKeys' in prog) || isBoundedStringList(prog.xpLegacyLogKeys, 500))
         && isBoundedStringList(prog.unlockedBadges, 100)
         && isValidPreferences(prog.preferences)
         && (!('redeemedRewardIds' in prog) || isBoundedStringList(prog.redeemedRewardIds, 100))
@@ -423,9 +429,14 @@ service cloud.firestore {
                 'painRating',
                 'difficultyFeedback',
                 'userNotes',
+                'completedExerciseIds',
                 'challengeRepsCompleted',
+                'modeUsed',
                 'rpe',
                 'metrics',
+                'performedExercises',
+                'skippedExerciseIds',
+                'sessionConfirmedWithoutExerciseTracking',
                 'updatedAt'
               ])
             )

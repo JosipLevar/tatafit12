@@ -379,6 +379,12 @@ export interface UserProgression {
   lastCompletedDate: string | null;
   lastSkippedDate: string | null;
   xp: number;
+  /** Preserved legacy XP balance before XP Engine Lite took over (never retroactively double-awards old logs). */
+  xpBaseline?: number;
+  /** Idempotent event ledger mapping unique eventId -> XP awarded (activities + ISO weekly bonuses). */
+  xpLedger?: Record<string, number>;
+  /** Event keys of historical logs already covered by xpBaseline so they stay in history without retroactive XP. */
+  xpLegacyLogKeys?: string[];
   spentXp?: number;             // XP potrošen na nagrade
   streakFreezes: number;        // "Bebina noćna straža" zamrzavanja
   unlockedBadges: string[];

@@ -548,7 +548,7 @@ export const WorkoutCalendar: React.FC<WorkoutCalendarProps> = ({
         {/* Rest Day Explanation */}
         {selectedLog?.status === 'rest_day' ? (
           <p className="text-xs text-slate-300 leading-relaxed">
-            Svjesno odabran dan oporavka i regeneracije (+25 XP, niz sačuvan).
+            Svjesno odabran dan oporavka i regeneracije (niz sačuvan).
             {selectedLog.userNotes ? ` „${selectedLog.userNotes}”` : ''}
           </p>
         ) : (
@@ -647,7 +647,7 @@ export const WorkoutCalendar: React.FC<WorkoutCalendarProps> = ({
                 className="flex-1 min-h-[44px] px-4 py-2.5 rounded-xl bg-gradient-to-r from-amber-400 to-emerald-400 hover:opacity-95 text-slate-950 font-extrabold text-xs flex items-center justify-center gap-2 transition-opacity cursor-pointer"
               >
                 <Trophy className="w-4 h-4" />
-                <span>Unesi Benchmark za ovaj dan (+225 XP)</span>
+                <span>Unesi Benchmark za ovaj dan (+120 XP)</span>
               </button>
             ) : (
               <button

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Badge, UserProgression } from '../types/workout';
+import { getLevelInfo } from '../utils/xpEngine';
 import { 
   Trophy, 
   Baby, 
@@ -44,6 +45,7 @@ export const BadgesLocker: React.FC<BadgesLockerProps> = ({ badges, progression 
   const unlockedCount = badges.filter(b => b.unlockedAt).length;
   const spentXp = progression.spentXp || 0;
   const availableXp = Math.max(0, progression.xp - spentXp);
+  const levelInfo = getLevelInfo(progression.xp);
 
   const categories = [
     { id: 'all', label: 'Svi Bedževi' },
@@ -64,51 +66,76 @@ export const BadgesLocker: React.FC<BadgesLockerProps> = ({ badges, progression 
   return (
     <div className="space-y-6">
       {/* Overview Banner */}
-      <div className="bg-gradient-to-r from-slate-900 via-amber-950/30 to-slate-900 border border-amber-500/30 rounded-3xl p-6 shadow-xl flex flex-col sm:flex-row items-center justify-between gap-4">
-        <div className="flex items-center gap-4">
-          <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-amber-500 to-emerald-500 flex items-center justify-center text-slate-950 shadow-lg shadow-amber-500/20 shrink-0">
-            <Trophy className="w-7 h-7" />
-          </div>
-          <div>
-            <h2 className="text-xl font-extrabold text-white">Sustav Nagrada & Bedževi</h2>
-            <p className="text-xs text-slate-300 mt-0.5">
-              Slavi svaki mali korak povratka treninzima i čuvanja leđa uz bebu.
-            </p>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-3 bg-slate-950/80 px-4 py-2.5 rounded-2xl border border-slate-800 shrink-0">
-          <div className="text-right">
-            <span className="text-[10px] uppercase font-bold text-slate-500 block">Otključano</span>
-            <span className="text-lg font-bold font-mono text-amber-400">
-              {unlockedCount} / {badges.length}
-            </span>
-          </div>
-          <div className="w-px h-8 bg-slate-800" />
-          {spentXp > 0 ? (
-            <>
-              <div className="text-left">
-                <span className="text-[10px] uppercase font-bold text-amber-400/80 block">Dostupno (Shop)</span>
-                <span className="text-lg font-bold font-mono text-amber-400">
-                  {availableXp}
+      <div className="bg-gradient-to-r from-slate-900 via-amber-950/30 to-slate-900 border border-amber-500/30 rounded-3xl p-6 shadow-xl space-y-4">
+        <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
+          <div className="flex items-center gap-4">
+            <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-amber-500 to-emerald-500 flex items-center justify-center text-slate-950 shadow-lg shadow-amber-500/20 shrink-0">
+              <Trophy className="w-7 h-7" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="text-xl font-extrabold text-white">Sustav Nagrada & Bedževi</h2>
+                <span className="px-2.5 py-0.5 rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-300 text-xs font-extrabold">
+                  Level {levelInfo.level}
                 </span>
               </div>
-              <div className="w-px h-8 bg-slate-800" />
+              <p className="text-xs text-slate-300 mt-0.5">
+                Slavi svaki mali korak povratka treninzima i čuvanja leđa uz bebu.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3 bg-slate-950/80 px-4 py-2.5 rounded-2xl border border-slate-800 shrink-0">
+            <div className="text-right">
+              <span className="text-[10px] uppercase font-bold text-slate-500 block">Otključano</span>
+              <span className="text-lg font-bold font-mono text-amber-400">
+                {unlockedCount} / {badges.length}
+              </span>
+            </div>
+            <div className="w-px h-8 bg-slate-800" />
+            {spentXp > 0 ? (
+              <>
+                <div className="text-left">
+                  <span className="text-[10px] uppercase font-bold text-amber-400/80 block">Dostupno (Shop)</span>
+                  <span className="text-lg font-bold font-mono text-amber-400">
+                    {availableXp}
+                  </span>
+                </div>
+                <div className="w-px h-8 bg-slate-800" />
+                <div className="text-left">
+                  <span className="text-[10px] uppercase font-bold text-slate-500 block">Ukupno zarađeno</span>
+                  <span className="text-lg font-bold font-mono text-emerald-400">
+                    {progression.xp}
+                  </span>
+                </div>
+              </>
+            ) : (
               <div className="text-left">
-                <span className="text-[10px] uppercase font-bold text-slate-500 block">Ukupno zarađeno</span>
+                <span className="text-[10px] uppercase font-bold text-slate-500 block">Ukupno XP</span>
                 <span className="text-lg font-bold font-mono text-emerald-400">
                   {progression.xp}
                 </span>
               </div>
-            </>
-          ) : (
-            <div className="text-left">
-              <span className="text-[10px] uppercase font-bold text-slate-500 block">Ukupno XP</span>
-              <span className="text-lg font-bold font-mono text-emerald-400">
-                {progression.xp}
-              </span>
-            </div>
-          )}
+            )}
+          </div>
+        </div>
+
+        {/* Level Progress Bar */}
+        <div className="pt-3 border-t border-slate-800/70">
+          <div className="flex items-center justify-between text-xs text-slate-400 mb-1.5">
+            <span>
+              Napredak do <strong className="text-amber-300">Levela {levelInfo.level + 1}</strong>
+            </span>
+            <span className="font-mono text-slate-300">
+              {levelInfo.xpIntoLevel} / {levelInfo.xpRequiredForNextLevel} XP
+            </span>
+          </div>
+          <div className="h-2 w-full rounded-full bg-slate-950 border border-slate-800 overflow-hidden">
+            <div
+              className="h-full bg-gradient-to-r from-amber-400 to-emerald-400 transition-all duration-300"
+              style={{ width: `${levelInfo.progressPercent}%` }}
+            />
+          </div>
         </div>
       </div>
 

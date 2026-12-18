@@ -593,7 +593,7 @@ export const ProgressionStats: React.FC<ProgressionStatsProps> = ({
                     ) : isRestDay ? (
                       <span className="text-emerald-400 font-bold flex items-center gap-1 bg-emerald-500/10 px-2.5 py-1 rounded-lg border border-emerald-500/30">
                         <CheckCircle2 className="w-3.5 h-3.5" />
-                        Pametan Odmor (+25 XP)
+                        Pametan Odmor
                       </span>
                     ) : (
                       <>
