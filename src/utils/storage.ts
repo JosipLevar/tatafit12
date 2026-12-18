@@ -16,6 +16,10 @@ import {
   isXpMigrationInitialized,
   resolveMergedXpMigrationState,
 } from './xpEngine';
+import {
+  mergeChallengeStates,
+  reconcileChallengesAndXp,
+} from './challengeEngine';
 
 const LEGACY_KEYS = {
   PROGRESSION: 'ossdaily_progression_v1',
@@ -491,6 +495,7 @@ export async function syncUserDataWithServer(profileId: ProfileId = 'joza'): Pro
           ? (localProgression.equipmentInventory ?? serverProg.equipmentInventory)
           : (serverProg.equipmentInventory ?? localProgression.equipmentInventory)
       ),
+      challengeState: mergeChallengeStates(localProgression.challengeState, serverProg.challengeState),
       preferences: localIsNewer
         ? {
             ...(serverProg.preferences || {}),
@@ -504,9 +509,13 @@ export async function syncUserDataWithServer(profileId: ProfileId = 'joza'): Pro
           },
     };
 
-    const mergedProg = applyXpReconciliation(rawMergedProg, mergedLogs).updatedProgression;
-
     const currentZagrebDate = getZagrebDateString();
+    const mergedProg = reconcileChallengesAndXp(
+      rawMergedProg,
+      mergedLogs,
+      currentZagrebDate
+    ).updatedProgression;
+
     const mergedToday = mergeTodayStatesSafely(
       localToday,
       serverData.todayState,
@@ -519,7 +528,7 @@ export async function syncUserDataWithServer(profileId: ProfileId = 'joza'): Pro
     localStorage.setItem(keys.LOGS, JSON.stringify(mergedLogs));
     localStorage.setItem(keys.DAY_EXERCISES_STATE, JSON.stringify(mergedToday));
 
-    // Push merged data back to server if local browser had newer workouts/XP/dates
+    // Push merged data back to server if local browser had newer workouts/XP/dates/challenges
     const needsPushToServer =
       mergedLogs.length > serverLogs.length ||
       (mergedProg.xp || 0) !== (serverProg.xp || 0) ||
@@ -529,7 +538,8 @@ export async function syncUserDataWithServer(profileId: ProfileId = 'joza'): Pro
       (mergedProg.totalWorkoutsCompleted || 0) > (serverProg.totalWorkoutsCompleted || 0) ||
       (mergedProg.currentStreak || 0) !== (serverProg.currentStreak || 0) ||
       Object.keys(mergedProg.readinessHistory || {}).length > Object.keys(serverProg.readinessHistory || {}).length ||
-      (mergedProg.benchmarkHistory?.length || 0) > (serverProg.benchmarkHistory?.length || 0);
+      (mergedProg.benchmarkHistory?.length || 0) > (serverProg.benchmarkHistory?.length || 0) ||
+      JSON.stringify(mergedProg.challengeState || null) !== JSON.stringify(serverProg.challengeState || null);
 
     if (needsPushToServer) {
       fetch('/api/user-data', {

@@ -59,6 +59,18 @@ service cloud.firestore {
         && (!('activeTataMode' in prefs) || (prefs.activeTataMode is string && prefs.activeTataMode in ['micro', 'standard', 'full']));
     }
 
+    function isValidChallengeState(cs) {
+      return cs is map
+        && cs.keys().hasAll(['active', 'history'])
+        && cs.keys().hasOnly(['active', 'history'])
+        && cs.active is list
+        && cs.active.size() <= 2
+        && (cs.active.size() == 0 || cs.active[0] is map)
+        && cs.history is list
+        && cs.history.size() <= 60
+        && (cs.history.size() == 0 || cs.history[0] is map);
+    }
+
     function isValidProgression(prog) {
       return prog is map
         && prog.keys().hasAll([
@@ -103,6 +115,7 @@ service cloud.firestore {
           'readinessHistory',
           'benchmarkHistory',
           'equipmentInventory',
+          'challengeState',
           'preferences'
         ])
         && prog.calisthenicsLevel is number && prog.calisthenicsLevel >= 1 && prog.calisthenicsLevel <= 100
@@ -119,6 +132,7 @@ service cloud.firestore {
         && isValidPreferences(prog.preferences)
         && (!('redeemedRewardIds' in prog) || isBoundedStringList(prog.redeemedRewardIds, 100))
         && (!('equipmentInventory' in prog) || isBoundedStringList(prog.equipmentInventory, 20))
+        && (!('challengeState' in prog) || isValidChallengeState(prog.challengeState))
         && (!('benchmarkHistory' in prog) || (prog.benchmarkHistory is list && prog.benchmarkHistory.size() <= 100 && (prog.benchmarkHistory.size() == 0 || prog.benchmarkHistory[0] is map)))
         && (!('readinessHistory' in prog) || (prog.readinessHistory is map && prog.readinessHistory.size() <= 1000))
         && (!('lastCompletedDate' in prog) || prog.lastCompletedDate == null || (prog.lastCompletedDate is string && prog.lastCompletedDate.size() == 10))

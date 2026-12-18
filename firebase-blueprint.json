@@ -20,7 +20,7 @@
         },
         "progression": {
           "type": "object",
-          "description": "User progression counters, XP, optional XP Engine Lite fields (xpBaseline, xpLedger, xpLegacyLogKeys, xpLegacyCutoffDate, xpMigratedAt), unlocked badge IDs, preferences, readinessHistory, benchmarkHistory, and equipmentInventory."
+          "description": "User progression counters, XP, optional XP Engine Lite fields (xpBaseline, xpLedger, xpLegacyLogKeys, xpLegacyCutoffDate, xpMigratedAt), optional challengeState ({ active <= 2, history <= 60 }), unlocked badge IDs, preferences, readinessHistory, benchmarkHistory, and equipmentInventory."
         },
         "todayState": {
           "type": "object",

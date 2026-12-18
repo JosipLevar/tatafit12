@@ -33,10 +33,17 @@ import {
   sanitizeWorkoutLogForFirestore,
 } from './workoutLogSanitizer';
 import {
-  applyXpReconciliation,
   compactLegacyKeysForStorage,
   resolveMergedXpMigrationState,
 } from './xpEngine';
+import {
+  MAX_ACTIVE_CHALLENGES,
+  MAX_STORED_CHALLENGE_HISTORY,
+  mergeChallengeStates,
+  normalizeChallengeState,
+  reconcileChallengesAndXp,
+} from './challengeEngine';
+import type { ChallengeInstance } from '../types/workout';
 
 export {
   deserializeWorkoutLogFromFirestore,
@@ -171,6 +178,50 @@ export function sanitizeProgressionForFirestore(prog: UserProgression): Record<s
     sanitized.xpMigratedAt = xpMigratedAt;
   }
 
+  if (prog.challengeState !== undefined) {
+    const norm = normalizeChallengeState(prog.challengeState);
+    const sanitizeChallengeItem = (item: ChallengeInstance): Record<string, unknown> => {
+      const out: Record<string, unknown> = {
+        id: String(item.id).slice(0, 80),
+        challengeId: item.challengeId,
+        status: item.status,
+        startDateKey: item.startDateKey,
+        endDateKey: item.endDateKey,
+        startedAt:
+          typeof item.startedAt === 'string' && item.startedAt.length >= 10
+            ? item.startedAt.slice(0, 40)
+            : `${item.startDateKey}T00:00:00.000Z`,
+        progress: clampNum(item.progress, 0, 100, 0),
+        target: clampNum(item.target, 1, 100, 1),
+        xpReward: clampNum(item.xpReward, 0, 1000, 0),
+      };
+      if (item.endedDateKey && /^\d{4}-\d{2}-\d{2}$/.test(item.endedDateKey)) {
+        out.endedDateKey = item.endedDateKey;
+      }
+      if (item.completedDateKey && /^\d{4}-\d{2}-\d{2}$/.test(item.completedDateKey)) {
+        out.completedDateKey = item.completedDateKey;
+      }
+      if (item.cooldownUntilDateKey && /^\d{4}-\d{2}-\d{2}$/.test(item.cooldownUntilDateKey)) {
+        out.cooldownUntilDateKey = item.cooldownUntilDateKey;
+      }
+      if (Array.isArray(item.contributingLogKeys)) {
+        out.contributingLogKeys = Array.from(
+          new Set(
+            item.contributingLogKeys
+              .filter((k): k is string => typeof k === 'string' && k.length > 0)
+              .map(k => k.slice(0, 160))
+          )
+        ).slice(0, 20);
+      }
+      return out;
+    };
+
+    sanitized.challengeState = {
+      active: norm.active.slice(0, MAX_ACTIVE_CHALLENGES).map(sanitizeChallengeItem),
+      history: norm.history.slice(0, MAX_STORED_CHALLENGE_HISTORY).map(sanitizeChallengeItem),
+    };
+  }
+
   return sanitized;
 }
 
@@ -269,7 +320,7 @@ export function mergeCloudAndLocalData(
   cloudProgression: Partial<UserProgression> | null,
   cloudLogs: WorkoutLog[],
   cloudToday: Partial<TodayState> | null,
-  options?: { authoritativeCloudLogs?: boolean }
+  options?: { authoritativeCloudLogs?: boolean; asOfDateKey?: string }
 ): {
   progression: UserProgression;
   workoutLogs: WorkoutLog[];
@@ -379,6 +430,7 @@ export function mergeCloudAndLocalData(
         ? (cp.equipmentInventory ?? localProgression.equipmentInventory)
         : (localProgression.equipmentInventory ?? cp.equipmentInventory)
     ),
+    challengeState: mergeChallengeStates(localProgression.challengeState, cp.challengeState),
     preferences: cloudIsNewer
       ? {
           ...localProgression.preferences,
@@ -392,10 +444,15 @@ export function mergeCloudAndLocalData(
         },
   };
 
-  // Reconcile XP deterministically from merged workouts (prevents duplicate XP on repeated sync)
-  const { updatedProgression: mergedProg } = applyXpReconciliation(rawMergedProg, mergedLogs);
+  const currentZagrebDate = options?.asOfDateKey || getZagrebDateString();
 
-  const currentZagrebDate = getZagrebDateString();
+  // Reconcile Challenges + XP deterministically from merged workouts (prevents duplicate progress/XP on repeated sync)
+  const { updatedProgression: mergedProg } = reconcileChallengesAndXp(
+    rawMergedProg,
+    mergedLogs,
+    currentZagrebDate
+  );
+
   const mergedToday = mergeTodayStatesSafely(
     localToday,
     cloudToday,

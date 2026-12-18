@@ -1,4 +1,5 @@
 import {
+  ChallengeId,
   DevelopmentDomain,
   UserProgression,
   WorkoutLog,
@@ -61,6 +62,16 @@ const CONSISTENCY_ELIGIBLE_TYPES = new Set<WorkoutType>([
   'strength_c',
 ]);
 
+export const CHALLENGE_XP_REWARDS: Record<ChallengeId, number> = {
+  strength_base: 120,
+  free_hips: 80,
+  supple_spine: 80,
+  cardio_base: 90,
+  movement_explorer: 95,
+  tata_mode_rhythm: 85,
+  full_balance: 180,
+};
+
 export interface XpLevelInfo {
   level: number;
   totalXp: number;
@@ -73,7 +84,7 @@ export interface XpLevelInfo {
 
 export interface XpEventBreakdown {
   eventId: string;
-  kind: 'activity' | 'weekly_consistency' | 'weekly_balance';
+  kind: 'activity' | 'weekly_consistency' | 'weekly_balance' | 'challenge';
   xp: number;
   dateKey?: string;
   weekId?: string;
@@ -175,6 +186,10 @@ export function getWeeklyConsistencyEventId(weekId: string): string {
 
 export function getWeeklyBalanceEventId(weekId: string): string {
   return `wk_balance:${weekId}`;
+}
+
+export function getChallengeXpEventId(challengeInstanceId: string): string {
+  return `ch:${challengeInstanceId}`;
 }
 
 export function classifyWorkoutXpBucket(log: WorkoutLog): XpActivityBucket {
@@ -992,6 +1007,35 @@ export function computeXpReconciliation(
         kind: 'weekly_balance',
         xp: WEEKLY_BALANCE_BONUS_XP,
         weekId,
+      });
+    }
+  }
+
+  // Completed Challenges (Step 3B.2): awarded strictly once per unique completed instance ID
+  const challengeHistory = progression.challengeState?.history;
+  if (Array.isArray(challengeHistory) && challengeHistory.length > 0) {
+    const seenChallengeInstances = new Set<string>();
+    for (const record of challengeHistory) {
+      if (
+        !record ||
+        record.status !== 'completed' ||
+        typeof record.id !== 'string' ||
+        record.id.length === 0 ||
+        seenChallengeInstances.has(record.id)
+      ) {
+        continue;
+      }
+      const rewardXp = CHALLENGE_XP_REWARDS[record.challengeId];
+      if (typeof rewardXp !== 'number' || rewardXp <= 0) continue;
+
+      seenChallengeInstances.add(record.id);
+      const eventId = getChallengeXpEventId(record.id);
+      xpLedger[eventId] = rewardXp;
+      breakdown.push({
+        eventId,
+        kind: 'challenge',
+        xp: rewardXp,
+        dateKey: record.completedDateKey || record.endedDateKey,
       });
     }
   }
