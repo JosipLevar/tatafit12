@@ -21,7 +21,7 @@ export interface VerifiedExerciseExposure {
   exercisePainRating: number | null;
   /** Global session pain rating (1–5); used ONLY as conservative stop/regress signal, never as pain-free confirmation. */
   sessionPainRating: number | null;
-  difficultyFeedback: 'too_easy' | 'just_right' | 'too_hard';
+  difficultyFeedback?: 'too_easy' | 'just_right' | 'too_hard';
   soreAreas: string[];
   isTimed: boolean;
 }

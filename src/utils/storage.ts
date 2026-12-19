@@ -27,6 +27,10 @@ import {
   mergeChallengeStates,
   reconcileChallengesAndXp,
 } from './challengeEngine';
+import {
+  sanitizeBenchmarkHistory,
+  sortBenchmarkHistory,
+} from './benchmarkProgression';
 
 const LEGACY_KEYS = {
   PROGRESSION: 'ossdaily_progression_v1',
@@ -177,6 +181,9 @@ export function loadProgression(profileId: ProfileId = 'joza'): UserProgression 
     return {
       ...def,
       ...parsed,
+      ...(Array.isArray(parsed.benchmarkHistory)
+        ? { benchmarkHistory: sortBenchmarkHistory(parsed.benchmarkHistory) }
+        : {}),
       equipmentInventory: normalizeUserEquipmentInventory(parsed.equipmentInventory),
       preferences: {
         ...def.preferences,
@@ -589,7 +596,7 @@ export async function syncUserDataWithServer(profileId: ProfileId = 'joza'): Pro
         ...(serverProg.readinessHistory || {}),
         ...(localProgression.readinessHistory || {}),
       },
-      benchmarkHistory: Array.from(benchmarkMap.values()).sort((a, b) => a.dateKey.localeCompare(b.dateKey)),
+      benchmarkHistory: sanitizeBenchmarkHistory(Array.from(benchmarkMap.values())),
       equipmentInventory: normalizeUserEquipmentInventory(
         localIsNewer
           ? (localProgression.equipmentInventory ?? serverProg.equipmentInventory)

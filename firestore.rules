@@ -698,8 +698,6 @@ service cloud.firestore {
           'status',
           'completedAt',
           'durationMinutes',
-          'painRating',
-          'difficultyFeedback',
           'userNotes',
           'completedExerciseIds',
           'createdAt',
@@ -752,11 +750,8 @@ service cloud.firestore {
         && data.durationMinutes is number
         && data.durationMinutes >= 0
         && data.durationMinutes <= 600
-        && data.painRating is number
-        && data.painRating >= 0
-        && data.painRating <= 10
-        && data.difficultyFeedback is string
-        && data.difficultyFeedback in ['too_easy', 'just_right', 'too_hard']
+        && (!('painRating' in data) || (data.painRating is number && data.painRating >= 0 && data.painRating <= 10))
+        && (!('difficultyFeedback' in data) || (data.difficultyFeedback is string && data.difficultyFeedback in ['too_easy', 'just_right', 'too_hard']))
         && data.userNotes is string
         && data.userNotes.size() <= 1000
         && isBoundedStringList(data.completedExerciseIds, 60)

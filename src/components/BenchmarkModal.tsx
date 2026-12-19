@@ -1,352 +1,858 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { X, Trophy, ShieldCheck, CheckCircle2, Clock, Flame, Dumbbell, Calendar } from 'lucide-react';
-import { BenchmarkResult, UserProgression } from '../types/workout';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  BenchmarkResult,
+  BenchmarkStopReason,
+  BenchmarkTestAssessment,
+  BenchmarkTestId,
+  BenchmarkTestQuality,
+  BodyLocationId,
+  BodySide,
+  ExercisePainEvent,
+  PainOnset,
+  UserProgression,
+} from '../types/workout';
+import {
+  BENCHMARK_PROTOCOL_GUIDANCE,
+  BENCHMARK_QUALITY_LABELS_HR,
+  BENCHMARK_STOP_REASONS,
+  BENCHMARK_STOP_REASON_LABELS_HR,
+  BENCHMARK_TEST_IDS,
+  BENCHMARK_TEST_META,
+  BENCHMARK_TEST_QUALITIES,
+  formatBenchmarkValue,
+  getBenchmarkForDate,
+  getBenchmarkTestValue,
+  getEffectiveBenchmarkTestQuality,
+  hasAnyAttemptedBenchmarkTest,
+  isBenchmarkTestUsableForScaling,
+  sortBenchmarkHistory,
+} from '../utils/benchmarkProgression';
+import {
+  BODY_LOCATION_OPTIONS,
+  BODY_SIDE_OPTIONS,
+  PAIN_INTENSITY_UI_VALUES,
+  PAIN_ONSET_OPTIONS,
+} from '../utils/painTracking';
 import { formatZagrebDateNice, getZagrebDateString } from '../utils/dateUtils';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Dumbbell,
+  Flame,
+  Info,
+  Shield,
+  Timer,
+  Trophy,
+  X,
+} from 'lucide-react';
+
+export interface BenchmarkTestDraft {
+  valueText: string;
+  quality: BenchmarkTestQuality;
+  stopReason?: BenchmarkStopReason;
+  note: string;
+  hasPainEvent: boolean;
+  painLocation: BodyLocationId;
+  painSide: BodySide;
+  painIntensity: number;
+  painOnset: PainOnset;
+  painNote: string;
+  pulledFromToday: boolean;
+}
+
+export interface BenchmarkModalDraft {
+  existingId: string | null;
+  isEditingExisting: boolean;
+  dateKey: string;
+  notes: string;
+  tests: Record<BenchmarkTestId, BenchmarkTestDraft>;
+}
+
+const DEFAULT_PAIN_LOCATION_BY_TEST: Record<BenchmarkTestId, BodyLocationId> = {
+  bench_wall_sit: 'knee',
+  bench_plank: 'lower_back_lumbar',
+  bench_max_pushups: 'shoulder',
+  bench_upper_back_hold: 'upper_back_thoracic',
+};
+
+function makeEmptyTestDraft(testId: BenchmarkTestId): BenchmarkTestDraft {
+  return {
+    valueText: '',
+    quality: 'not_performed',
+    stopReason: undefined,
+    note: '',
+    hasPainEvent: false,
+    painLocation: DEFAULT_PAIN_LOCATION_BY_TEST[testId],
+    painSide: 'bilateral',
+    painIntensity: 3,
+    painOnset: 'during_exercise',
+    painNote: '',
+    pulledFromToday: false,
+  };
+}
+
+/**
+ * Pure draft initializer for `BenchmarkModal` (Benchmark 2.0):
+ * - Editing an existing date prefills ONLY that exact date's `BenchmarkResult` and preserves its `id`.
+ * - Creating a NEW benchmark starts empty (`not_performed`) — NEVER copies prior benchmark values.
+ * - Optional auto-pull from today's session applies ONLY to tests explicitly present in `confirmedTodayValues`.
+ */
+export function buildInitialBenchmarkDraft(params: {
+  history?: BenchmarkResult[];
+  targetDateKey: string;
+  confirmedTodayValues?: Partial<Record<BenchmarkTestId, number>>;
+}): BenchmarkModalDraft {
+  const { history, targetDateKey, confirmedTodayValues } = params;
+  const existingForDate = getBenchmarkForDate(history, targetDateKey);
+
+  const tests = {} as Record<BenchmarkTestId, BenchmarkTestDraft>;
+
+  if (existingForDate) {
+    for (const testId of BENCHMARK_TEST_IDS) {
+      const value = getBenchmarkTestValue(existingForDate, testId);
+      const effectiveQuality = getEffectiveBenchmarkTestQuality(existingForDate, testId);
+      const assessment = existingForDate.testAssessments?.[testId];
+      const mappedQuality: BenchmarkTestQuality =
+        effectiveQuality === 'legacy_unverified' ? 'valid' : effectiveQuality;
+      const painEvent = assessment?.painEvent;
+
+      tests[testId] = {
+        valueText: value > 0 ? String(value) : '',
+        quality: mappedQuality,
+        stopReason: assessment?.stopReason,
+        note: assessment?.note || '',
+        hasPainEvent: Boolean(painEvent),
+        painLocation: painEvent?.location || DEFAULT_PAIN_LOCATION_BY_TEST[testId],
+        painSide: painEvent?.side || 'bilateral',
+        painIntensity: painEvent?.intensity ?? 3,
+        painOnset: painEvent?.onset || 'during_exercise',
+        painNote: painEvent?.note || '',
+        pulledFromToday: false,
+      };
+    }
+
+    return {
+      existingId: existingForDate.id,
+      isEditingExisting: true,
+      dateKey: targetDateKey,
+      notes: existingForDate.notes || '',
+      tests,
+    };
+  }
+
+  for (const testId of BENCHMARK_TEST_IDS) {
+    const todayConfirmedVal = confirmedTodayValues?.[testId];
+    if (
+      typeof todayConfirmedVal === 'number' &&
+      Number.isFinite(todayConfirmedVal) &&
+      todayConfirmedVal > 0
+    ) {
+      tests[testId] = {
+        ...makeEmptyTestDraft(testId),
+        valueText: String(Math.round(todayConfirmedVal)),
+        quality: 'valid',
+        pulledFromToday: true,
+      };
+    } else {
+      tests[testId] = makeEmptyTestDraft(testId);
+    }
+  }
+
+  return {
+    existingId: null,
+    isEditingExisting: false,
+    dateKey: targetDateKey,
+    notes: '',
+    tests,
+  };
+}
+
+/**
+ * Converts a `BenchmarkModalDraft` into a clean `BenchmarkResult` ready for saving.
+ * Never fabricates values for unperformed tests and preserves stable `id` on edit.
+ */
+export function buildBenchmarkResultFromDraft(draft: BenchmarkModalDraft): BenchmarkResult {
+  const testAssessments: Partial<Record<BenchmarkTestId, BenchmarkTestAssessment>> = {};
+  const numericValues: Record<BenchmarkTestId, number> = {
+    bench_wall_sit: 0,
+    bench_plank: 0,
+    bench_max_pushups: 0,
+    bench_upper_back_hold: 0,
+  };
+
+  for (const testId of BENCHMARK_TEST_IDS) {
+    const meta = BENCHMARK_TEST_META[testId];
+    const row = draft.tests[testId];
+    const parsed = Number(row.valueText);
+    const cleanNum =
+      row.valueText.trim() !== '' && Number.isFinite(parsed) && parsed > 0
+        ? Math.min(meta.maxSanityValue, Math.round(parsed))
+        : 0;
+
+    let resolvedQuality: BenchmarkTestQuality = row.quality;
+    let painEvent: ExercisePainEvent | undefined;
+
+    if (row.hasPainEvent && resolvedQuality !== 'not_performed') {
+      painEvent = {
+        location: row.painLocation,
+        side: row.painSide,
+        intensity: Math.max(0, Math.min(10, Math.round(row.painIntensity * 2) / 2)),
+        onset: row.painOnset,
+        ...(row.painNote.trim() ? { note: row.painNote.trim().slice(0, 200) } : {}),
+      };
+
+      // Exercise-attributed pain during/after test cannot be saved as a valid scaling result
+      if (
+        (painEvent.onset === 'during_exercise' || painEvent.onset === 'after_exercise') &&
+        painEvent.intensity > 0 &&
+        resolvedQuality === 'valid'
+      ) {
+        resolvedQuality = 'pain_stopped';
+      }
+    }
+
+    if (resolvedQuality === 'not_performed') {
+      numericValues[testId] = 0;
+      testAssessments[testId] = { quality: 'not_performed' };
+      continue;
+    }
+
+    if (
+      (resolvedQuality === 'valid' ||
+        resolvedQuality === 'submaximal' ||
+        resolvedQuality === 'modified') &&
+      cleanNum <= 0
+    ) {
+      numericValues[testId] = 0;
+      testAssessments[testId] = { quality: 'not_performed' };
+      continue;
+    }
+
+    numericValues[testId] = cleanNum;
+    const stopReason: BenchmarkStopReason | undefined =
+      resolvedQuality === 'pain_stopped' ? row.stopReason || 'pain' : row.stopReason;
+
+    testAssessments[testId] = {
+      quality: resolvedQuality,
+      ...(stopReason ? { stopReason } : {}),
+      ...(row.note.trim() ? { note: row.note.trim().slice(0, 300) } : {}),
+      ...(painEvent ? { painEvent } : {}),
+    };
+  }
+
+  return {
+    id: draft.existingId || `bench_${draft.dateKey}`,
+    dateKey: draft.dateKey,
+    wallSitSeconds: numericValues.bench_wall_sit,
+    plankSeconds: numericValues.bench_plank,
+    maxPushups: numericValues.bench_max_pushups,
+    upperBackHoldSeconds: numericValues.bench_upper_back_hold,
+    notes: draft.notes.trim(),
+    testAssessments,
+  };
+}
 
 interface BenchmarkModalProps {
   isOpen: boolean;
   onClose: () => void;
   progression: UserProgression;
-  todayExerciseReps?: Record<string, number>;
+  confirmedTodayValues?: Partial<Record<BenchmarkTestId, number>>;
   targetDateKey?: string;
   onSaveBenchmarkResult: (result: BenchmarkResult) => void;
 }
+
+const TEST_ICONS: Record<BenchmarkTestId, React.ReactNode> = {
+  bench_wall_sit: <Timer className="w-4 h-4 text-amber-400" />,
+  bench_plank: <Shield className="w-4 h-4 text-emerald-400" />,
+  bench_max_pushups: <Flame className="w-4 h-4 text-rose-400" />,
+  bench_upper_back_hold: <Dumbbell className="w-4 h-4 text-indigo-400" />,
+};
 
 export const BenchmarkModal: React.FC<BenchmarkModalProps> = ({
   isOpen,
   onClose,
   progression,
-  todayExerciseReps,
+  confirmedTodayValues,
   targetDateKey,
   onSaveBenchmarkResult,
 }) => {
-  const lastBenchmark = (progression.benchmarkHistory || []).slice(-1)[0];
-  const [wallSitSec, setWallSitSec] = useState<number>(lastBenchmark?.wallSitSeconds || 45);
-  const [plankSec, setPlankSec] = useState<number>(lastBenchmark?.plankSeconds || 40);
-  const [maxPushups, setMaxPushups] = useState<number>(lastBenchmark?.maxPushups || 15);
-  const [upperBackHoldSec, setUpperBackHoldSec] = useState<number>(
-    lastBenchmark?.upperBackHoldSeconds || 40
-  );
-  const [notes, setNotes] = useState<string>('Forma čista, bez nelagode u leđima ili desnom kuku.');
-  const wasOpenRef = useRef<boolean>(false);
-  const isSubmittingRef = useRef<boolean>(false);
+  const effectiveDateKey = targetDateKey || getZagrebDateString();
+  const isRetroactive = effectiveDateKey !== getZagrebDateString();
 
-  const wallSitAuto = Boolean(todayExerciseReps?.bench_wall_sit && todayExerciseReps.bench_wall_sit > 0);
-  const plankAuto = Boolean(todayExerciseReps?.bench_plank && todayExerciseReps.bench_plank > 0);
-  const pushupsAuto = Boolean(todayExerciseReps?.bench_max_pushups && todayExerciseReps.bench_max_pushups > 0);
-  const upperBackAuto = Boolean(
-    todayExerciseReps?.bench_upper_back_hold && todayExerciseReps.bench_upper_back_hold > 0
+  const [draft, setDraft] = useState<BenchmarkModalDraft>(() =>
+    buildInitialBenchmarkDraft({
+      history: progression.benchmarkHistory,
+      targetDateKey: effectiveDateKey,
+      confirmedTodayValues,
+    })
   );
-  const autoPulledCount = [wallSitAuto, plankAuto, pushupsAuto, upperBackAuto].filter(Boolean).length;
+  const [showProtocol, setShowProtocol] = useState(false);
 
-  // Auto-prefill from today's recorded benchmark exercises ONLY when modal opens (prevents overwriting edits)
+  // Reinitialize cleanly whenever the modal opens or targetDateKey changes
   useEffect(() => {
-    if (!isOpen) {
-      wasOpenRef.current = false;
-      isSubmittingRef.current = false;
-      return;
-    }
-    if (wasOpenRef.current) return;
-    wasOpenRef.current = true;
-    isSubmittingRef.current = false;
+    if (!isOpen) return;
+    setDraft(
+      buildInitialBenchmarkDraft({
+        history: progression.benchmarkHistory,
+        targetDateKey: effectiveDateKey,
+        confirmedTodayValues,
+      })
+    );
+  }, [isOpen, effectiveDateKey, progression.benchmarkHistory, confirmedTodayValues]);
 
-    if (todayExerciseReps?.bench_wall_sit && todayExerciseReps.bench_wall_sit > 0) {
-      setWallSitSec(todayExerciseReps.bench_wall_sit);
-    } else if (lastBenchmark?.wallSitSeconds) {
-      setWallSitSec(lastBenchmark.wallSitSeconds);
-    }
+  // Read-only per-test previous comparable reference (strictly before effectiveDateKey)
+  const previousReferenceByTest = useMemo(() => {
+    const earlier = sortBenchmarkHistory(progression.benchmarkHistory).filter(
+      b => b.dateKey < effectiveDateKey
+    );
+    const refs: Partial<
+      Record<
+        BenchmarkTestId,
+        { value: number; dateKey: string; isLegacy: boolean }
+      >
+    > = {};
 
-    if (todayExerciseReps?.bench_plank && todayExerciseReps.bench_plank > 0) {
-      setPlankSec(todayExerciseReps.bench_plank);
-    } else if (lastBenchmark?.plankSeconds) {
-      setPlankSec(lastBenchmark.plankSeconds);
+    for (const testId of BENCHMARK_TEST_IDS) {
+      for (let i = earlier.length - 1; i >= 0; i -= 1) {
+        const cand = earlier[i];
+        if (isBenchmarkTestUsableForScaling(cand, testId)) {
+          refs[testId] = {
+            value: getBenchmarkTestValue(cand, testId),
+            dateKey: cand.dateKey,
+            isLegacy: getEffectiveBenchmarkTestQuality(cand, testId) === 'legacy_unverified',
+          };
+          break;
+        }
+      }
     }
+    return refs;
+  }, [progression.benchmarkHistory, effectiveDateKey]);
 
-    if (todayExerciseReps?.bench_max_pushups && todayExerciseReps.bench_max_pushups > 0) {
-      setMaxPushups(todayExerciseReps.bench_max_pushups);
-    } else if (lastBenchmark?.maxPushups) {
-      setMaxPushups(lastBenchmark.maxPushups);
-    }
-
-    if (todayExerciseReps?.bench_upper_back_hold && todayExerciseReps.bench_upper_back_hold > 0) {
-      setUpperBackHoldSec(todayExerciseReps.bench_upper_back_hold);
-    } else if (lastBenchmark?.upperBackHoldSeconds) {
-      setUpperBackHoldSec(lastBenchmark.upperBackHoldSeconds);
-    }
-  }, [isOpen, todayExerciseReps, lastBenchmark]);
+  const previewResult = useMemo(() => buildBenchmarkResultFromDraft(draft), [draft]);
+  const canSave = hasAnyAttemptedBenchmarkTest(previewResult);
 
   if (!isOpen) return null;
 
-  const parseNonNegative = (raw: string): number => {
-    if (raw === '') return 0;
-    const n = parseInt(raw, 10);
-    return Number.isNaN(n) ? 0 : Math.max(0, Math.min(9999, n));
+  const updateTest = (
+    testId: BenchmarkTestId,
+    updater: (prev: BenchmarkTestDraft) => BenchmarkTestDraft
+  ) => {
+    setDraft(prev => ({
+      ...prev,
+      tests: {
+        ...prev.tests,
+        [testId]: updater(prev.tests[testId]),
+      },
+    }));
   };
 
-  const handleSave = () => {
-    if (isSubmittingRef.current) return;
-    isSubmittingRef.current = true;
-    const effectiveDateKey = targetDateKey || getZagrebDateString();
-    const result: BenchmarkResult = {
-      id: `bench_${Date.now()}`,
-      dateKey: effectiveDateKey,
-      wallSitSeconds: wallSitSec,
-      plankSeconds: plankSec,
-      maxPushups,
-      upperBackHoldSeconds: upperBackHoldSec,
-      notes,
-    };
+  const handleValueChange = (testId: BenchmarkTestId, rawVal: string) => {
+    const cleaned = rawVal.replace(/[^\d]/g, '');
+    updateTest(testId, prev => {
+      const num = cleaned === '' ? 0 : Number(cleaned);
+      let nextQuality = prev.quality;
+      if (num > 0 && prev.quality === 'not_performed') {
+        nextQuality = 'valid';
+      } else if (num <= 0 && prev.quality !== 'pain_stopped') {
+        nextQuality = 'not_performed';
+      }
+      return {
+        ...prev,
+        valueText: cleaned,
+        quality: nextQuality,
+        pulledFromToday: false,
+      };
+    });
+  };
 
-    onSaveBenchmarkResult(result);
+  const handleQualityChange = (testId: BenchmarkTestId, quality: BenchmarkTestQuality) => {
+    updateTest(testId, prev => {
+      if (quality === 'not_performed') {
+        return {
+          ...prev,
+          quality,
+          valueText: '',
+          stopReason: undefined,
+          hasPainEvent: false,
+          pulledFromToday: false,
+        };
+      }
+      if (quality === 'pain_stopped') {
+        return {
+          ...prev,
+          quality,
+          stopReason: 'pain',
+          hasPainEvent: true,
+          painOnset:
+            prev.painOnset === 'before_exercise' ? 'during_exercise' : prev.painOnset,
+        };
+      }
+      return {
+        ...prev,
+        quality,
+      };
+    });
+  };
+
+  const handleSave = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canSave) return;
+    onSaveBenchmarkResult(previewResult);
     onClose();
   };
 
+  const validCount = BENCHMARK_TEST_IDS.filter(
+    id => getEffectiveBenchmarkTestQuality(previewResult, id) === 'valid'
+  ).length;
+  const attemptedCount = BENCHMARK_TEST_IDS.filter(
+    id => getEffectiveBenchmarkTestQuality(previewResult, id) !== 'not_performed'
+  ).length;
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-md overflow-y-auto animate-in fade-in duration-200">
-      <div className="relative w-full max-w-lg bg-slate-900 border border-slate-800 rounded-3xl p-6 md:p-8 shadow-2xl text-slate-100 my-8">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/85 backdrop-blur-sm overflow-y-auto"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Benchmark 2.0 unos rezultata"
+    >
+      <div className="bg-slate-900 border border-amber-500/40 rounded-3xl max-w-2xl w-full shadow-2xl overflow-hidden my-4">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-800 pb-4 mb-6">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-center text-amber-400">
-              <Trophy className="w-5 h-5" />
+        <div className="p-5 sm:p-6 bg-gradient-to-r from-amber-950/60 via-slate-900 to-slate-900 border-b border-slate-800 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-11 h-11 rounded-2xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-amber-400 shrink-0">
+              <Trophy className="w-6 h-6" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-xl font-bold tracking-tight text-white">
-                  Mjesečni Benchmark Test
-                </h2>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
-                  Zelena Zona
-                </span>
-              </div>
-              <p className="text-xs text-slate-400">
-                4 objektivna testa bez gornjeg limita (noge, trup, guranje, gornja leđa)
+            <div className="min-w-0">
+              <h2 className="text-lg font-black text-white leading-tight">
+                {draft.isEditingExisting
+                  ? `Uredi Benchmark (${formatZagrebDateNice(effectiveDateKey)})`
+                  : isRetroactive
+                    ? `Retroaktivni Benchmark (${formatZagrebDateNice(effectiveDateKey)})`
+                    : 'Mjesečni Benchmark 2.0'}
+              </h2>
+              <p className="text-xs text-slate-400 mt-0.5">
+                {draft.isEditingExisting
+                  ? 'Uređuješ postojeći zapis za ovaj datum.'
+                  : 'Polja počinju prazna — upiši samo testove koje si stvarno odradio.'}
               </p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-2 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
+            aria-label="Zatvori benchmark prozor"
+            className="w-9 h-9 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white flex items-center justify-center shrink-0 cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Target Date Indicator when logging retroactively from Calendar */}
-        {targetDateKey && targetDateKey !== getZagrebDateString() && (
-          <div className="mb-4 px-3.5 py-2.5 rounded-xl bg-amber-500/15 border border-amber-500/35 text-amber-200 text-xs font-bold flex items-center gap-2">
-            <Calendar className="w-4 h-4 text-amber-400 shrink-0" />
-            <span>Spremi Benchmark pod datum: {formatZagrebDateNice(targetDateKey)} ({targetDateKey})</span>
-          </div>
-        )}
-
-        {/* Info Banner */}
-        <div
-          className={`rounded-2xl p-4 mb-6 text-xs leading-relaxed border ${
-            autoPulledCount === 4
-              ? 'bg-emerald-950/35 border-emerald-500/35 text-emerald-100'
-              : 'bg-slate-950/60 border-slate-800 text-slate-300'
-          }`}
-        >
-          {autoPulledCount === 4 ? (
-            <span>
-              <strong className="text-emerald-300">Sva 4 rezultata povučena automatski!</strong>{' '}
-              Brojke iz tvojih odrađenih vježbi i štoperice su već upisane ispod — samo provjeri i stisni <strong>Spremi</strong> (+120 XP).
-            </span>
-          ) : autoPulledCount > 0 ? (
-            <span>
-              <strong className="text-amber-300">Automatski povučeno {autoPulledCount}/4 rezultata</strong>{' '}
-              iz današnjih vježbi i štoperice. Provjeri ih i po potrebi dopuni preostale (+120 XP).
-            </span>
-          ) : (
-            <span>
-              Upiši svoje točne maksimalne čiste rezultate za ovaj mjesec (+120 XP) bez ikakvog gornjeg ograničenja.
-            </span>
-          )}
-        </div>
-
-        {lastBenchmark && (
-          <div className="mb-5 p-3 rounded-xl bg-slate-800/40 border border-slate-700/60 text-xs text-slate-400 flex items-center justify-between gap-2 flex-wrap">
-            <span>Prethodni rekord ({lastBenchmark.dateKey}):</span>
-            <span className="font-mono text-slate-200">
-              Wall Sit: {lastBenchmark.wallSitSeconds}s · Plank: {lastBenchmark.plankSeconds}s
-              {lastBenchmark.maxPushups !== undefined ? ` · Sklekovi: ${lastBenchmark.maxPushups}` : ''}
-              {lastBenchmark.upperBackHoldSeconds !== undefined ? ` · W-Hold: ${lastBenchmark.upperBackHoldSeconds}s` : ''}
-            </span>
-          </div>
-        )}
-
-        {/* 4 Disciplines (exact numeric input + quick slider) */}
-        <div className="space-y-5">
-          {/* 1. Wall Sit */}
-          <div>
-            <div className="flex items-center justify-between gap-2 mb-1.5">
-              <label className="text-xs font-semibold text-slate-200 flex items-center gap-1.5 flex-wrap">
-                <Clock className="w-4 h-4 text-amber-400 shrink-0" />
-                <span>1. Wall Sit (Zidni čučanj 90°)</span>
-                {wallSitAuto && (
-                  <span className="text-[10px] font-bold text-emerald-400">✓ iz štoperice</span>
-                )}
-              </label>
-              <div className="flex items-center gap-1 shrink-0">
-                <input
-                  type="number"
-                  inputMode="numeric"
-                  min={0}
-                  max={9999}
-                  value={wallSitSec === 0 ? '' : wallSitSec}
-                  onChange={e => setWallSitSec(parseNonNegative(e.target.value))}
-                  className="w-20 px-2 py-1 rounded-lg bg-slate-950 border border-amber-500/40 focus:border-amber-400 outline-none text-right font-mono text-sm font-bold text-amber-400"
-                />
-                <span className="text-xs font-mono text-slate-400">s</span>
+        <form onSubmit={handleSave} className="p-5 sm:p-6 space-y-5 max-h-[78vh] overflow-y-auto">
+          {/* Standardized Protocol Guidance (collapsible) */}
+          <div className="bg-slate-950/90 border border-slate-800 rounded-2xl overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowProtocol(prev => !prev)}
+              className="w-full px-4 py-3 flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-slate-900/60 transition-colors"
+            >
+              <span className="text-xs font-bold text-amber-300 flex items-center gap-2">
+                <Info className="w-4 h-4 shrink-0" />
+                <span>Standardizirani protokol testiranja (pauza ≥ 3 min, uvjeti i granice)</span>
+              </span>
+              {showProtocol ? (
+                <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
+              ) : (
+                <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+              )}
+            </button>
+            {showProtocol && (
+              <div className="px-4 pb-4 pt-1 border-t border-slate-800/80 space-y-1.5 text-[11px] text-slate-300 leading-relaxed">
+                <p>• {BENCHMARK_PROTOCOL_GUIDANCE.warmup}</p>
+                <p>• {BENCHMARK_PROTOCOL_GUIDANCE.restBetweenTests}</p>
+                <p>• {BENCHMARK_PROTOCOL_GUIDANCE.readiness}</p>
+                <p>• {BENCHMARK_PROTOCOL_GUIDANCE.consistency}</p>
+                <p className="text-amber-300/90">• {BENCHMARK_PROTOCOL_GUIDANCE.stopRule}</p>
               </div>
-            </div>
-            <input
-              type="range"
-              min={0}
-              max={Math.max(240, wallSitSec)}
-              step={1}
-              value={wallSitSec}
-              onChange={e => setWallSitSec(Number(e.target.value))}
-              className="w-full h-2 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-amber-400"
-            />
+            )}
           </div>
 
-          {/* 2. Plank */}
-          <div>
-            <div className="flex items-center justify-between gap-2 mb-1.5">
-              <label className="text-xs font-semibold text-slate-200 flex items-center gap-1.5 flex-wrap">
-                <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-                <span>2. Plank na podlakticama</span>
-                {plankAuto && (
-                  <span className="text-[10px] font-bold text-emerald-400">✓ iz štoperice</span>
-                )}
-              </label>
-              <div className="flex items-center gap-1 shrink-0">
-                <input
-                  type="number"
-                  inputMode="numeric"
-                  min={0}
-                  max={9999}
-                  value={plankSec === 0 ? '' : plankSec}
-                  onChange={e => setPlankSec(parseNonNegative(e.target.value))}
-                  className="w-20 px-2 py-1 rounded-lg bg-slate-950 border border-emerald-500/40 focus:border-emerald-400 outline-none text-right font-mono text-sm font-bold text-emerald-400"
-                />
-                <span className="text-xs font-mono text-slate-400">s</span>
-              </div>
-            </div>
-            <input
-              type="range"
-              min={0}
-              max={Math.max(240, plankSec)}
-              step={1}
-              value={plankSec}
-              onChange={e => setPlankSec(Number(e.target.value))}
-              className="w-full h-2 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-emerald-400"
-            />
+          {/* 4 Per-Test Cards */}
+          <div className="space-y-4">
+            {BENCHMARK_TEST_IDS.map((testId, index) => {
+              const meta = BENCHMARK_TEST_META[testId];
+              const row = draft.tests[testId];
+              const prevRef = previousReferenceByTest[testId];
+              const isNonValidAttempt =
+                row.quality !== 'valid' && row.quality !== 'not_performed';
+              const isExercisePainSelected =
+                row.hasPainEvent &&
+                (row.painOnset === 'during_exercise' || row.painOnset === 'after_exercise') &&
+                row.painIntensity > 0;
+
+              return (
+                <div
+                  key={testId}
+                  data-testid={`benchmark-test-card-${testId}`}
+                  className={`rounded-2xl border p-4 space-y-3 transition-colors ${
+                    row.quality === 'valid'
+                      ? 'bg-slate-950/90 border-emerald-500/35'
+                      : row.quality === 'pain_stopped'
+                        ? 'bg-rose-950/15 border-rose-500/35'
+                        : row.quality === 'not_performed'
+                          ? 'bg-slate-950/60 border-slate-800'
+                          : 'bg-amber-950/15 border-amber-500/35'
+                  }`}
+                >
+                  {/* Test Title & Scope */}
+                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+                    <div className="space-y-0.5">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        {TEST_ICONS[testId]}
+                        <h3 className="text-sm font-extrabold text-white">
+                          {index + 1}. {meta.title}
+                        </h3>
+                        {row.pulledFromToday && (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                            Učitano iz današnjeg treninga
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-400 leading-snug">
+                        {meta.whatItMeasures}{' '}
+                        <span className="text-slate-500">{meta.whatItDoesNotProve}</span>
+                      </p>
+                    </div>
+
+                    {/* Read-only reference to prior comparable value (NEVER copied into input) */}
+                    {prevRef && (
+                      <div
+                        data-testid={`benchmark-prev-ref-${testId}`}
+                        className="text-[11px] font-mono text-slate-400 bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-1.5 shrink-0"
+                      >
+                        Prethodni: <strong className="text-slate-200">{formatBenchmarkValue(prevRef.value, meta.unit)}</strong>
+                        <span className="text-slate-500 ml-1">
+                          ({prevRef.dateKey}{prevRef.isLegacy ? ' · stari zapis' : ''})
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Numeric Input + Quality Selector */}
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+                    <div className="sm:col-span-4">
+                      <label
+                        htmlFor={`bench-input-${testId}`}
+                        className="text-[11px] font-bold text-slate-300 block mb-1"
+                      >
+                        Rezultat ({meta.unit})
+                      </label>
+                      <div className="relative">
+                        <input
+                          id={`bench-input-${testId}`}
+                          data-testid={`benchmark-input-${testId}`}
+                          type="text"
+                          inputMode="numeric"
+                          placeholder={row.quality === 'not_performed' ? 'Nije odrađeno' : '0'}
+                          value={row.valueText}
+                          onChange={e => handleValueChange(testId, e.target.value)}
+                          className="w-full bg-slate-900 border border-slate-700 focus:border-amber-400 focus:outline-none rounded-xl px-3 py-2 text-sm font-mono font-bold text-white pr-12"
+                        />
+                        <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[11px] font-mono text-slate-500">
+                          {meta.unit}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="sm:col-span-8">
+                      <span className="text-[11px] font-bold text-slate-300 block mb-1">
+                        Status kvalitete mjerenja
+                      </span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {BENCHMARK_TEST_QUALITIES.map(q => {
+                          const active = row.quality === q;
+                          return (
+                            <button
+                              key={q}
+                              type="button"
+                              data-testid={`benchmark-quality-${testId}-${q}`}
+                              onClick={() => handleQualityChange(testId, q)}
+                              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                                active
+                                  ? q === 'valid'
+                                    ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                                    : q === 'pain_stopped'
+                                      ? 'bg-rose-500/20 border-rose-400 text-rose-200'
+                                      : q === 'not_performed'
+                                        ? 'bg-slate-800 border-slate-500 text-slate-200'
+                                        : 'bg-amber-500/20 border-amber-400 text-amber-200'
+                                  : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
+                              }`}
+                            >
+                              {BENCHMARK_QUALITY_LABELS_HR[q]}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Additional details when test was attempted */}
+                  {row.quality !== 'not_performed' && (
+                    <div className="pt-2 border-t border-slate-800/80 space-y-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div>
+                          <label className="text-[10px] uppercase font-bold text-slate-500 block mb-1">
+                            Razlog prekida (opcionalno)
+                          </label>
+                          <select
+                            value={row.stopReason || ''}
+                            onChange={e =>
+                              updateTest(testId, prev => ({
+                                ...prev,
+                                stopReason: (e.target.value || undefined) as
+                                  | BenchmarkStopReason
+                                  | undefined,
+                              }))
+                            }
+                            className="w-full bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-2 text-xs text-slate-200 focus:border-amber-400 focus:outline-none"
+                          >
+                            <option value="">— Nije navedeno —</option>
+                            {BENCHMARK_STOP_REASONS.map(sr => (
+                              <option key={sr} value={sr}>
+                                {BENCHMARK_STOP_REASON_LABELS_HR[sr]}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="text-[10px] uppercase font-bold text-slate-500 block mb-1">
+                            Kratka napomena uz test (opcionalno)
+                          </label>
+                          <input
+                            type="text"
+                            maxLength={240}
+                            placeholder="Npr. ručke, umor, klizava podloga..."
+                            value={row.note}
+                            onChange={e =>
+                              updateTest(testId, prev => ({ ...prev, note: e.target.value }))
+                            }
+                            className="w-full bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-2 text-xs text-slate-200 focus:border-amber-400 focus:outline-none"
+                          />
+                        </div>
+                      </div>
+
+                      {/* Structured Pain Toggle & Entry (reusing Phase 5.5 ExercisePainEvent model) */}
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateTest(testId, prev => ({
+                                ...prev,
+                                hasPainEvent: !prev.hasPainEvent,
+                              }))
+                            }
+                            className="text-[11px] font-bold text-rose-300 hover:text-rose-200 flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <AlertTriangle className="w-3.5 h-3.5" />
+                            <span>
+                              {row.hasPainEvent
+                                ? 'Ukloni zapis boli za ovaj test'
+                                : 'Zabilježi bol / nelagodu (prije, tijekom ili nakon testa)'}
+                            </span>
+                          </button>
+                        </div>
+
+                        {row.hasPainEvent && (
+                          <div className="bg-slate-900/90 border border-rose-500/30 rounded-xl p-3 space-y-2.5">
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                              <div>
+                                <label className="text-[10px] uppercase font-bold text-slate-500 block mb-1">
+                                  Lokacija
+                                </label>
+                                <select
+                                  value={row.painLocation}
+                                  onChange={e =>
+                                    updateTest(testId, prev => ({
+                                      ...prev,
+                                      painLocation: e.target.value as BodyLocationId,
+                                    }))
+                                  }
+                                  className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-xs text-slate-200"
+                                >
+                                  {BODY_LOCATION_OPTIONS.map(opt => (
+                                    <option key={opt.value} value={opt.value}>
+                                      {opt.labelHr}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+
+                              <div>
+                                <label className="text-[10px] uppercase font-bold text-slate-500 block mb-1">
+                                  Strana
+                                </label>
+                                <select
+                                  value={row.painSide}
+                                  onChange={e =>
+                                    updateTest(testId, prev => ({
+                                      ...prev,
+                                      painSide: e.target.value as BodySide,
+                                    }))
+                                  }
+                                  className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-xs text-slate-200"
+                                >
+                                  {BODY_SIDE_OPTIONS.map(opt => (
+                                    <option key={opt.value} value={opt.value}>
+                                      {opt.labelHr}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+
+                              <div>
+                                <label className="text-[10px] uppercase font-bold text-slate-500 block mb-1">
+                                  Kada se pojavila
+                                </label>
+                                <select
+                                  value={row.painOnset}
+                                  onChange={e => {
+                                    const onset = e.target.value as PainOnset;
+                                    updateTest(testId, prev => ({
+                                      ...prev,
+                                      painOnset: onset,
+                                      quality:
+                                        (onset === 'during_exercise' ||
+                                          onset === 'after_exercise') &&
+                                        prev.painIntensity > 0 &&
+                                        prev.quality === 'valid'
+                                          ? 'pain_stopped'
+                                          : prev.quality,
+                                    }));
+                                  }}
+                                  className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-xs text-slate-200"
+                                >
+                                  {PAIN_ONSET_OPTIONS.map(opt => (
+                                    <option key={opt.value} value={opt.value}>
+                                      {opt.labelHr}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            </div>
+
+                            <div>
+                              <span className="text-[10px] uppercase font-bold text-slate-500 block mb-1">
+                                Intenzitet boli: <strong className="text-rose-300">{row.painIntensity}/10</strong>
+                              </span>
+                              <div className="flex flex-wrap gap-1">
+                                {PAIN_INTENSITY_UI_VALUES.map(val => (
+                                  <button
+                                    key={val}
+                                    type="button"
+                                    onClick={() =>
+                                      updateTest(testId, prev => ({
+                                        ...prev,
+                                        painIntensity: val,
+                                        quality:
+                                          (prev.painOnset === 'during_exercise' ||
+                                            prev.painOnset === 'after_exercise') &&
+                                          val > 0 &&
+                                          prev.quality === 'valid'
+                                            ? 'pain_stopped'
+                                            : prev.quality,
+                                      }))
+                                    }
+                                    className={`w-7 h-7 rounded-lg text-xs font-mono font-bold border cursor-pointer ${
+                                      row.painIntensity === val
+                                        ? 'bg-rose-500/30 border-rose-400 text-white'
+                                        : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                                    }`}
+                                  >
+                                    {val}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+
+                            {row.painOnset === 'before_exercise' ? (
+                              <p className="text-[11px] text-sky-300">
+                                Bol prije testa bilježi se informativno i ne pripisuje se ovom testu.
+                              </p>
+                            ) : (
+                              <p className="text-[11px] text-rose-300">
+                                Bol tijekom ili nakon testa isključuje ovaj test iz skaliranja i usporedbe napretka.
+                              </p>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      {(isNonValidAttempt || isExercisePainSelected) && (
+                        <p className="text-[11px] text-amber-300/90 bg-amber-950/30 border border-amber-500/25 rounded-xl px-3 py-2">
+                          Ovaj pokušaj se sprema u povijest radi iskrene evidencije, ali ne ulazi u skaliranje niti u lažnu usporedbu napretka.
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
 
-          {/* 3. Max Clean Pushups */}
+          {/* Session Notes (no generic RPE/difficulty/pain rating form) */}
           <div>
-            <div className="flex items-center justify-between gap-2 mb-1.5">
-              <label className="text-xs font-semibold text-slate-200 flex items-center gap-1.5 flex-wrap">
-                <Flame className="w-4 h-4 text-rose-400 shrink-0" />
-                <span>3. Maksimalni čisti sklekovi (u 1 seriji)</span>
-                {pushupsAuto && (
-                  <span className="text-[10px] font-bold text-emerald-400">✓ iz vježbe</span>
-                )}
-              </label>
-              <div className="flex items-center gap-1 shrink-0">
-                <input
-                  type="number"
-                  inputMode="numeric"
-                  min={0}
-                  max={9999}
-                  value={maxPushups === 0 ? '' : maxPushups}
-                  onChange={e => setMaxPushups(parseNonNegative(e.target.value))}
-                  className="w-20 px-2 py-1 rounded-lg bg-slate-950 border border-rose-500/40 focus:border-rose-400 outline-none text-right font-mono text-sm font-bold text-rose-400"
-                />
-                <span className="text-xs font-mono text-slate-400">pon.</span>
-              </div>
-            </div>
-            <input
-              type="range"
-              min={0}
-              max={Math.max(100, maxPushups)}
-              step={1}
-              value={maxPushups}
-              onChange={e => setMaxPushups(Number(e.target.value))}
-              className="w-full h-2 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-rose-400"
-            />
-          </div>
-
-          {/* 4. Prone W-Hold Upper Back */}
-          <div>
-            <div className="flex items-center justify-between gap-2 mb-1.5">
-              <label className="text-xs font-semibold text-slate-200 flex items-center gap-1.5 flex-wrap">
-                <Dumbbell className="w-4 h-4 text-indigo-400 shrink-0" />
-                <span>4. Prone W-Hold (gornja leđa na podu)</span>
-                {upperBackAuto && (
-                  <span className="text-[10px] font-bold text-emerald-400">✓ iz štoperice</span>
-                )}
-              </label>
-              <div className="flex items-center gap-1 shrink-0">
-                <input
-                  type="number"
-                  inputMode="numeric"
-                  min={0}
-                  max={9999}
-                  value={upperBackHoldSec === 0 ? '' : upperBackHoldSec}
-                  onChange={e => setUpperBackHoldSec(parseNonNegative(e.target.value))}
-                  className="w-20 px-2 py-1 rounded-lg bg-slate-950 border border-indigo-500/40 focus:border-indigo-400 outline-none text-right font-mono text-sm font-bold text-indigo-400"
-                />
-                <span className="text-xs font-mono text-slate-400">s</span>
-              </div>
-            </div>
-            <input
-              type="range"
-              min={0}
-              max={Math.max(180, upperBackHoldSec)}
-              step={1}
-              value={upperBackHoldSec}
-              onChange={e => setUpperBackHoldSec(Number(e.target.value))}
-              className="w-full h-2 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-indigo-400"
-            />
-          </div>
-
-          {/* Notes */}
-          <div>
-            <label className="text-xs font-semibold text-slate-200 block mb-1">
-              Napomena uz mjerenje:
+            <label className="text-xs font-bold text-slate-300 block mb-1.5">
+              Opća napomena sesije (uvjeti, oprema, zapažanja)
             </label>
-            <input
-              type="text"
-              value={notes}
-              onChange={e => setNotes(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-200 focus:outline-none focus:border-amber-500"
-              placeholder="Npr. Sklekovi i plank bez pada forme, gornja leđa super..."
+            <textarea
+              rows={2}
+              placeholder="Npr. Testirano ujutro nakon 5 min zagrijavanja, sklekovi na ručkama, pauza 3 min..."
+              value={draft.notes}
+              onChange={e => setDraft(prev => ({ ...prev, notes: e.target.value }))}
+              className="w-full bg-slate-950 border border-slate-700 rounded-xl p-3 text-xs text-slate-200 focus:border-amber-400 focus:outline-none"
             />
           </div>
-        </div>
 
-        {/* Actions */}
-        <div className="mt-6 flex items-center justify-end gap-3 pt-4 border-t border-slate-800">
+          {/* Summary Bar + Save */}
+          <div className="bg-slate-950 border border-slate-800 rounded-2xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+            <div className="text-slate-300">
+              <span className="font-bold text-white">
+                Valjani testovi: {validCount}/4
+              </span>
+              <span className="text-slate-500 mx-1.5">·</span>
+              <span className="text-slate-400">
+                Pokušano: {attemptedCount}/4 (proporcionalni XP: {Math.round(120 * (validCount / 4))} XP)
+              </span>
+            </div>
+            {!canSave && (
+              <span className="text-[11px] text-amber-300 font-semibold">
+                Unesi barem 1 test za spremanje
+              </span>
+            )}
+          </div>
+
           <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-2.5 rounded-xl border border-slate-800 hover:bg-slate-800 text-xs font-semibold text-slate-300 transition-colors cursor-pointer"
+            type="submit"
+            disabled={!canSave}
+            data-testid="benchmark-save-btn"
+            className={`w-full py-3.5 rounded-2xl font-extrabold text-sm flex items-center justify-center gap-2 transition-all ${
+              canSave
+                ? 'bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 shadow-lg shadow-amber-500/20 cursor-pointer'
+                : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+            }`}
           >
-            Natrag na štopericu
+            <CheckCircle2 className="w-5 h-5" />
+            <span>
+              {draft.isEditingExisting
+                ? 'Spremi ažurirani Benchmark'
+                : 'Spremi Benchmark rezultate'}
+            </span>
           </button>
-          <button
-            type="button"
-            onClick={handleSave}
-            className="px-5 py-2.5 rounded-xl text-xs font-bold bg-amber-400 hover:bg-amber-300 text-slate-950 flex items-center gap-2 transition-all shadow-lg shadow-amber-500/10 cursor-pointer"
-          >
-            <CheckCircle2 className="w-4 h-4" />
-            Spremi Benchmark & Završi Dan (+120 XP)
-          </button>
-        </div>
+        </form>
       </div>
     </div>
   );

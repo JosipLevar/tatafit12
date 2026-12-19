@@ -802,3 +802,145 @@ describe('Phase 5.1.3 Emulator – Paginirani stale cleanup i stress test (maksi
     await assertSucceeds(logBatch.commit());
   });
 });
+
+describe('Benchmark 2.0 Emulator – Opcionalni painRating/difficultyFeedback i benchmarkHistory.testAssessments', () => {
+  it('dopušta kreiranje i ažuriranje Benchmark WorkoutLoga bez painRating i difficultyFeedback, ali odbija nevaljane vrijednosti kad su prisutne', async () => {
+    await seedOwnerProfile();
+    const db = ownerDb();
+
+    const logId = `${DATE_KEY}__workout_benchmark`;
+    const logRef = doc(db, 'users', OWNER_UID, 'workoutLogs', logId);
+
+    // Create Benchmark WorkoutLog WITHOUT painRating and difficultyFeedback (honest Benchmark 2.0 log)
+    const batch = writeBatch(db);
+    batch.set(logRef, {
+      ownerId: OWNER_UID,
+      dateKey: DATE_KEY,
+      workoutId: 'workout_benchmark',
+      title: 'Mjesečni Benchmark Test',
+      type: 'benchmark',
+      status: 'completed',
+      completedAt: '2026-12-18T10:00:00.000Z',
+      durationMinutes: 0,
+      userNotes: 'Wall Sit: 60s | Plank: 90s',
+      completedExerciseIds: ['bench_wall_sit', 'bench_plank'],
+      skippedExerciseIds: ['bench_max_pushups'],
+      schemaVersion: 2,
+      detailsMode: 'normalized',
+      detailsStatus: 'complete',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(
+      doc(db, 'users', OWNER_UID, 'workoutLogs', logId, 'performedExercises', makeWorkoutPerformedExerciseDocId(0)),
+      {
+        ownerId: OWNER_UID,
+        logId,
+        dateKey: DATE_KEY,
+        orderIndex: 0,
+        exerciseId: 'bench_wall_sit',
+        name: 'Wall Sit Test',
+        status: 'completed',
+        actualCount: 60,
+        isTimed: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }
+    );
+    batch.set(
+      doc(db, 'users', OWNER_UID, 'workoutLogs', logId, 'painEvents', makeWorkoutPainEventDocId(2, 0)),
+      {
+        ownerId: OWNER_UID,
+        logId,
+        dateKey: DATE_KEY,
+        orderIndex: 2,
+        exerciseId: 'bench_max_pushups',
+        eventIndex: 0,
+        location: 'shoulder',
+        side: 'right',
+        intensity: 4,
+        onset: 'during_exercise',
+        note: 'Zaustavljeno zbog ramena',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }
+    );
+    await assertSucceeds(batch.commit());
+
+    // Non-destructive update of Benchmark WorkoutLog still without painRating/difficultyFeedback succeeds
+    await assertSucceeds(
+      updateDoc(logRef, {
+        userNotes: 'Wall Sit: 65s | Plank: 90s',
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Invalid painRating (>10) when present MUST STILL FAIL
+    await assertFails(
+      updateDoc(logRef, {
+        painRating: 11,
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Invalid difficultyFeedback when present MUST STILL FAIL
+    await assertFails(
+      updateDoc(logRef, {
+        difficultyFeedback: 'extreme_invalid',
+        updatedAt: serverTimestamp(),
+      })
+    );
+  });
+
+  it('dopušta spremanje progression.benchmarkHistory s testAssessments i ugniježđenim painEvent na korisničkom profilu', async () => {
+    await seedOwnerProfile();
+    const db = ownerDb();
+    const profileRef = doc(db, 'users', OWNER_UID);
+
+    await assertSucceeds(
+      updateDoc(profileRef, {
+        progression: {
+          ...makeBaseProgression(),
+          benchmarkHistory: [
+            {
+              id: 'bench_2026-12-18',
+              dateKey: DATE_KEY,
+              wallSitSeconds: 65,
+              plankSeconds: 95,
+              maxPushups: 14,
+              upperBackHoldSeconds: 50,
+              notes: 'Benchmark 2.0',
+              testAssessments: {
+                bench_wall_sit: {
+                  quality: 'valid',
+                  stopReason: 'muscular_fatigue',
+                },
+                bench_plank: {
+                  quality: 'valid',
+                  stopReason: 'form_breakdown',
+                },
+                bench_max_pushups: {
+                  quality: 'pain_stopped',
+                  stopReason: 'pain_or_discomfort',
+                  painEvent: {
+                    location: 'shoulder',
+                    side: 'right',
+                    intensity: 4,
+                    onset: 'during_exercise',
+                    note: 'Osjetio rame na 14. ponavljanju',
+                  },
+                },
+                bench_upper_back_hold: {
+                  quality: 'valid',
+                  stopReason: 'muscular_fatigue',
+                },
+              },
+            },
+          ],
+        },
+        updatedAt: serverTimestamp(),
+      })
+    );
+  });
+});
+

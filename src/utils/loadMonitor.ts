@@ -179,7 +179,7 @@ export function analyzeLoadAndJointReaction(
           nextLog.metrics?.soreAreas && nextLog.metrics.soreAreas.length > 0
             ? ` (${nextLog.metrics.soreAreas.join(', ')})`
             : '';
-        if (nextLog.painRating >= 3) {
+        if (typeof nextLog.painRating === 'number' && nextLog.painRating >= 3) {
           hasNegativeReaction = true;
           followUpSignals.push(
             `+${offset}d (${checkDate}): ocjena boli ${nextLog.painRating}/5 na treningu "${nextLog.title}"${soreTxt}`

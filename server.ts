@@ -390,7 +390,9 @@ app.post('/api/ai-coach', async (req, res) => {
           .map((l: any) => {
             const metricsPart = l.metricsSummary ? `, parametri: ${l.metricsSummary}` : '';
             const notesPart = l.userNotes ? `, bilješka: "${l.userNotes}"` : '';
-            return `- ${l.dateKey}: ${l.title} (${l.type}, status: ${l.status}, bol: ${l.painRating}/5${metricsPart}${notesPart})`;
+            const painPart =
+              typeof l.painRating === 'number' ? `, bol: ${l.painRating}/5` : '';
+            return `- ${l.dateKey}: ${l.title} (${l.type}, status: ${l.status}${painPart}${metricsPart}${notesPart})`;
           })
           .join('\n')
       : 'Nema zabilježenih nedavnih treninga.';
@@ -1137,9 +1139,11 @@ app.post('/api/user-data', (req, res) => {
             ...(prevProg.readinessHistory || {}),
             ...(nextProg.readinessHistory || {}),
           },
-          benchmarkHistory: Array.from(benchMap.values()).sort((a, b) =>
-            String(a?.dateKey || '').localeCompare(String(b?.dateKey || ''))
-          ),
+          benchmarkHistory: Array.from(benchMap.values()).sort((a, b) => {
+            const byDate = String(a?.dateKey || '').localeCompare(String(b?.dateKey || ''));
+            if (byDate !== 0) return byDate;
+            return String(a?.id || '').localeCompare(String(b?.id || ''));
+          }),
           equipmentInventory: Array.isArray(nextProg.equipmentInventory)
             ? nextProg.equipmentInventory
             : Array.isArray(prevProg.equipmentInventory)

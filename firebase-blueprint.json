@@ -395,8 +395,6 @@
         "status",
         "completedAt",
         "durationMinutes",
-        "painRating",
-        "difficultyFeedback",
         "userNotes",
         "completedExerciseIds",
         "createdAt",

@@ -402,8 +402,8 @@ export interface WorkoutLog {
   status: 'completed' | 'skipped' | 'rest_day';
   completedAt: string;      // ISO timestamp
   durationMinutes: number;
-  painRating: number;       // 1: Bez boli, 2: Blaga ukočenost, 3: Umjerena nelagoda, 4: Jača bol, 5: Teška bol
-  difficultyFeedback: 'too_easy' | 'just_right' | 'too_hard';
+  painRating?: number;       // 1: Bez boli, 2: Blaga ukočenost, 3: Umjerena nelagoda, 4: Jača bol, 5: Teška bol (nije obavezno za benchmark)
+  difficultyFeedback?: 'too_easy' | 'just_right' | 'too_hard';
   userNotes: string;
   completedExerciseIds: string[];
   challengeRepsCompleted?: number;
@@ -441,6 +441,35 @@ export interface DailyReadiness {
   timestamp: string;
 }
 
+export type BenchmarkTestId =
+  | 'bench_wall_sit'
+  | 'bench_plank'
+  | 'bench_max_pushups'
+  | 'bench_upper_back_hold';
+
+export type BenchmarkTestQuality =
+  | 'valid'
+  | 'submaximal'
+  | 'pain_stopped'
+  | 'modified'
+  | 'not_performed';
+
+export type BenchmarkEffectiveQuality = BenchmarkTestQuality | 'legacy_unverified';
+
+export type BenchmarkStopReason =
+  | 'technical_limit'
+  | 'voluntary_stop'
+  | 'pain'
+  | 'setup_problem'
+  | 'other';
+
+export interface BenchmarkTestAssessment {
+  quality: BenchmarkTestQuality;
+  stopReason?: BenchmarkStopReason;
+  note?: string;
+  painEvent?: ExercisePainEvent;
+}
+
 export interface BenchmarkResult {
   id: string;
   dateKey: string;
@@ -450,6 +479,7 @@ export interface BenchmarkResult {
   upperBackHoldSeconds?: number; // Prone W-Hold izdržaj gornjih leđa (sekunde)
   hipMobilityScore?: number;     // Opcionalno za kompatibilnost sa starijim zapisima
   notes: string;
+  testAssessments?: Partial<Record<BenchmarkTestId, BenchmarkTestAssessment>>;
 }
 
 export interface XpReward {

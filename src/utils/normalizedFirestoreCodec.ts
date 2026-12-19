@@ -2325,8 +2325,6 @@ export async function persistWorkoutLogWithAdapter(params: {
     const nextParent: Record<string, unknown> = {
       ...existingData,
       durationMinutes: bundle.parentDoc.durationMinutes,
-      painRating: bundle.parentDoc.painRating,
-      difficultyFeedback: bundle.parentDoc.difficultyFeedback,
       userNotes: bundle.parentDoc.userNotes,
       completedExerciseIds: bundle.parentDoc.completedExerciseIds,
       detailsMode: 'normalized',
@@ -2334,6 +2332,16 @@ export async function persistWorkoutLogWithAdapter(params: {
       updatedAt: adapter.createServerTimestamp(),
     };
     delete nextParent.performedExercises;
+    if (bundle.parentDoc.painRating !== undefined) {
+      nextParent.painRating = bundle.parentDoc.painRating;
+    } else {
+      delete nextParent.painRating;
+    }
+    if (bundle.parentDoc.difficultyFeedback !== undefined) {
+      nextParent.difficultyFeedback = bundle.parentDoc.difficultyFeedback;
+    } else {
+      delete nextParent.difficultyFeedback;
+    }
     if (bundle.parentDoc.challengeRepsCompleted !== undefined) {
       nextParent.challengeRepsCompleted = bundle.parentDoc.challengeRepsCompleted;
     }

@@ -1003,9 +1003,11 @@ function buildNextWeekRecommendation(
   );
 
   const highPainLogs = windowConfirmedLogs
-    .filter(l => l.painRating >= 4)
+    .filter(l => typeof l.painRating === 'number' && l.painRating >= 4)
     .sort((a, b) => b.dateKey.localeCompare(a.dateKey));
-  const moderatePainLogs = windowConfirmedLogs.filter(l => l.painRating === 3);
+  const moderatePainLogs = windowConfirmedLogs.filter(
+    l => typeof l.painRating === 'number' && l.painRating === 3
+  );
 
   const highPainSoreAreas = highPainLogs
     .flatMap(l => l.metrics?.soreAreas || [])

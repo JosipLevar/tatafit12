@@ -320,71 +320,81 @@ export const BENCHMARK_WORKOUT_TEMPLATE: DailyWorkout = enrichWorkoutWithMetadat
   title: 'Mjesečni Benchmark Test Snage & Izdržljivosti',
   type: 'benchmark',
   typeLabel: 'Mjesečni Benchmark',
-  tagline: '4 objektivna testa napretka: Wall Sit, Plank, Max Sklekovi & Prone W-Hold (+75 bonus XP)',
-  durationMin: 18,
+  tagline: '4 ciljana testa napretka: Wall Sit, Prednji Plank, Max Sklekovi & Prone W-Hold',
+  durationMin: 22,
   intensity: 'Visok',
   level: 1,
   isSplitFriendly: false,
   isMandatoryBackRoutine: false,
-  description: 'Algoritam je prepoznao da si u Zelenoj zoni (stabilna remisija bez akutne upale) i da je vrijeme za mjesečno mjerenje stvarne forme. Testiraj maksimalne čiste rezultate u 4 discipline bez opreme – idući mjesec loviš vlastite rekorde!',
-  dadTip: 'Obavezno odradi 3-4 min zagrijavanja iznad prije mjerenja, odmori pune 2 minute (120s) između svakog testa i upiši samo čista ponavljanja/sekunde.',
+  description:
+    'Mjesečno mjerenje stvarnog stanja u 4 usko definirane discipline na ZELENI dan (odmoran i bez akutne upale). Svaki test mjeri isključivo svoju disciplinu i koristi se samo za usporedbu i izravno povezane vježbe.',
+  dadTip:
+    'Obavezno odradi 3–5 min kratkog zagrijavanja prije prvog testa, odmori najmanje 3 minute (180 s) između maksimalnih testova i stani čim forma popusti ili se pojavi bol.',
   exercises: [
     {
       id: 'bench_wall_sit',
-      name: 'Test 1: Wall Sit (Maksimalni čisti izdržaj)',
+      name: 'Test 1: Wall Sit (izometrija kvadricepsa)',
       croatianName: 'Test 1: Zidni čučanj pod 90° (mjeri sekunde)',
       sets: 1,
       reps: 'Maksimalni čisti izdržaj (s)',
       targetCount: 60,
       isTimed: true,
       durationSeconds: 180,
-      tempo: 'Čvrsta izometrija uz zid, koljena 90°',
-      restSeconds: 120,
-      description: 'Nasloni leđa ravno uz zid, spusti kukove pod 90° (stopala u širini ramena). Uključi štopericu i drži dokle god možeš zadržati kut od 90° bez dizanja kukova ili gubitka kontrole.',
-      backFriendlyTip: 'Zid stabilizira trup pa možeš testirati čistu mišićnu izdržljivost nogu do prave granice.',
-      targetMuscles: ['Kvadriceps', 'Gluteus']
+      tempo: 'Čvrsta izometrija uz zid, kukovi i koljena 90°',
+      restSeconds: 180,
+      description:
+        'Nasloni leđa ravno uz zid, spusti kukove pod 90° (ruke uz tijelo ili na prsima, ne na bedrima). Zaustavi štopericu čim kut popusti ili se pojavi bol. Mjeri izometrijsku izdržljivost kvadricepsa — ne dokazuje snagu čučnja, split čučnja ni gluteusa.',
+      backFriendlyTip:
+        'Zid stabilizira trup pa test ostaje čist i ponovljiv. Koristi istu podlogu i isti kut svaki put.',
+      targetMuscles: ['Kvadriceps']
     },
     {
       id: 'bench_plank',
-      name: 'Test 2: Plank na podlakticama (Maksimalni izdržaj)',
-      croatianName: 'Test 2: Čisti plank na podlakticama (mjeri sekunde)',
+      name: 'Test 2: Prednji Plank na podlakticama',
+      croatianName: 'Test 2: Čisti prednji plank (mjeri sekunde)',
       sets: 1,
       reps: 'Maksimalni čisti izdržaj (s)',
       targetCount: 60,
       isTimed: true,
       durationSeconds: 180,
-      tempo: 'Ravna linija, stisnuti trbuh i gluteus',
-      restSeconds: 120,
-      description: 'Laktovi točno ispod ramena, tijelo zategnuto kao daska. Zaustavi štopericu kad donji dio leđa krene propadati ili više ne možeš držati napetost trupa.',
-      backFriendlyTip: 'Objektivno mjeri napredak izdržljivosti dubokog trupa iz mjeseca u mjesec.',
-      targetMuscles: ['Transversus abdominis', 'Duboki trup', 'Ramena']
+      tempo: 'Ravna linija od glave do peta, mirno disanje',
+      restSeconds: 180,
+      description:
+        'Laktovi točno ispod ramena, neutralna zdjelica i mirno disanje. Zaustavi štopericu čim donja leđa propadnu, kukovi odu visoko ili osjetiš nelagodu. Mjeri anti-ekstenzijsku izdržljivost prednjeg trupa — ne mjeri bočni plank, Dead Bug ni Beast Hold.',
+      backFriendlyTip:
+        'Prekini čim izgubiš neutralnu kralježnicu; ne guraj kroz napetost u donjim leđima.',
+      targetMuscles: ['Transversus abdominis', 'Prednji trup']
     },
     {
       id: 'bench_max_pushups',
-      name: 'Test 3: Maksimalni čisti sklekovi (u jednoj seriji)',
-      croatianName: 'Test 3: Sklekovi do tehničkog otkaza u 1 seriji (mjeri ponavljanja)',
+      name: 'Test 3: Maksimalni čisti sklekovi (AMRAP)',
+      croatianName: 'Test 3: Sklekovi do tehničkog limita u 1 seriji',
       sets: 1,
       reps: 'AMRAP u 1 seriji (čista ponavljanja)',
       targetCount: 20,
-      tempo: 'Kontrolirano spuštanje, puni potisak gore',
-      restSeconds: 120,
-      description: 'Izvedi što više čistih sklekova u JEDNOJ neprekinutoj seriji (prsa blizu poda, laktovi pod ~45° uz tijelo, bez propadanja kukova). Stani kad forma više nije čista i zapiši točan broj.',
-      backFriendlyTip: 'Drži gluteus i trbuh stisnutima kao u planku da donja leđa ostanu zaključana i neutralna.',
-      targetMuscles: ['Prsni mišići', 'Prednje rame', 'Triceps', 'Trup']
+      tempo: 'Kontrolirano spuštanje, puni potisak bez pauze >2s',
+      restSeconds: 180,
+      description:
+        'Jedna neprekinuta serija čistih sklekova s istom postavkom (pod ili ručke), laktovi ~45° uz tijelo. Stani čim kukovi propadnu ili opseg oslabi. Mjeri izdržljivost snage u horizontalnom potisku — ne mjeri Pike sklekove ni triceps propadanja.',
+      backFriendlyTip:
+        'Drži gluteus i trbuh zategnutima da donja leđa ostanu neutralna tijekom cijele serije.',
+      targetMuscles: ['Prsni mišići', 'Prednje rame', 'Triceps']
     },
     {
       id: 'bench_upper_back_hold',
-      name: 'Test 4: Prone W-Hold (Maksimalni izdržaj gornjih leđa)',
+      name: 'Test 4: Prone W-Hold (izdržljivost gornjih leđa)',
       croatianName: 'Test 4: Izdržaj lopatica u slovu W na podu (mjeri sekunde)',
       sets: 1,
       reps: 'Maksimalni čisti izdržaj (s)',
       targetCount: 45,
       isTimed: true,
       durationSeconds: 120,
-      tempo: 'Snažan izometrijski stisak lopatica, čelo na ručniku',
+      tempo: 'Stabilan izometrijski stisak lopatica, čelo na ručniku',
       restSeconds: 0,
-      description: 'Lezi na prsa, čelo osloni na smotani ručnik (vrat neutralan). Podigni podlaktice od poda u poziciju slova W (laktovi povučeni prema rebrima, palčevi prema stropu) i snažno stisni lopatice zajedno. Mjeri koliko sekundi držiš bez spuštanja laktova.',
-      backFriendlyTip: 'Čisto testira izdržljivost romboida, srednjeg/donjeg trapeza i stražnjeg ramena bez opterećenja lumbalnih diskova.',
+      description:
+        'Lezi na prsa, čelo osloni na smotani ručnik. Podigni podlaktice u slovo W i drži stabilan stisak lopatica bez dizanja ramena prema ušima. Mjeri izometrijsku izdržljivost lopatica — ne mjeri pravu snagu veslanja ni bicepsa.',
+      backFriendlyTip:
+        'Čisto testira izdržljivost romboida i srednjeg/donjeg trapeza bez opterećenja lumbalnih diskova.',
       targetMuscles: ['Romboidi', 'Srednji i donji trapez', 'Stražnje rame']
     }
   ]
@@ -415,10 +425,10 @@ export function getWorkoutDatabase(progression: {
   });
 
   const pLevel = progression.calisthenicsLevel || 2;
-  const pushupChallengeCount = Math.max(
-    progression.challengePushups || 100,
-    Math.min(180, Math.round((scale.effectiveMaxPushups * 5) / 10) * 10)
-  );
+  const pushupChallengeCount =
+    scale.pushupsSource.sourceQuality !== 'none'
+      ? Math.max(progression.challengePushups || 100, scale.pushupChallengeDailyTarget)
+      : progression.challengePushups || 100;
   const stepsTarget = progression.walkingStepsTarget || 10000;
   const coreReps = progression.coreChallengeReps || 100;
   const sbLevel = progression.shadowBoxingLevel || 1;
@@ -428,54 +438,9 @@ export function getWorkoutDatabase(progression: {
   // PAMETNO PRESKAKANJE STEPENICA (Cross-Discipline Jump):
   const runDistCalculated = Math.max(progression.runningDistanceKm || 1.0, 1.0 + (cardioLvl - 1) * 0.3);
 
-  const benchTag = scale.hasBenchmark ? `Benchmark (${scale.latestBenchmarkDate})` : `Nivo ${pLevel}`;
-
-  // Skalirani Spine & Hip protokol (Side Bend uključen umjesto Wall Angels)
-  const scaledSpineExercises: ExerciseItem[] = SPINE_HIP_RESILIENCE_EXERCISES.map(ex => {
-    if (ex.id === 'back_dead_bug') {
-      const total = scale.deadBugPerSide * 2;
-      return {
-        ...ex,
-        reps: `${scale.deadBugPerSide} po strani (${total} ukupno)`,
-        targetCount: total,
-        progressionNote: `${benchTag} · Trup R${scale.coreTier}/3`,
-      };
-    }
-    if (ex.id === 'back_glute_bridge') {
-      return {
-        ...ex,
-        reps: `${scale.gluteBridgeReps} ponavljanja`,
-        targetCount: scale.gluteBridgeReps,
-        progressionNote: `${benchTag} · Donji lanac R${scale.legsTier}/3`,
-      };
-    }
-    if (ex.id === 'back_side_plank_knees') {
-      return {
-        ...ex,
-        reps: `${scale.sidePlankWorkSec} sekundi po strani`,
-        targetCount: scale.sidePlankWorkSec,
-        durationSeconds: scale.sidePlankWorkSec,
-        progressionNote: `~75% Plank testa (${scale.effectivePlankSec}s)`,
-      };
-    }
-    if (ex.id === 'back_trap_raise') {
-      return {
-        ...ex,
-        reps: `${scale.pullWorkingReps} ponavljanja`,
-        targetCount: scale.pullWorkingReps,
-        progressionNote: `${benchTag} · W-Hold ${scale.effectiveUpperBackSec}s`,
-      };
-    }
-    if (ex.id === 'back_adapted_split_squat') {
-      return {
-        ...ex,
-        reps: `${scale.splitSquatReps} po nozi`,
-        targetCount: scale.splitSquatReps,
-        progressionNote: `${benchTag} · Wall Sit ${scale.effectiveWallSitSec}s`,
-      };
-    }
-    return ex;
-  });
+  // Spine & Hip protokol koristi vlastite konzervativne katalog mete i stvarnu evidenciju serija
+  // (NE skalira Dead Bug, Side Plank, Glute Bridge, Split Squat niti Trap Raise iz 4 benchmark testa).
+  const scaledSpineExercises: ExerciseItem[] = SPINE_HIP_RESILIENCE_EXERCISES;
 
   const scaledSpineHipTemplate: DailyWorkout = {
     ...SPINE_HIP_RESILIENCE_TEMPLATE,
@@ -500,6 +465,13 @@ export function getWorkoutDatabase(progression: {
   };
 
   // --- NOVI TRENING 1: GORNJI DIO TIJELA (PRSA, RAMENA, BICEPS & TRICEPS — BEZ NOGU!) ---
+  const pushBenchNote =
+    scale.pushupsSource.sourceQuality !== 'none'
+      ? `Skalirano ~55% od max ${scale.pushupsSource.rawValue} sklekova${
+          scale.pushupsSource.sourceQuality === 'legacy_unverified' ? ' (stari zapis)' : ''
+        }`
+      : 'Konzervativna baza (bez valjanog benchmarka sklekova)';
+
   const upperBodyExercises: ExerciseItem[] = [
     {
       id: 'upper_deep_pushups_handles',
@@ -513,73 +485,76 @@ export function getWorkoutDatabase(progression: {
       description: `${scale.pushVariationTip} Postavi ručke za sklekove u širini ramena na yoga strunjaču. Spuštaj prsa duboko između ručki uz laktove pod ~45° i snažno potisni gore bez propadanja kukova.`,
       backFriendlyTip: 'Ručke drže zapešća neutralnima, a čvrst gluteus i trbuh čuvaju lumbalnu kralježnicu bez opterećenja nogu.',
       targetMuscles: ['Prsni mišići', 'Prednje rame', 'Triceps'],
-      progressionNote: `Skalirano ~55% od max ${scale.effectiveMaxPushups} sklekova (Razina ${scale.pushTier}/4)`,
+      progressionNote: pushBenchNote,
     },
     {
       id: 'upper_towel_biceps_curl',
       name: 'Biceps Pregib Ručnikom (otpor vlastitom nogom u sjedu)',
-      croatianName: `Biceps pregib ručnikom uz otpor noge (${scale.towelCurlReps} po ruci / 3 serije)`,
+      croatianName: 'Biceps pregib ručnikom uz otpor noge (10 ponavljanja / 3 serije)',
       sets: 3,
-      reps: `${scale.towelCurlReps} sporih ponavljanja`,
-      targetCount: scale.towelCurlReps,
+      reps: '10 sporih ponavljanja',
+      targetCount: 10,
       tempo: '2s podizanje protiv otpora, 2s izometrija na vrhu, 3s spuštanje',
       restSeconds: 50,
       description: 'Sjedi uspravno na rub kauča ili na yoga strunjaču (leđa ravna). Provuci čvrst ručnik ispod bedra ili stopala podignute noge. Uhvati krajeve ručnika podhvatom (dlanovi gore), zalijepi laktove uz rebra i povlači ručnik prema ramenima dok nogom svjesno pružaš snažan protuotpor — radi kao pravi uteg koji sam doziraš!',
       backFriendlyTip: 'Sjedeći položaj potpuno rasterećuje donja leđa, kukove i stopala, a biceps i podlaktice dobivaju jak mehanički stimulus bez ijedne bučice.',
       targetMuscles: ['Biceps', 'Podlaktice', 'Stisak'],
-      progressionNote: `${benchTag} · ${scale.pullVariationLabel}`,
     },
     {
       id: 'upper_pike_shoulder_pushup',
       name: 'Pike Push-up s Yoga Blokovima (Potisak za ramena)',
-      croatianName: `Pike sklek za ramena (${Math.max(6, Math.round(scale.pushWorkingReps * 0.65))} ponavljanja)`,
+      croatianName: 'Pike sklek za ramena (8 ponavljanja)',
       sets: 3,
-      reps: `${Math.max(6, Math.round(scale.pushWorkingReps * 0.65))} ponavljanja`,
-      targetCount: Math.max(6, Math.round(scale.pushWorkingReps * 0.65)),
+      reps: '8 ponavljanja',
+      targetCount: 8,
       tempo: '3s spuštanje tjemena prema yoga bloku, 1s potisak',
       restSeconds: 60,
       description: 'Postavi yoga blok kao oznaku dubine na strunjaču. Iz visokog planka podigni kukove u oblik obrnutog slova V (koljena mogu biti blago savijena radi zadnje lože), ruke na podu ili ručkama. Kontrolirano spuštaj vrh glave ispred linije dlanova prema bloku pa snažno izguraj natrag gore.',
       backFriendlyTip: 'Odlična zamjena za potisak utegom iznad glave bez kompresije kralježnice! Ako osjetiš zatezanje zadnje lože, slobodno jače savij koljena.',
       targetMuscles: ['Ramena (deltoidi)', 'Gornja prsa', 'Triceps', 'Serratus anterior'],
-      progressionNote: `Skalirano prema Razini guranja ${scale.pushTier}/4`,
     },
     {
       id: 'upper_triceps_dips_couch',
       name: 'Triceps Propadanja na kauču ili Uski sklekovi na ručkama',
-      croatianName: `Triceps propadanja na rubu kauča (${scale.tricepsReps} ponavljanja)`,
+      croatianName: 'Triceps propadanja na rubu kauča (10 ponavljanja)',
       sets: 3,
-      reps: `${scale.tricepsReps} ponavljanja`,
-      targetCount: scale.tricepsReps,
+      reps: '10 ponavljanja',
+      targetCount: 10,
       tempo: '2s spuštanje, 1s snažno ispružanje laktova',
       restSeconds: 50,
       description: 'Osloni dlanove na čvrsti rub kauča/stolca, prsa ponosno otvorena, ramena povučena dolje i natrag (ne prema ušima!). Spuštaj kukove uz rub kauča dok laktovi ne dođu do 90° (NE dublje da čuvaš prednje rame) pa snažno ispruži ruke. Za težu varijantu izvedi uske sklekove na ručkama uz tijelo.',
       backFriendlyTip: 'Kralježnica je potpuno ravna i rasterećena, a triceps dobiva izolirani rad bez naprezanja nogu ili kuka.',
       targetMuscles: ['Triceps', 'Prednje rame', 'Prsa'],
-      progressionNote: `Skalirano od Benchmark sklekova (${scale.effectiveMaxPushups})`,
     },
     {
       id: 'upper_towel_pull_balance',
       name: 'Sjedeće veslanje ručnikom + stisak lopatica (Antagonist Pull)',
-      croatianName: `Veslanje ručnikom za balans ramena i gornjih leđa (${scale.pullHoldSec}s)`,
+      croatianName: 'Veslanje ručnikom za balans ramena i gornjih leđa (35s)',
       sets: 3,
-      reps: `${scale.pullHoldSec} sekundi izdržaja`,
-      targetCount: scale.pullHoldSec,
+      reps: '35 sekundi izdržaja',
+      targetCount: 35,
       isTimed: true,
-      durationSeconds: scale.pullHoldSec,
+      durationSeconds: 35,
       tempo: 'Kontinuirana maksimalna kontrakcija lopatica',
       restSeconds: 50,
       description: 'Sjedi na yoga strunjaču ispruženih ili blago savijenih koljena, prebaci ručnik preko stopala i povuci laktove snažno natrag uz rebra. Drži čvrstu tenziju kao da pokušavaš razvući ručnik i spojiti lopatice.',
       backFriendlyTip: 'Obavezna protuteža potiscima (prsa/ramena/triceps) koja otvara prsa, čuva rameni zglob i jača biceps i gornja leđa.',
       targetMuscles: ['Gornja leđa', 'Romboidi', 'Biceps', 'Stražnje rame'],
-      progressionNote: `~75% W-Hold testa (${scale.effectiveUpperBackSec}s)`,
     },
   ];
 
-  // --- NOVI TRENING 2: PIRAMIDA SNAGE — GORNJI DIO & RUKE (BEZ NOGU, SKALIRANA IZ BENCHMARKA!) ---
+  // --- NOVI TRENING 2: PIRAMIDA SNAGE — GORNJI DIO & RUKE ---
+  // Samo piramida sklekova se skalira iz Benchmark testa sklekova;
+  // ostale vježbe koriste stabilnu bazu 1-2-3-4-5-4-3-2-1 (25 pon.) i stvarnu progresiju.
   const pyrLabel = scale.pyramidSequenceLabel;
   const pyrTotal = scale.pyramidTotalReps;
   const pyrSets = scale.pyramidSetsCount;
   const pyrPeak = scale.pyramidPeak;
+
+  const basePyrPeak = 5;
+  const basePyrSets = 9;
+  const basePyrTotal = 25;
+  const basePyrLabel = '1-2-3-4-5-4-3-2-1';
 
   const pyramidExercises: ExerciseItem[] = [
     {
@@ -595,52 +570,52 @@ export function getWorkoutDatabase(progression: {
       description: `Koristi obje ručke za dublje sklekove na strunjači. Odradi 1 ponavljanje, kratki predah (10-15s), pa 2, 3... sve do vrha ${pyrPeak}, pa natrag dolje do 1 (ukupno ${pyrTotal} čistih sklekova).`,
       backFriendlyTip: 'Ručke štite zapešća i omogućuju pun opseg za prsa bez opterećenja nogu i kuka. Stisni trbuh kao u planku.',
       targetMuscles: ['Prsni mišići', 'Prednje rame', 'Triceps'],
-      progressionNote: `Benchmark vrh 1-${pyrPeak}-1 (${scale.effectiveMaxPushups} max sklekova)`,
+      progressionNote:
+        scale.pushupsSource.sourceQuality !== 'none'
+          ? `Benchmark sklekovi (${scale.pushupsSource.rawValue}) → vrh 1-${pyrPeak}-1`
+          : `Osnovna piramida 1-${pyrPeak}-1`,
     },
     {
       id: 'pyramid_upper_back_wt',
-      name: `Piramida W-T povlačenja lopatica na prsima (${pyrLabel})`,
-      croatianName: `Piramida W-T povlačenja za gornja leđa (vrh ${pyrPeak} · ${pyrTotal} ukupno)`,
-      sets: pyrSets,
-      reps: `${pyrLabel} s 2s stiskom (${pyrTotal} ukupno)`,
-      targetCount: pyrTotal,
+      name: `Piramida W-T povlačenja lopatica na prsima (${basePyrLabel})`,
+      croatianName: `Piramida W-T povlačenja za gornja leđa (vrh ${basePyrPeak} · ${basePyrTotal} ukupno)`,
+      sets: basePyrSets,
+      reps: `${basePyrLabel} s 2s stiskom (${basePyrTotal} ukupno)`,
+      targetCount: basePyrTotal,
       isTotalDailyTarget: true,
       tempo: '2s snažan stisak lopatica na svakom ponavljanju',
       restSeconds: 35,
-      description: `Lezi na prsa na yoga strunjaču, čelo na smotanom ručniku. Odvoji ruke od poda i povlači laktove u slovo W pa T uz snažan stisak lopatica. Penji se 1 do ${pyrPeak} i spusti natrag do 1.`,
+      description: `Lezi na prsa na yoga strunjaču, čelo na smotanom ručniku. Odvoji ruke od poda i povlači laktove u slovo W pa T uz snažan stisak lopatica. Penji se 1 do ${basePyrPeak} i spusti natrag do 1.`,
       backFriendlyTip: 'Izravna protuteža sklekovima za zdrava ramena i snažna gornja leđa uz nula stresa na lumbalne diskove.',
       targetMuscles: ['Romboidi', 'Srednji i donji trapez', 'Stražnje rame', 'Gornja leđa'],
-      progressionNote: `Usklađeno s piramidom (vrh ${pyrPeak}) · W-Hold ${scale.effectiveUpperBackSec}s`,
     },
     {
       id: 'pyramid_triceps_dips',
-      name: `Piramida Triceps propadanja / uskih sklekova (${pyrLabel})`,
-      croatianName: `Piramida za triceps na rubu kauča (vrh ${pyrPeak} · ${pyrTotal} ukupno)`,
-      sets: pyrSets,
-      reps: `${pyrLabel} (${pyrTotal} ukupno)`,
-      targetCount: pyrTotal,
+      name: `Piramida Triceps propadanja / uskih sklekova (${basePyrLabel})`,
+      croatianName: `Piramida za triceps na rubu kauča (vrh ${basePyrPeak} · ${basePyrTotal} ukupno)`,
+      sets: basePyrSets,
+      reps: `${basePyrLabel} (${basePyrTotal} ukupno)`,
+      targetCount: basePyrTotal,
       isTotalDailyTarget: true,
       tempo: 'Kontrolirano spuštanje do 90°, čist potisak',
       restSeconds: 40,
-      description: `Na čvrstom rubu kauča (ili uski sklekovi na ručkama s laktovima uz rebra) penji se od 1 do ${pyrPeak} i natrag do 1. Kratke pauze od 10-20s daju odličan mišićni pump u tricepsu!`,
+      description: `Na čvrstom rubu kauča (ili uski sklekovi na ručkama s laktovima uz rebra) penji se od 1 do ${basePyrPeak} i natrag do 1. Kratke pauze od 10-20s daju odličan mišićni rad u tricepsu.`,
       backFriendlyTip: 'Drži ramena spuštenima i prsa otvorenima; donji dio tijela i noge potpuno odmaraju.',
       targetMuscles: ['Triceps', 'Prednje rame', 'Prsa'],
-      progressionNote: `Vrh piramide 1-${pyrPeak}-1`,
     },
     {
       id: 'pyramid_towel_biceps',
-      name: `Piramida Biceps pregiba ručnikom u sjedu (${pyrLabel})`,
-      croatianName: `Piramida za biceps ručnikom protiv otpora noge (vrh ${pyrPeak} · ${pyrTotal} ukupno)`,
-      sets: pyrSets,
-      reps: `${pyrLabel} (${pyrTotal} ukupno)`,
-      targetCount: pyrTotal,
+      name: `Piramida Biceps pregiba ručnikom u sjedu (${basePyrLabel})`,
+      croatianName: `Piramida za biceps ručnikom protiv otpora noge (vrh ${basePyrPeak} · ${basePyrTotal} ukupno)`,
+      sets: basePyrSets,
+      reps: `${basePyrLabel} (${basePyrTotal} ukupno)`,
+      targetCount: basePyrTotal,
       isTotalDailyTarget: true,
       tempo: '2s svjesni otpor nogom, 1s vršni stisak bicepsa',
       restSeconds: 35,
-      description: `Sjedi uspravno na rub kauča ili strunjaču, provuci ručnik ispod stopala/bedra jedne noge i izvodi biceps pregib protiv snažnog otpora noge. Mijenjaj nogu između ljestvica dok se penješ 1 do ${pyrPeak} i natrag.`,
+      description: `Sjedi uspravno na rub kauča ili strunjaču, provuci ručnik ispod stopala/bedra jedne noge i izvodi biceps pregib protiv snažnog otpora noge. Mijenjaj nogu između ljestvica dok se penješ 1 do ${basePyrPeak} i natrag.`,
       backFriendlyTip: 'Čista izolacija bicepsa i podlaktica u sjedu — nula opterećenja za kralježnicu, kukove ili stopala.',
       targetMuscles: ['Biceps', 'Podlaktice', 'Stisak'],
-      progressionNote: `Vrh piramide 1-${pyrPeak}-1`,
     },
   ];
 
@@ -676,7 +651,6 @@ export function getWorkoutDatabase(progression: {
       description: 'Stopala u širini ramena (desno stopalo blago vani ~10° radi kuka). Spuštaj se u polučučanj i pri ustajanju energično podigni ruke iznad glave na 20 sekundi, pa 10 sekundi odmori.',
       backFriendlyTip: 'Radi u bezbolnom opsegu bez odvajanja peta; podiže puls bez ikakvog šoka na zglobove.',
       targetMuscles: ['Kvadriceps', 'Gluteus', 'Kardio', 'Ramena'],
-      progressionNote: `Donji lanac R${scale.legsTier}/3`,
     },
     {
       id: 'tabata_mountain_climber_slow',
@@ -692,7 +666,6 @@ export function getWorkoutDatabase(progression: {
       description: 'Dlanovi na stabilnom rubu kauča ili na ručkama za sklekove u visokom planku. Naizmjenično privlači koljena prema prsima u živahnom ritmu držeći donja leđa potpuno ravna.',
       backFriendlyTip: 'Povišenje na kauču čuva prednji dio desnog kuka i drži lumbalnu kralježnicu zaključanom u neutrali.',
       targetMuscles: ['Duboki trup', 'Ramena', 'Kardio', 'Pregibači kuka'],
-      progressionNote: `Trup R${scale.coreTier}/3 (${scale.effectivePlankSec}s Plank)`,
     },
     {
       id: 'tabata_yoga_block_hollow',
@@ -708,61 +681,49 @@ export function getWorkoutDatabase(progression: {
       description: 'Lezi na strunjaču, podigni koljena na 90° i stavi yoga blok između dlanova i bedara. Snažno pritisni dlanove u blok, a koljenima guraj natrag uz zalijepljena donja leđa punih 20 sekundi!',
       backFriendlyTip: 'Ogromna aktivacija dubokog trupa uz 100% zaštićenu kralježnicu i opušten vrat.',
       targetMuscles: ['Transversus abdominis', 'Duboki trup', 'Prsa'],
-      progressionNote: `Trup R${scale.coreTier}/3`,
     },
   ];
 
-  // --- NOVI TRENING 4: DONJI LANAC & GLUTEUS (SNAGA NOGU BEZ UTEGA, SKALIRANA IZ BENCHMARKA) ---
+  // --- NOVI TRENING 4: DONJI LANAC & GLUTEUS (konzervativne katalog mete — NE skalira se iz Wall Sit izometrije!) ---
   const lowerBodyExercises: ExerciseItem[] = [
     {
       id: 'legs_tempo_box_squat',
       name: 'Tempo Box Čučanj na rub kauča (3-1-1)',
-      croatianName: `Tempo čučanj do dodira kauča (${scale.squatWorkingReps} ponavljanja)`,
+      croatianName: 'Tempo čučanj do dodira kauča (12 ponavljanja)',
       sets: 3,
-      reps: `${scale.squatWorkingReps} ponavljanja`,
-      targetCount: scale.squatWorkingReps,
+      reps: '12 ponavljanja',
+      targetCount: 12,
       tempo: '3s sporo spuštanje · 1s dodir kauča · snažan ustanak',
       restSeconds: 60,
       description: 'Stani ispred kauča, stopala u širini ramena s prstima blago vani (~10°). Polagano se spuštaj 3 sekunde dok stražnjicom lagano ne dotakneš rub kauča (bez opuštanja!), zadrži 1 sekundu i snažno ustani gurajući kroz cijelo stopalo.',
       backFriendlyTip: 'Kauč garantira sigurnu dubinu za desni kuk i sprječava podvijanje donjih leđa (butt wink).',
       targetMuscles: ['Kvadriceps', 'Gluteus', 'Zadnja loža'],
-      progressionNote: `${benchTag} · Wall Sit ${scale.effectiveWallSitSec}s (R${scale.legsTier}/3)`,
     },
     {
       id: 'legs_split_squat_block',
       name: 'Prilagođeni Split Squat s Yoga Blokom (za kontrolu dubine)',
-      croatianName: `Split čučanj do yoga bloka (${scale.splitSquatReps} po nozi)`,
+      croatianName: 'Split čučanj do yoga bloka (10 po nozi)',
       sets: 3,
-      reps: `${scale.splitSquatReps} po nozi`,
-      targetCount: scale.splitSquatReps,
+      reps: '10 po nozi',
+      targetCount: 10,
       tempo: '3s spuštanje stražnjeg koljena na blok · čist uspon',
       restSeconds: 60,
       description: 'Postavi yoga blok ispod stražnjeg koljena kao mekani graničnik dubine (slobodno se jednom rukom lagano osloni na zid). Prednje stopalo u ugodnom neutralnom ili blago vanjskom kutu radi desnog kuka.',
       backFriendlyTip: 'Yoga blok osigurava svaki put istu, za desni kuk sigurnu dubinu bez naglog propadanja.',
       targetMuscles: ['Kvadriceps', 'Gluteus', 'Stabilnost kuka'],
-      progressionNote: `${benchTag} · ${scale.legVariationLabel}`,
     },
     {
       id: 'legs_marching_glute_bridge',
-      name: scale.legsTier >= 3
-        ? 'Jednonožni Glute Bridge (Single-Leg Bridge)'
-        : 'Marching Glute Bridge (Most s podizanjem stopala)',
-      croatianName: scale.legsTier >= 3
-        ? 'Jednonožni most za gluteus (6–8 po nozi)'
-        : `Most za gluteus s naizmjeničnim podizanjem noge (${scale.gluteBridgeReps} ukupno)`,
+      name: 'Marching Glute Bridge (Most s podizanjem stopala)',
+      croatianName: 'Most za gluteus s naizmjeničnim podizanjem noge (16 ukupno)',
       sets: 3,
-      reps: scale.legsTier >= 3
-        ? '6–8 po nozi'
-        : `${scale.gluteBridgeReps} izmjena`,
-      targetCount: scale.legsTier >= 3 ? 14 : scale.gluteBridgeReps,
+      reps: '16 izmjena',
+      targetCount: 16,
       tempo: '2s stabilizacija na vrhu bez naginjanja zdjelice',
       restSeconds: 60,
-      description: scale.legsTier >= 3
-        ? 'Lezi na strunjaču, jednu nogu savij sa stopalom čvrsto na podu, a drugu drži lagano podignutu. Guraj kroz petu potporne noge i podigni kukove bez uvijanja donjih leđa (zadrži 1–2s na vrhu). Kreni sa sigurnih 6 čistih ponavljanja po nozi i diži prema 8 tek kad zdjelica ostane potpuno mirna.'
-        : 'Lezi na strunjaču i podigni kukove u čvrst most. Držeći zdjelicu savršeno vodoravno (bez propadanja jedne strane), polagano odvoji jedno stopalo par centimetara od poda na 2 sekunde, vrati pa zamijeni nogu.',
-      backFriendlyTip: 'Snažno jača gluteus i zadnju ložu te štiti sakroilijakalni zglob bez tereta na leđima — ako osjetiš grč u zadnjoj loži ili uvijanje leđa, stani na 6 po strani ili prijeđi na dvonožni most.',
+      description: 'Lezi na strunjaču i podigni kukove u čvrst most. Držeći zdjelicu savršeno vodoravno (bez propadanja jedne strane), polagano odvoji jedno stopalo par centimetara od poda na 2 sekunde, vrati pa zamijeni nogu.',
+      backFriendlyTip: 'Snažno jača gluteus i zadnju ložu te štiti sakroilijakalni zglob bez tereta na leđima — ako osjetiš grč u zadnjoj loži ili uvijanje leđa, smanji broj izmjena ili prijeđi na dvonožni most.',
       targetMuscles: ['Gluteus maximus', 'Gluteus medius', 'Zadnja loža', 'Zdjelica'],
-      progressionNote: `Donji lanac R${scale.legsTier}/3`,
     },
     {
       id: 'legs_calf_tibialis_superset',
@@ -851,8 +812,8 @@ export function getWorkoutDatabase(progression: {
     },
   ];
 
-  // --- EMOM 16 MIN (Bez ponavljanja Dead Buga i Reverse Step-upa — skaliran iz Benchmarka!) ---
-  const emomPlankSec = Math.min(40, Math.max(25, Math.round(scale.plankWorkSec * 0.7 / 5) * 5));
+  // --- EMOM 16 MIN (Izravno benchmark skaliranje samo za Sklekove, Prednji Plank i Wall Sit!) ---
+  const emomPlankSec = scale.emomPlankWorkSec;
   const emomExercises: ExerciseItem[] = [
     {
       id: 'emom_pushups_minute',
@@ -868,28 +829,30 @@ export function getWorkoutDatabase(progression: {
       description: `Na početku minute odradi ${scale.emomPushReps} čistih sklekova na ručkama. Ostatak minute do gonga koristi za mirno disanje i oporavak!`,
       backFriendlyTip: 'Stisni gluteuse i donji trbuh tako da lumbalni dio ne visi; ručke rasterećuju zapešća.',
       targetMuscles: ['Prsa', 'Triceps', 'Prednje rame'],
-      progressionNote: `~45% Benchmark sklekova (${scale.effectiveMaxPushups})`,
+      progressionNote:
+        scale.pushupsSource.sourceQuality !== 'none'
+          ? `~45% Benchmark sklekova (${scale.pushupsSource.rawValue})`
+          : 'Konzervativna baza sklekova',
     },
     {
       id: 'emom_box_squat_minute',
       name: 'Minuta 2: Ritmični Box Čučanj (dodir kauča)',
-      croatianName: `Minuta 2: Box čučanj do kauča (${scale.squatWorkingReps} ponavljanja)`,
+      croatianName: 'Minuta 2: Box čučanj do kauča (12 ponavljanja)',
       sets: 4,
-      reps: `${scale.squatWorkingReps} ponavljanja`,
-      targetCount: scale.squatWorkingReps,
+      reps: '12 ponavljanja',
+      targetCount: 12,
       isTimed: false,
       durationSeconds: 35,
       tempo: 'Kontrolirani dodir kauča, snažan ustanak',
       restSeconds: 25,
-      description: `Na početku 2. minute odradi ${scale.squatWorkingReps} čistih čučnjeva do laganog dodira ruba kauča (stopala blago vani za slobodu desnog kuka). Ostatak minute odmaraš.`,
+      description: 'Na početku 2. minute odradi 12 čistih čučnjeva do laganog dodira ruba kauča (stopala blago vani za slobodu desnog kuka). Ostatak minute odmaraš.',
       backFriendlyTip: 'Bez kompresije kralježnice i bez prekomjernog savijanja kuka.',
       targetMuscles: ['Kvadriceps', 'Gluteus'],
-      progressionNote: `Donji lanac R${scale.legsTier}/3`,
     },
     {
       id: 'emom_plank_taps_minute',
-      name: 'Minuta 3: Visoki Plank sa sporim dodirom ramena',
-      croatianName: `Minuta 3: Plank Shoulder Taps (${emomPlankSec}s / bez njihanja kukova)`,
+      name: 'Minuta 3: Prednji Plank (ili Plank sa sporim dodirom ramena)',
+      croatianName: `Minuta 3: Prednji Plank (${emomPlankSec}s / bez njihanja kukova)`,
       sets: 4,
       reps: `${emomPlankSec} sekundi rada`,
       targetCount: emomPlankSec,
@@ -897,10 +860,13 @@ export function getWorkoutDatabase(progression: {
       durationSeconds: emomPlankSec,
       tempo: 'Sporo, bez rotacije zdjelice',
       restSeconds: 60 - emomPlankSec,
-      description: `Na početku 3. minute zauzmi visoki plank (stopala šire radi stabilnosti) i ${emomPlankSec} sekundi polako dotiči suprotno rame bez njihanja kukovima (možeš držati i čisti plank na podlakticama).`,
-      backFriendlyTip: 'Antirotacijska snaga dubokog trupa — čuva SI zglob i donji dio leđa.',
+      description: `Na početku 3. minute zauzmi čvrst prednji plank (na podlakticama ili visoki plank sa sporim dodirom ramena) u trajanju ${emomPlankSec} sekundi bez propadanja donjih leđa.`,
+      backFriendlyTip: 'Anti-ekstenzijska kontrola prednjeg trupa — čuva SI zglob i donji dio leđa.',
       targetMuscles: ['Transversus abdominis', 'Duboki trup', 'Ramena'],
-      progressionNote: `Skalirano od Plank testa (${scale.effectivePlankSec}s)`,
+      progressionNote:
+        scale.plankSource.sourceQuality !== 'none'
+          ? `Skalirano od Plank testa (${scale.plankSource.rawValue}s)`
+          : 'Konzervativna baza prednjeg planka',
     },
     {
       id: 'emom_wallsit_minute',
@@ -916,11 +882,14 @@ export function getWorkoutDatabase(progression: {
       description: `Zauzmi položaj uza zid pod 90°. Drži ${scale.emomWallSitSec} sekundi, a preostalih ${60 - scale.emomWallSitSec} sekundi odmori prije sljedećeg kruga.`,
       backFriendlyTip: 'Izometrička kontrakcija nogu uz potporu zida minimizira aksijalno savijanje kralježnice.',
       targetMuscles: ['Kvadriceps', 'Gluteus'],
-      progressionNote: `~62% Benchmark Wall Sita (${scale.effectiveWallSitSec}s)`,
+      progressionNote:
+        scale.wallSitSource.sourceQuality !== 'none'
+          ? `~60% Benchmark Wall Sita (${scale.wallSitSource.rawValue}s)`
+          : 'Konzervativna baza Wall Sita',
     },
   ];
 
-  // --- IZOMETRIJA (Skalirana iz Benchmarka + Yoga Block Chest Crush!) ---
+  // --- IZOMETRIJA (Wall Sit iz Wall Sit testa; Supine Elbow Back Drive gruba referenca iz W-Holda; ostalo fiksna baza!) ---
   const isometricExercises: ExerciseItem[] = [
     {
       id: 'iso_wall_sit_40',
@@ -936,76 +905,81 @@ export function getWorkoutDatabase(progression: {
       description: `Spusti se u čučanj uz zid pod 90°. Pritisni donji dio leđa ravno uz zid i drži punih ${scale.wallSitWorkSec} sekundi.`,
       backFriendlyTip: 'Zid nosi težinu kralježnice.',
       targetMuscles: ['Kvadriceps', 'Gluteus'],
-      progressionNote: `~72% Benchmark Wall Sita (${scale.effectiveWallSitSec}s)`,
+      progressionNote:
+        scale.wallSitSource.sourceQuality !== 'none'
+          ? `~70% Benchmark Wall Sita (${scale.wallSitSource.rawValue}s)`
+          : 'Konzervativna baza Wall Sita',
     },
     {
       id: 'iso_towel_row_upper_back',
       name: 'Towel Isometric Row & Scapular Pull (Veslanje ručnikom)',
-      croatianName: `Izometričko veslanje ručnikom za gornja leđa i biceps (${scale.pullHoldSec}s)`,
+      croatianName: 'Izometričko veslanje ručnikom za gornja leđa i biceps (35s)',
       sets: 3,
-      reps: `${scale.pullHoldSec} sekundi`,
-      targetCount: scale.pullHoldSec,
+      reps: '35 sekundi',
+      targetCount: 35,
       isTimed: true,
-      durationSeconds: scale.pullHoldSec,
+      durationSeconds: 35,
       tempo: 'Maksimalno povlačenje laktova unazad',
       restSeconds: 60,
-      description: `Sjedi na yoga strunjaču s ispruženim ili blago savijenim nogama i prebaci čvrsti ručnik preko stopala. Leđa ravna, prsa otvorena: povuci krajeve ručnika laktovima snažno unazad i stisni lopatice prema kralježnici te drži punu tenziju ${scale.pullHoldSec} sekundi.`,
-      backFriendlyTip: 'Sjedeća varijanta s ručnikom oko stopala daje brutalnu snagu romboidima, latisimusu i bicepsu uz 100% stabilna donja leđa.',
+      description: 'Sjedi na yoga strunjaču s ispruženim ili blago savijenim nogama i prebaci čvrsti ručnik preko stopala. Leđa ravna, prsa otvorena: povuci krajeve ručnika laktovima snažno unazad i stisni lopatice prema kralježnici te drži punu tenziju 35 sekundi.',
+      backFriendlyTip: 'Sjedeća varijanta s ručnikom oko stopala daje snažan stimulans romboidima, latisimusu i bicepsu uz 100% stabilna donja leđa.',
       targetMuscles: ['Gornja leđa', 'Romboidi', 'Latissimus', 'Biceps', 'Podlaktice'],
-      progressionNote: `~75% Benchmark W-Holda (${scale.effectiveUpperBackSec}s)`,
     },
     {
       id: 'iso_yoga_block_chest_crush',
       name: 'Yoga Block Chest Crush (Izometrički stisak za prsa i ruke)',
-      croatianName: `Izometrički stisak yoga bloka ispred prsa (${scale.pullHoldSec}s)`,
+      croatianName: 'Izometrički stisak yoga bloka ispred prsa (35s)',
       sets: 3,
-      reps: `${scale.pullHoldSec} sekundi`,
-      targetCount: scale.pullHoldSec,
+      reps: '35 sekundi',
+      targetCount: 35,
       isTimed: true,
-      durationSeconds: scale.pullHoldSec,
+      durationSeconds: 35,
       tempo: 'Kontinuirani maksimalni pritisak dlanovima u yoga blok',
       restSeconds: 50,
-      description: `Stani ili sjedni uspravno, stavi yoga blok između dlanova ispred sredine prsa (laktovi lagano podignuti, ramena spuštena). Stišći blok najjače što možeš ${scale.pullHoldSec} sekundi kao da ga želiš zdrobiti — aktivira prsa, prednje rame i triceps bez ikakvog stresa na zglobove!`,
+      description: 'Stani ili sjedni uspravno, stavi yoga blok između dlanova ispred sredine prsa (laktovi lagano podignuti, ramena spuštena). Stišći blok najjače što možeš 35 sekundi kao da ga želiš zdrobiti — aktivira prsa, prednje rame i triceps bez ikakvog stresa na zglobove!',
       backFriendlyTip: 'Čista izometrija prsa i ruku s nula opterećenja na zapešća, kukove ili kralježnicu.',
       targetMuscles: ['Prsni mišići', 'Prednje rame', 'Triceps'],
-      progressionNote: `Skalirano (${scale.pullHoldSec}s izdržaj)`,
     },
     {
       id: 'iso_supine_elbow_back_drive',
       name: 'Supine Elbow Back Drive (Podno otvaranje za romboide)',
-      croatianName: `Podni most laktovima za gornja leđa (${scale.pullHoldSec}s)`,
+      croatianName: `Podni most laktovima za gornja leđa (${scale.scapularHoldWorkSec}s)`,
       sets: 3,
-      reps: `${scale.pullHoldSec} sekundi`,
-      targetCount: scale.pullHoldSec,
+      reps: `${scale.scapularHoldWorkSec} sekundi`,
+      targetCount: scale.scapularHoldWorkSec,
       isTimed: true,
-      durationSeconds: scale.pullHoldSec,
+      durationSeconds: scale.scapularHoldWorkSec,
       tempo: 'Kontinuirani pritisak laktovima u pod',
       restSeconds: 50,
       description: 'Lezi na yoga strunjaču savijenih koljena (zdjelica mirno na podu). Savij laktove pod 90° uz tijelo, stisni šake prema stropu i snažno gurni laktove i stražnja ramena u pod, odižući prsni koš 2 cm dok lopatice spajaš prema kralježnici.',
       backFriendlyTip: 'Jedna od najpametnijih kućnih vježbi za gornja leđa i stražnje rame bez ikakvih sprava – lumbalna kralježnica ostaje potpuno rasterećena na podu.',
       targetMuscles: ['Romboidi', 'Srednji trapez', 'Stražnje rame'],
-      progressionNote: `~75% Benchmark W-Holda (${scale.effectiveUpperBackSec}s)`,
+      progressionNote:
+        scale.upperBackSource.sourceQuality !== 'none'
+          ? `Gruba referenca iz W-Hold testa (${scale.upperBackSource.rawValue}s)`
+          : 'Konzervativna baza izdržljivosti lopatica',
     },
   ];
 
-  // --- ANIMAL FLOW (Skaliran po afLevel + Benchmark Core) ---
+  // --- ANIMAL FLOW (Skaliran isključivo po afLevel — Beast Hold NE koristi Plank benchmark!) ---
   const afRepsBonus = Math.max(0, afLevel - 2);
+  const beastHoldBaseSec = 40;
   const afExercises: ExerciseItem[] = [
     {
       id: 'af_beast_hold',
       name: 'Beast Hold (Medvjeđi stav s izdržajem)',
-      croatianName: `Medvjeđi stav — koljena 2 cm od poda (${scale.beastHoldSec}s)`,
+      croatianName: `Medvjeđi stav — koljena 2 cm od poda (${beastHoldBaseSec}s)`,
       sets: 3,
-      reps: `${scale.beastHoldSec} sekundi`,
-      targetCount: scale.beastHoldSec,
+      reps: `${beastHoldBaseSec} sekundi`,
+      targetCount: beastHoldBaseSec,
       isTimed: true,
-      durationSeconds: scale.beastHoldSec,
+      durationSeconds: beastHoldBaseSec,
       tempo: 'Stabilna statika',
       restSeconds: 45,
-      description: `Spusti se na sve četiri na yoga strunjaču: dlanovi točno ispod ramena, koljena ispod kukova pod 90°. Odvoji koljena 2 cm od poda i zadrži ravan trup punih ${scale.beastHoldSec} sekundi.`,
+      description: `Spusti se na sve četiri na yoga strunjaču: dlanovi točno ispod ramena, koljena ispod kukova pod 90°. Odvoji koljena 2 cm od poda i zadrži ravan trup punih ${beastHoldBaseSec} sekundi.`,
       backFriendlyTip: 'Donji dio leđa ostaje potpuno neutralan – nema propadanja trbuha prema podu.',
       targetMuscles: ['Transversus abdominis', 'Ramena', 'Kvadriceps'],
-      progressionNote: `Animal Flow N${afLevel}/5 · Plank ${scale.effectivePlankSec}s`,
+      progressionNote: `Animal Flow N${afLevel}/5`,
     },
     {
       id: 'af_crab_reach',
@@ -1168,10 +1142,10 @@ export function getWorkoutDatabase(progression: {
     {
       id: 'pyramid_power_ladder',
       dateKey: '',
-      title: `Piramida Snage 1-${pyrPeak}-1: Prsa, Leđa & Ruke`,
+      title: `Piramida Snage: Sklekovi 1-${pyrPeak}-1, Leđa & Ruke`,
       type: 'pyramid',
       typeLabel: 'Piramida Snage',
-      tagline: `Uspon do ${pyrPeak} i silazak (${pyrTotal} pon./vježbi) — prsa, gornja leđa, triceps & biceps`,
+      tagline: `Sklekovi do ${pyrPeak} (${pyrTotal} pon.), ostale vježbe stabilna baza 1-${basePyrPeak}-1`,
       durationMin: 22,
       intensity: 'Umjeren',
       level: pLevel,
@@ -1179,7 +1153,7 @@ export function getWorkoutDatabase(progression: {
       isMandatoryBackRoutine: false,
       progressionSummary: scale.summaryTagline,
       muscleGroups: ['chest', 'arms', 'upper_back', 'shoulders'] as MuscleGroupKey[],
-      description: `Mentalno vrhunski format (${pyrLabel}) potpuno bez opterećenja nogu! Duboki sklekovi na ručkama, W-T povlačenje lopatica, triceps propadanja i biceps pregib ručnikom — visina piramide automatski raste s tvojim mjesečnim Benchmarkom!`,
+      description: `Piramida sklekova (${pyrLabel}) skalira se izravno iz Benchmark testa sklekova, dok W-T povlačenja, triceps propadanja i biceps pregib ručnikom koriste vlastitu konzervativnu bazu (${basePyrLabel}) i stvarnu evidenciju treninga.`,
       dadTip: 'U Sekciji 1 odradi Prsa + Gornja leđa, a u Sekciji 2 Ruke (Triceps + Biceps) dok beba spava!',
       exercises: pyramidExercises,
       microExercises: [
@@ -1205,13 +1179,13 @@ export function getWorkoutDatabase(progression: {
       sections: [
         {
           id: 'sec_pyr_1',
-          title: `Sekcija 1: Prsa & Gornja Leđa (Piramida 1-${pyrPeak}-1)`,
+          title: `Sekcija 1: Prsa (1-${pyrPeak}-1) & Gornja Leđa (1-${basePyrPeak}-1)`,
           recommendedTime: 'Prvi blok (11 min)',
           exercises: pyramidExercises.slice(0, 2),
         },
         {
           id: 'sec_pyr_2',
-          title: `Sekcija 2: Triceps & Biceps ručnikom (Piramida 1-${pyrPeak}-1)`,
+          title: `Sekcija 2: Triceps & Biceps ručnikom (1-${basePyrPeak}-1)`,
           recommendedTime: 'Drugi blok (11 min)',
           exercises: pyramidExercises.slice(2),
         },
@@ -1429,7 +1403,6 @@ export function getWorkoutDatabase(progression: {
           description: 'Lezi na strunjaču, postavi yoga blok između desnog dlana i desnog koljena i snažno ih stišći zajedno dok ispružaš lijevu ruku i lijevu nogu (donja leđa zalijepljena za pod!). Zamijeni stranu nakon serije.',
           backFriendlyTip: 'Zlatni standard za stabilnost lumbalnih diskova — pritisak u yoga blok automatski zaključava duboki trup.',
           targetMuscles: ['Transversus abdominis', 'Duboki trbušni mišići'],
-          progressionNote: `Trup R${scale.coreTier}/3 (${scale.effectivePlankSec}s Plank)`,
         },
         {
           id: 'core_wall_angels_pair',
@@ -1548,7 +1521,7 @@ export function getWorkoutDatabase(progression: {
       title: 'Izometrija Snaga: Gornja Leđa, Prsa (Blok) & Zid',
       type: 'isometrics',
       typeLabel: 'Izometrija',
-      tagline: `Wall Sit (${scale.wallSitWorkSec}s), Veslanje ručnikom (${scale.pullHoldSec}s), Yoga Block Stisak & Podni most`,
+      tagline: `Wall Sit (${scale.wallSitWorkSec}s), Veslanje ručnikom (35s), Yoga Block Stisak (35s) & Podni most (${scale.scapularHoldWorkSec}s)`,
       durationMin: 20,
       intensity: 'Umjeren',
       level: pLevel,
@@ -1556,7 +1529,7 @@ export function getWorkoutDatabase(progression: {
       isMandatoryBackRoutine: false,
       progressionSummary: scale.summaryTagline,
       muscleGroups: ['upper_back', 'chest', 'arms', 'quads'] as MuscleGroupKey[],
-      description: 'Najsigurnija metoda snage s nula udara na zglobove — spaja gornja leđa i biceps (ručnik + podni most), prsa (yoga blok) i noge (zidni čučanj), sve točno skalirano iz tvog Benchmarka!',
+      description: 'Najsigurnija metoda snage s nula udara na zglobove — Wall Sit se skalira izravno iz Benchmark Wall Sita, podni most koristi grubu referencu W-Holda, a veslanje ručnikom i stisak bloka koriste vlastitu konzervativnu bazu.',
       dadTip: 'Trebaš samo ručnik, yoga blok i zid. Noge možeš ujutro, a blok za gornji dio tijela popodne.',
       exercises: isometricExercises,
       microExercises: [
@@ -1598,7 +1571,7 @@ export function getWorkoutDatabase(progression: {
       dadTip: 'Radi bos na yoga strunjači. U Tata Modu podijeljeno je u dvije lagane sekcije po 10 min!',
       exercises: afExercises,
       microExercises: [
-        { ...afExercises[0], sets: 2, durationSeconds: Math.min(35, scale.beastHoldSec), reps: `${Math.min(35, scale.beastHoldSec)} sekundi`, targetCount: Math.min(35, scale.beastHoldSec) },
+        { ...afExercises[0], sets: 2, durationSeconds: 30, reps: '30 sekundi', targetCount: 30 },
         { ...afExercises[1], sets: 2 },
       ],
       sections: [

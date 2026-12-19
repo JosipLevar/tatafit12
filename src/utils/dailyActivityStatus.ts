@@ -1,9 +1,21 @@
 import {
+  BalanceCategory,
   BenchmarkResult,
+  BenchmarkTestId,
+  PerformedExerciseRecord,
   TataWorkoutMode,
   WorkoutLog,
   WorkoutType,
 } from '../types/workout';
+import {
+  BENCHMARK_QUALITY_LABELS_HR,
+  BENCHMARK_TEST_IDS,
+  BENCHMARK_TEST_META,
+  formatBenchmarkValue,
+  getBenchmarkTestValue,
+  getEffectiveBenchmarkTestQuality,
+} from './benchmarkProgression';
+import { projectPainEventsToLegacyPainRating } from './workoutExecution';
 import {
   formatMicroCompletionStatusHr,
   deriveMicroCompletionStatus,
@@ -537,9 +549,23 @@ export function evaluateBenchmarkSaveGuard(
   return { allowed: true, mode: 'create_new' };
 }
 
+const BENCHMARK_PRIMARY_CATEGORIES: Record<BenchmarkTestId, BalanceCategory> = {
+  bench_wall_sit: 'knee_dominant',
+  bench_plank: 'anti_extension',
+  bench_max_pushups: 'horizontal_push',
+  bench_upper_back_hold: 'shoulder_stability',
+};
+
 /**
  * Builds a new or updated `benchmark` WorkoutLog preserving stable `workoutId` and `completedAt`
  * when editing an existing benchmark record so XP Engine Lite remains 100% idempotent.
+ *
+ * Benchmark 2.0 honesty rules:
+ * - NEVER fabricates `painRating: 1`, `difficultyFeedback: 'just_right'`, or fake `durationMinutes: 15`.
+ * - ONLY valid (or legacy positive) tests are recorded as `completed` in `completedExerciseIds`
+ *   and `performedExercises`, so XP stays strictly proportional (max 120 XP at 4/4 valid).
+ * - Non-performed tests remain `unconfirmed`; submaximal / modified / pain_stopped tests are marked
+ *   `skipped` with their actual attempted value and any recorded `painEvents` preserved.
  */
 export function buildBenchmarkWorkoutLog(params: {
   dateKey: string;
@@ -547,70 +573,119 @@ export function buildBenchmarkWorkoutLog(params: {
   modeUsed: TataWorkoutMode;
   existingBenchmarkLog?: WorkoutLog;
   nowIso?: string;
+  durationMinutes?: number;
 }): WorkoutLog {
-  const { dateKey, result, modeUsed, existingBenchmarkLog, nowIso } = params;
-  const benchmarkExerciseIds = [
-    'bench_wall_sit',
-    'bench_plank',
-    'bench_max_pushups',
-    'bench_upper_back_hold',
-  ];
+  const { dateKey, result, modeUsed, existingBenchmarkLog, nowIso, durationMinutes } = params;
+  const benchmarkExerciseIds: BenchmarkTestId[] = [...BENCHMARK_TEST_IDS];
   const stableWorkoutId =
     existingBenchmarkLog?.workoutId || `monthly_benchmark_test_${dateKey}`;
-  const noteSuffix = result.notes && result.notes.trim() ? ` ${result.notes.trim()}` : '';
-  const summaryNotes = `Mjesečni Benchmark — Wall Sit: ${result.wallSitSeconds}s | Plank: ${result.plankSeconds}s | Sklekovi: ${result.maxPushups ?? 0} | W-Hold gornja leđa: ${result.upperBackHoldSeconds ?? 0}s.${noteSuffix}`;
 
-  const performedExercises = [
-    {
-      exerciseId: 'bench_wall_sit',
-      name: 'Wall Sit (Maksimalni izdržaj)',
-      status: 'completed' as const,
+  const completedExerciseIds: string[] = [];
+  const skippedExerciseIds: string[] = [];
+  const summaryParts: string[] = [];
+
+  const performedExercises: PerformedExerciseRecord[] = benchmarkExerciseIds.map(testId => {
+    const meta = BENCHMARK_TEST_META[testId];
+    const value = getBenchmarkTestValue(result, testId);
+    const effectiveQuality = getEffectiveBenchmarkTestQuality(result, testId);
+    const assessment = result.testAssessments?.[testId];
+    const painEvents = assessment?.painEvent ? [assessment.painEvent] : undefined;
+    const projectedPain = painEvents
+      ? projectPainEventsToLegacyPainRating(painEvents, false)
+      : undefined;
+
+    const isCompletedValid =
+      value > 0 &&
+      (effectiveQuality === 'valid' || effectiveQuality === 'legacy_unverified');
+
+    if (isCompletedValid) {
+      completedExerciseIds.push(testId);
+      summaryParts.push(`${meta.shortLabel}: ${formatBenchmarkValue(value, meta.unit)}`);
+      return {
+        exerciseId: testId,
+        name: meta.title,
+        status: 'completed',
+        plannedSets: 1,
+        completedSets: 1,
+        actualCount: value,
+        ...(meta.isTimed ? { isTimed: true } : {}),
+        ...(painEvents ? { painEvents } : {}),
+        ...(projectedPain !== undefined
+          ? { painRating: projectedPain, painRatingSource: 'projected_from_pain_events' as const }
+          : {}),
+        activityType: 'strength',
+        primaryCategory: BENCHMARK_PRIMARY_CATEGORIES[testId],
+      };
+    }
+
+    if (effectiveQuality === 'not_performed') {
+      return {
+        exerciseId: testId,
+        name: meta.title,
+        status: 'unconfirmed',
+        plannedSets: 1,
+        ...(meta.isTimed ? { isTimed: true } : {}),
+        activityType: 'strength',
+        primaryCategory: BENCHMARK_PRIMARY_CATEGORIES[testId],
+      };
+    }
+
+    // Attempted but not valid for scaling/comparison: submaximal, modified, or pain_stopped
+    skippedExerciseIds.push(testId);
+    const qLabel = BENCHMARK_QUALITY_LABELS_HR[effectiveQuality];
+    summaryParts.push(
+      value > 0
+        ? `${meta.shortLabel}: ${formatBenchmarkValue(value, meta.unit)} (${qLabel})`
+        : `${meta.shortLabel}: ${qLabel}`
+    );
+
+    return {
+      exerciseId: testId,
+      name: meta.title,
+      status: 'skipped',
       plannedSets: 1,
-      actualCount: result.wallSitSeconds,
-      isTimed: true,
-      activityType: 'strength' as const,
-      primaryCategory: 'knee_dominant' as const,
-    },
-    {
-      exerciseId: 'bench_plank',
-      name: 'Plank na podlakticama (Maksimalni izdržaj)',
-      status: 'completed' as const,
-      plannedSets: 1,
-      actualCount: result.plankSeconds,
-      isTimed: true,
-      activityType: 'strength' as const,
-      primaryCategory: 'anti_extension' as const,
-    },
-    {
-      exerciseId: 'bench_max_pushups',
-      name: 'Maksimalni čisti sklekovi (AMRAP)',
-      status: 'completed' as const,
-      plannedSets: 1,
-      actualCount: result.maxPushups ?? 0,
-      activityType: 'strength' as const,
-      primaryCategory: 'horizontal_push' as const,
-    },
-    {
-      exerciseId: 'bench_upper_back_hold',
-      name: 'Prone W-Hold (Maksimalni izdržaj)',
-      status: 'completed' as const,
-      plannedSets: 1,
-      actualCount: result.upperBackHoldSeconds ?? 0,
-      isTimed: true,
-      activityType: 'strength' as const,
-      primaryCategory: 'shoulder_stability' as const,
-    },
-  ];
+      ...(value > 0 ? { actualCount: value } : {}),
+      ...(meta.isTimed ? { isTimed: true } : {}),
+      ...(painEvents ? { painEvents } : {}),
+      ...(projectedPain !== undefined
+        ? { painRating: projectedPain, painRatingSource: 'projected_from_pain_events' as const }
+        : {}),
+      activityType: 'strength',
+      primaryCategory: BENCHMARK_PRIMARY_CATEGORIES[testId],
+    };
+  });
+
+  const noteSuffix = result.notes && result.notes.trim() ? ` ${result.notes.trim()}` : '';
+  const summaryCore =
+    summaryParts.length > 0 ? summaryParts.join(' | ') : 'Bez valjanih mjerenja';
+  const summaryNotes = `Mjesečni Benchmark — ${summaryCore}.${noteSuffix}`;
+
+  const resolvedDuration =
+    typeof durationMinutes === 'number' && Number.isFinite(durationMinutes) && durationMinutes > 0
+      ? Math.round(durationMinutes)
+      : 0;
 
   if (existingBenchmarkLog) {
+    const {
+      painRating: _removedPain,
+      difficultyFeedback: _removedDifficulty,
+      ...restExisting
+    } = existingBenchmarkLog;
     return {
-      ...existingBenchmarkLog,
+      ...restExisting,
+      schemaVersion: 2,
       dateKey,
       workoutId: stableWorkoutId,
       type: 'benchmark',
       status: 'completed',
+      durationMinutes:
+        typeof durationMinutes === 'number' && Number.isFinite(durationMinutes) && durationMinutes >= 0
+          ? Math.round(durationMinutes)
+          : 0,
       userNotes: summaryNotes,
-      completedExerciseIds: benchmarkExerciseIds,
+      completedExerciseIds,
+      ...(skippedExerciseIds.length > 0 ? { skippedExerciseIds } : { skippedExerciseIds: [] }),
+      plannedExerciseIds: benchmarkExerciseIds,
       performedExercises,
     };
   }
@@ -623,11 +698,10 @@ export function buildBenchmarkWorkoutLog(params: {
     type: 'benchmark',
     status: 'completed',
     completedAt: nowIso || new Date().toISOString(),
-    durationMinutes: 15,
-    painRating: 1,
-    difficultyFeedback: 'just_right',
+    durationMinutes: resolvedDuration,
     userNotes: summaryNotes,
-    completedExerciseIds: benchmarkExerciseIds,
+    completedExerciseIds,
+    ...(skippedExerciseIds.length > 0 ? { skippedExerciseIds } : {}),
     modeUsed,
     plannedWorkoutId: stableWorkoutId,
     plannedTitle: 'Mjesečni Benchmark: Test Snage & Izdržljivosti',

@@ -43,6 +43,7 @@ import {
   mergePersistedChallengeLedgerEntries,
   resolveMergedXpMigrationState,
 } from './xpEngine';
+import { sanitizeBenchmarkHistory } from './benchmarkProgression';
 import {
   MAX_ACTIVE_CHALLENGES,
   MAX_STORED_CHALLENGE_HISTORY,
@@ -181,9 +182,9 @@ export function sanitizeProgressionForFirestore(prog: UserProgression): Record<s
     .filter((id): id is string => typeof id === 'string' && id.length > 0)
     .slice(0, 100);
 
-  const benchmarkHistory = Array.isArray(prog.benchmarkHistory)
-    ? prog.benchmarkHistory.slice(-100).map(b => stripUndefinedDeep(b))
-    : [];
+  const benchmarkHistory = sanitizeBenchmarkHistory(prog.benchmarkHistory)
+    .slice(-100)
+    .map(b => stripUndefinedDeep(b));
 
   const readinessEntries = Object.entries(prog.readinessHistory || {}).slice(-900);
   const readinessHistory = stripUndefinedDeep(Object.fromEntries(readinessEntries));
@@ -772,9 +773,7 @@ export function mergeCloudAndLocalData(
       ...(localProgression.readinessHistory || {}),
       ...(cp.readinessHistory || {}),
     },
-    benchmarkHistory: Array.from(benchMap.values()).sort((a, b) =>
-      String(a.dateKey || '').localeCompare(String(b.dateKey || ''))
-    ),
+    benchmarkHistory: sanitizeBenchmarkHistory(Array.from(benchMap.values())),
     equipmentInventory: normalizeUserEquipmentInventory(
       cloudIsNewer
         ? (cp.equipmentInventory ?? localProgression.equipmentInventory)

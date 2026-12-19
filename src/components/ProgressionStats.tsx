@@ -14,7 +14,12 @@ import {
   normalizeUserEquipmentInventory,
 } from '../data/exerciseCatalog';
 import { formatZagrebDateNice, getZagrebDateString, isSameZagrebWeek } from '../utils/dateUtils';
-import { computeBenchmarkScaling } from '../utils/benchmarkProgression';
+import {
+  buildBenchmarkComparison,
+  computeBenchmarkScaling,
+  formatBenchmarkValue,
+  sortBenchmarkHistory,
+} from '../utils/benchmarkProgression';
 import { analyzeLoadAndJointReaction, formatLogMetricsLine } from '../utils/loadMonitor';
 import { WorkoutCalendar } from './WorkoutCalendar';
 import { WeeklyReviewCard } from './WeeklyReviewCard';
@@ -75,9 +80,7 @@ export const ProgressionStats: React.FC<ProgressionStatsProps> = ({
       : [...ownedEquipment, id];
     onUpdateEquipmentInventory(next);
   };
-  const benchmarkHistory = [...(progression.benchmarkHistory || [])].sort((a, b) =>
-    b.dateKey.localeCompare(a.dateKey)
-  );
+  const benchmarkHistory = sortBenchmarkHistory(progression.benchmarkHistory).reverse();
   const scaling = computeBenchmarkScaling(progression);
   const todayStr = getZagrebDateString();
   const weeklyWorkoutsCount = logs.filter(
@@ -394,11 +397,11 @@ export const ProgressionStats: React.FC<ProgressionStatsProps> = ({
           <p className="text-[11px] text-emerald-300/90 mt-1">{scaling.summaryTagline}</p>
         </div>
 
-        {/* Live Benchmark-Driven Working Targets */}
+        {/* Live Direct-Only Benchmark Working Targets */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
           <div className="bg-slate-950 border border-slate-800/90 rounded-2xl p-3">
             <span className="text-[10px] uppercase font-bold text-slate-500 block">
-              Sklekovi · Razina {scaling.pushTier}/4
+              Sklekovi · {scaling.pushupsSource.sourceQuality === 'valid' ? 'Valjan' : scaling.pushupsSource.sourceQuality === 'legacy_unverified' ? 'Stari zapis' : 'Osnovna baza'}
             </span>
             <span className="text-sm font-black font-mono text-rose-300 mt-0.5 block">
               {scaling.pushWorkingReps} pon. / ser.
@@ -410,89 +413,105 @@ export const ProgressionStats: React.FC<ProgressionStatsProps> = ({
 
           <div className="bg-slate-950 border border-slate-800/90 rounded-2xl p-3">
             <span className="text-[10px] uppercase font-bold text-slate-500 block">
-              Noge · Razina {scaling.legsTier}/3
+              Wall Sit · {scaling.wallSitSource.sourceQuality === 'valid' ? 'Valjan' : scaling.wallSitSource.sourceQuality === 'legacy_unverified' ? 'Stari zapis' : 'Osnovna baza'}
             </span>
             <span className="text-sm font-black font-mono text-amber-300 mt-0.5 block">
-              Wall Sit {scaling.wallSitWorkSec}s
+              Radno {scaling.wallSitWorkSec}s
             </span>
             <span className="text-[10px] text-slate-400 block mt-0.5">
-              Čučanj {scaling.squatWorkingReps} · Split {scaling.splitSquatReps}/noga
+              EMOM {scaling.emomWallSitSec}s · Samo Wall Sit
             </span>
           </div>
 
           <div className="bg-slate-950 border border-slate-800/90 rounded-2xl p-3">
             <span className="text-[10px] uppercase font-bold text-slate-500 block">
-              Trup · Razina {scaling.coreTier}/3
+              Prednji Plank · {scaling.plankSource.sourceQuality === 'valid' ? 'Valjan' : scaling.plankSource.sourceQuality === 'legacy_unverified' ? 'Stari zapis' : 'Osnovna baza'}
             </span>
             <span className="text-sm font-black font-mono text-emerald-300 mt-0.5 block">
-              Plank {scaling.plankWorkSec}s
+              Radno {scaling.plankWorkSec}s
             </span>
             <span className="text-[10px] text-slate-400 block mt-0.5">
-              Bočni {scaling.sidePlankWorkSec}s · Dead Bug {scaling.deadBugPerSide}/str.
+              EMOM {scaling.emomPlankWorkSec}s · Samo prednji plank
             </span>
           </div>
 
           <div className="bg-slate-950 border border-slate-800/90 rounded-2xl p-3">
             <span className="text-[10px] uppercase font-bold text-slate-500 block">
-              Gornja Leđa · Razina {scaling.pullTier}/3
+              Prone W-Hold · {scaling.upperBackSource.sourceQuality === 'valid' ? 'Valjan' : scaling.upperBackSource.sourceQuality === 'legacy_unverified' ? 'Stari zapis' : 'Osnovna baza'}
             </span>
             <span className="text-sm font-black font-mono text-indigo-300 mt-0.5 block">
-              W-Hold {scaling.pullHoldSec}s
+              Lopatice ~{scaling.scapularHoldWorkSec}s
             </span>
             <span className="text-[10px] text-slate-400 block mt-0.5">
-              Ručnik biceps {scaling.towelCurlReps} · {scaling.pullWorkingReps} pon.
+              Samo gruba referenca izdržljivosti
             </span>
           </div>
         </div>
 
         {benchmarkHistory.length === 0 ? (
           <p className="text-xs text-slate-400 leading-relaxed">
-            Još nema zabilježenih testova. Algoritam automatski aktivira Benchmark test na sljedeći dan kad jutarnja procjena bude u <strong className="text-emerald-400">Zelenoj zoni</strong> (Wall Sit, Plank, Max Sklekovi & Prone W-Hold). Svaki novi mjesečni test automatski podiže gornje radne brojke.
+            Još nema zabilježenih testova. Algoritam automatski aktivira Benchmark test na sljedeći dan kad jutarnja procjena bude u <strong className="text-emerald-400">Zelenoj zoni</strong> (Wall Sit, Prednji Plank, Max Sklekovi & Prone W-Hold). Samo valjani rezultati ulaze u izravno skaliranje.
           </p>
         ) : (
           <div className="space-y-2.5">
-            {benchmarkHistory.map((b, idx) => {
-              const prev = benchmarkHistory[idx + 1];
-              const deltaText = (cur?: number, old?: number, unit = '') => {
-                if (cur === undefined || old === undefined) return null;
-                const d = cur - old;
-                if (d === 0) return null;
-                return (
-                  <span className={`ml-1 font-bold ${d > 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                    ({d > 0 ? `+${d}` : d}{unit})
-                  </span>
-                );
-              };
+            {benchmarkHistory.map(b => {
+              const report = buildBenchmarkComparison(b, progression.benchmarkHistory);
               return (
-                <div key={b.id} className="bg-slate-950 border border-slate-800 rounded-2xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <div>
-                    <span className="text-xs font-bold text-amber-300 font-mono">
-                      {formatZagrebDateNice(b.dateKey)} ({b.dateKey})
+                <div key={b.id} className="bg-slate-950 border border-slate-800 rounded-2xl p-3.5 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="text-xs font-bold text-amber-300 font-mono">
+                        {formatZagrebDateNice(b.dateKey)} ({b.dateKey})
+                      </span>
+                      {report.isLegacyCurrent && (
+                        <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-400">
+                          Stari zapis (kvaliteta nije bila evidentirana)
+                        </span>
+                      )}
+                      {b.notes && <p className="text-[11px] text-slate-400 mt-0.5 italic">"{b.notes}"</p>}
+                    </div>
+                    <span className="text-[10px] font-mono text-slate-400">
+                      {report.isFirstBenchmark
+                        ? 'Početna baza'
+                        : `Valjani: ${report.validCount}/4`}
                     </span>
-                    {b.notes && <p className="text-[11px] text-slate-400 mt-0.5 italic">"{b.notes}"</p>}
                   </div>
-                  <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
-                    <span className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-800 text-amber-300">
-                      Wall Sit: {b.wallSitSeconds}s{deltaText(b.wallSitSeconds, prev?.wallSitSeconds, 's')}
-                    </span>
-                    <span className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-800 text-emerald-300">
-                      Plank: {b.plankSeconds}s{deltaText(b.plankSeconds, prev?.plankSeconds, 's')}
-                    </span>
-                    {b.maxPushups !== undefined && (
-                      <span className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-800 text-rose-300">
-                        Sklekovi: {b.maxPushups}{deltaText(b.maxPushups, prev?.maxPushups)}
-                      </span>
-                    )}
-                    {b.upperBackHoldSeconds !== undefined && (
-                      <span className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-800 text-indigo-300">
-                        W-Hold: {b.upperBackHoldSeconds}s{deltaText(b.upperBackHoldSeconds, prev?.upperBackHoldSeconds, 's')}
-                      </span>
-                    )}
-                    {b.hipMobilityScore !== undefined && b.maxPushups === undefined && (
-                      <span className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-800 text-indigo-300">
-                        Kuk/Leđa: {b.hipMobilityScore}/5
-                      </span>
-                    )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs font-mono">
+                    {report.rows.map(row => {
+                      const deltaColor =
+                        row.direction === 'improved'
+                          ? 'text-emerald-400'
+                          : row.direction === 'declined'
+                            ? 'text-rose-400'
+                            : row.direction === 'same'
+                              ? 'text-amber-300'
+                              : 'text-slate-500';
+                      return (
+                        <div
+                          key={row.testId}
+                          className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-between gap-2"
+                        >
+                          <span className="text-slate-200 truncate">
+                            {row.shortLabel}:{' '}
+                            <strong>
+                              {row.currentQuality === 'not_performed'
+                                ? '—'
+                                : formatBenchmarkValue(row.currentValue, row.unit)}
+                            </strong>
+                          </span>
+                          <span className={`text-[10px] font-bold shrink-0 ${deltaColor}`}>
+                            {row.comparable && row.delta !== null
+                              ? `${row.delta > 0 ? `+${row.delta}` : row.delta}${row.unit === 's' ? 's' : ''}`
+                              : row.currentQuality === 'not_performed'
+                                ? 'Nije odrađeno'
+                                : row.direction === 'baseline'
+                                  ? 'Baza'
+                                  : row.statusLabelHr}
+                          </span>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               );
@@ -535,6 +554,8 @@ export const ProgressionStats: React.FC<ProgressionStatsProps> = ({
                           ? 'bg-rose-500/20 text-rose-400 border border-rose-500/30'
                           : isRestDay
                           ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
+                          : typeof log.painRating !== 'number'
+                          ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
                           : log.painRating <= 2
                           ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
                           : log.painRating === 3
@@ -542,7 +563,15 @@ export const ProgressionStats: React.FC<ProgressionStatsProps> = ({
                           : 'bg-rose-500/20 text-rose-400 border border-rose-500/30'
                       }`}
                     >
-                      {isSkipped ? 'X' : isRestDay ? '🌱' : `${log.painRating}/5`}
+                      {isSkipped
+                        ? 'X'
+                        : isRestDay
+                          ? '🌱'
+                          : typeof log.painRating === 'number'
+                            ? `${log.painRating}/5`
+                            : log.type === 'benchmark'
+                              ? 'BM'
+                              : '—'}
                     </div>
 
                     <div>
@@ -605,8 +634,12 @@ export const ProgressionStats: React.FC<ProgressionStatsProps> = ({
                       </span>
                     ) : (
                       <>
-                        <span className="font-mono">{log.durationMinutes} min</span>
-                        <span aria-hidden="true">·</span>
+                        {typeof log.durationMinutes === 'number' && log.durationMinutes > 0 && (
+                          <>
+                            <span className="font-mono">{log.durationMinutes} min</span>
+                            <span aria-hidden="true">·</span>
+                          </>
+                        )}
                         <span className="text-emerald-400 font-bold flex items-center gap-1">
                           <CheckCircle2 className="w-3.5 h-3.5" />
                           Odrađeno

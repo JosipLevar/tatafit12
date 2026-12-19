@@ -754,7 +754,7 @@ export function computeTrainingBalance(
     const in7d = daysAgo >= 0 && daysAgo <= 6;
     const in28d = daysAgo >= 0 && daysAgo <= 27;
 
-    if (in7d && daysAgo <= 2 && log.painRating >= 3) {
+    if (in7d && daysAgo <= 2 && typeof log.painRating === 'number' && log.painRating >= 3) {
       const sorePart =
         log.metrics?.soreAreas && log.metrics.soreAreas.length > 0
           ? ` (${log.metrics.soreAreas.join(', ')})`

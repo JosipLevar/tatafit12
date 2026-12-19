@@ -1,4 +1,9 @@
 import { BenchmarkResult, TataWorkoutMode, UserProgression, WorkoutLog, WorkoutMetrics, WorkoutType } from '../types/workout';
+import {
+  areAllBenchmarkTestsValid,
+  sanitizeBenchmarkResult,
+  sortBenchmarkHistory,
+} from './benchmarkProgression';
 import { getZagrebDateString } from './dateUtils';
 import { applyXpReconciliation, getWorkoutLogKey } from './xpEngine';
 
@@ -379,7 +384,10 @@ export function redeemXpReward(
 }
 
 /**
- * Spremanje rezultata Benchmark testiranja (Wall Sit, Plank, Max Sklekovi, Prone W-Hold)
+ * Spremanje rezultata Benchmark testiranja (Wall Sit, Plank, Max Sklekovi, Prone W-Hold).
+ * - Čuva stabilan `id` pri uređivanju postojećeg datuma.
+ * - Uvijek deterministički sortira `benchmarkHistory` po `dateKey`.
+ * - Bedž `badge_benchmark_champion` dodjeljuje ISKLJUČIVO ako su sva 4 testa strogo `valid`.
  */
 export function recordBenchmarkResult(
   result: BenchmarkResult,
@@ -392,16 +400,26 @@ export function recordBenchmarkResult(
     updated.benchmarkHistory = [];
   }
 
-  updated.benchmarkHistory = [
-    ...updated.benchmarkHistory.filter(b => b.dateKey !== result.dateKey),
-    result,
-  ];
+  const existingSameDate = updated.benchmarkHistory.find(b => b.dateKey === result.dateKey);
+  const sanitized = sanitizeBenchmarkResult({
+    ...result,
+    id: existingSameDate?.id || result.id || `bench_${result.dateKey}`,
+  });
+  const normalizedResult: BenchmarkResult = sanitized || {
+    ...result,
+    id: existingSameDate?.id || result.id || `bench_${result.dateKey}`,
+  };
 
-  // Benchmark dobiva točno 120 XP putem XP Engine Lite kad se spremi benchmark WorkoutLog (bez duplog +75 bonusa)
+  updated.benchmarkHistory = sortBenchmarkHistory([
+    ...updated.benchmarkHistory.filter(b => b.dateKey !== normalizedResult.dateKey),
+    normalizedResult,
+  ]);
+
+  // Benchmark dobiva do 120 XP putem XP Engine Lite proporcionalno valjanim testovima (bez duplog +75 bonusa)
   const bonusXp = 0;
 
   const existingBadges = new Set(updated.unlockedBadges);
-  if (!existingBadges.has('badge_benchmark_champion')) {
+  if (areAllBenchmarkTestsValid(normalizedResult) && !existingBadges.has('badge_benchmark_champion')) {
     newlyUnlockedBadges.push('badge_benchmark_champion');
     updated.unlockedBadges.push('badge_benchmark_champion');
   }
@@ -410,6 +428,96 @@ export function recordBenchmarkResult(
     updatedProgression: updated,
     newlyUnlockedBadges,
     bonusXp,
+  };
+}
+
+/**
+ * Namjenska obrada završenog Benchmark testiranja (Benchmark 2.0).
+ *
+ * Razlike u odnosu na generički `processWorkoutCompletion`:
+ * - Ne prima niti pretpostavlja `painRating: 1` niti `difficultyFeedback: 'just_right'`.
+ * - Nikada ne mijenja `calisthenicsLevel`, `runningLevel`, `cardioEngineLevel`, `backRehabCount` ni druge levele.
+ * - Ažurira `totalWorkoutsCompleted`, `lastCompletedDate`, `currentStreak` / `bestStreak` i pomiruje XP
+ *   isključivo kroz `xpEngine.ts` (proporcionalno valjanim testovima, max 120 XP).
+ * - Bedž `badge_benchmark_champion` dodjeljuje samo ako su sva 4/4 testa strogo `valid`.
+ */
+export function processBenchmarkCompletion(
+  result: BenchmarkResult,
+  benchmarkLog: WorkoutLog,
+  currentProgression: UserProgression,
+  allLogs: WorkoutLog[],
+  targetDateKey?: string
+): CompletionResult {
+  const effectiveDateStr = targetDateKey || benchmarkLog.dateKey || getZagrebDateString();
+  const newlyUnlockedBadges: string[] = [];
+  const updatedBase: UserProgression = JSON.parse(JSON.stringify(currentProgression));
+
+  const { updatedProgression: updated, xpDelta: xpGained } = applyXpReconciliation(
+    updatedBase,
+    allLogs,
+    {
+      excludeLogKeysFromLegacyBaseline: [
+        getWorkoutLogKey({ dateKey: effectiveDateStr, workoutId: benchmarkLog.workoutId }),
+      ],
+    }
+  );
+  updated.totalWorkoutsCompleted += 1;
+
+  // Identična streak logika kao za redovnu trening aktivnost
+  const lastDate = updated.lastCompletedDate;
+  if (!lastDate) {
+    updated.currentStreak = Math.max(1, computeConsecutiveStreak(allLogs, effectiveDateStr));
+    updated.lastCompletedDate = effectiveDateStr;
+  } else if (effectiveDateStr > lastDate) {
+    const diffDays = getDaysBetweenDateKeys(lastDate, effectiveDateStr);
+    const missedDays = Math.max(0, diffDays - 1);
+
+    if (diffDays <= 1) {
+      updated.currentStreak += 1;
+    } else if (missedDays >= 1 && (updated.streakFreezes || 0) >= missedDays) {
+      updated.streakFreezes -= missedDays;
+      updated.currentStreak += 1;
+    } else {
+      updated.currentStreak = 1;
+    }
+    updated.lastCompletedDate = effectiveDateStr;
+    const chain = computeConsecutiveStreak(allLogs, updated.lastCompletedDate);
+    updated.currentStreak = Math.max(updated.currentStreak, chain);
+  } else if (effectiveDateStr < lastDate) {
+    const chain = computeConsecutiveStreak(allLogs, lastDate);
+    updated.currentStreak = Math.max(updated.currentStreak, chain);
+  }
+
+  if (updated.currentStreak > updated.bestStreak) {
+    updated.bestStreak = updated.currentStreak;
+  }
+
+  const existingBadges = new Set(updated.unlockedBadges);
+  const checkAndUnlock = (badgeId: string, condition: boolean) => {
+    if (condition && !existingBadges.has(badgeId)) {
+      newlyUnlockedBadges.push(badgeId);
+      updated.unlockedBadges.push(badgeId);
+      existingBadges.add(badgeId);
+    }
+  };
+
+  const todayReadiness = updated.readinessHistory?.[effectiveDateStr];
+  const hadPoorSleep =
+    todayReadiness?.sleepQuality === 'poor' || todayReadiness?.sleepQuality === 'terrible';
+
+  checkAndUnlock('badge_super_dad', updated.preferences.dadMode && updated.totalWorkoutsCompleted >= 1);
+  checkAndUnlock('badge_night_shift', hadPoorSleep);
+  checkAndUnlock('badge_incubator_hero', updated.totalWorkoutsCompleted >= 7);
+  checkAndUnlock('badge_streak_3', updated.currentStreak >= 3);
+  checkAndUnlock('badge_streak_5', updated.currentStreak >= 5);
+  checkAndUnlock('badge_streak_7', updated.currentStreak >= 7);
+  checkAndUnlock('badge_streak_30', updated.currentStreak >= 30);
+  checkAndUnlock('badge_benchmark_champion', areAllBenchmarkTestsValid(result));
+
+  return {
+    updatedProgression: updated,
+    newlyUnlockedBadges,
+    xpGained,
   };
 }
 

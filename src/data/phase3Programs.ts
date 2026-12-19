@@ -237,7 +237,9 @@ export function buildPhase3Workouts(ctx: Phase3ProgramBuildContext): DailyWorkou
   // TRENING B – UPPER BODY & BACK BALANCE (~50 min incl. warm-up & cooldown)
   // =========================================================================
   const pushWorkingReps = Math.max(8, Math.min(15, scale.pushWorkingReps));
-  const pikeWorkingReps = Math.max(6, Math.min(10, Math.round(scale.pushWorkingReps * 0.65)));
+  // Pike push-ups (vertikalni potisak) NE smiju se skalirati iz testa horizontalnih sklekova;
+  // koriste konzervativnu bazu i stvarnu evidenciju serija iz Exercise Progression Enginea.
+  const pikeWorkingReps = 8;
 
   const strengthBExercises: ExerciseItem[] = [
     {
@@ -273,7 +275,12 @@ export function buildPhase3Workouts(ctx: Phase3ProgramBuildContext): DailyWorkou
       backFriendlyTip:
         'Neutralni hvat na ručkama čuva zapešća, a aktivan trup drži lumbalnu kralježnicu stabilnom. Ako RPE prelazi 8.5, podigni ruke na kauč.',
       targetMuscles: ['Prsni mišići', 'Prednje rame', 'Triceps', 'Trup'],
-      progressionNote: `Benchmark baza: ${scale.effectiveMaxPushups} max`,
+      progressionNote:
+        scale.pushupsSource.sourceQuality !== 'none'
+          ? `Benchmark baza: ${scale.pushupsSource.rawValue} max sklekova${
+              scale.pushupsSource.sourceQuality === 'legacy_unverified' ? ' (stari zapis)' : ''
+            }`
+          : 'Konzervativna baza (bez valjanog benchmarka sklekova)',
     },
     {
       id: 'band_split_stance_row',

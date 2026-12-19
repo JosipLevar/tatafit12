@@ -85,6 +85,7 @@ import {
   TodayState
 } from './utils/storage';
 import { 
+  processBenchmarkCompletion,
   processWorkoutCompletion, 
   processWorkoutSkip, 
   processRestDayLog,
@@ -93,7 +94,10 @@ import {
 } from './utils/progressionEngine';
 import { applyXpReconciliation, getWorkoutLogKey } from './utils/xpEngine';
 import { getEffectiveDailyTarget, getWorkoutDurationInfo, transformExerciseForMode } from './utils/exerciseTarget';
-import { computeBenchmarkScaling } from './utils/benchmarkProgression';
+import {
+  computeBenchmarkScaling,
+  resolveConfirmedTodayBenchmarkValues,
+} from './utils/benchmarkProgression';
 import { analyzeLoadAndJointReaction } from './utils/loadMonitor';
 import {
   deriveMicroCompletionStatus,
@@ -1467,16 +1471,9 @@ function TataFitDashboard({
     const benchOutcome = recordBenchmarkResult({ ...result, dateKey: effectiveDate }, progression);
     const isUpdatingExistingBenchmark = benchGuard.mode === 'update_existing';
 
-    const benchmarkExerciseIds = [
-      'bench_wall_sit',
-      'bench_plank',
-      'bench_max_pushups',
-      'bench_upper_back_hold',
-    ];
-
     const benchmarkLog = buildBenchmarkWorkoutLog({
       dateKey: effectiveDate,
-      result,
+      result: { ...result, dateKey: effectiveDate },
       modeUsed: tataWorkoutMode,
       existingBenchmarkLog: isUpdatingExistingBenchmark ? benchGuard.existingLog : undefined,
     });
@@ -1485,8 +1482,8 @@ function TataFitDashboard({
     workoutLogsRef.current = updatedLogs;
     setWorkoutLogs(updatedLogs);
 
-    // Updating an existing benchmark for the same date MUST NOT re-run processWorkoutCompletion
-    // or grant duplicate XP / badges / progression.
+    // Updating an existing benchmark for the same date MUST NOT re-run processBenchmarkCompletion
+    // or grant duplicate XP / streak / totalWorkoutsCompleted.
     if (isUpdatingExistingBenchmark) {
       const reconciled = reconcileChallengesAndXp(
         benchOutcome.updatedProgression,
@@ -1498,6 +1495,14 @@ function TataFitDashboard({
       saveProgression(finalProg, profileId);
       if (reconciled.newlyCompletedChallenges.length > 0) {
         setCompletedChallengeNotice(reconciled.newlyCompletedChallenges[0]);
+      }
+
+      if (benchOutcome.newlyUnlockedBadges.length > 0) {
+        const allBadges = loadBadges(profileId);
+        const firstUnlocked = allBadges.find(b => b.id === benchOutcome.newlyUnlockedBadges[0]);
+        if (firstUnlocked) {
+          setUnlockedBadgeBanner(firstUnlocked);
+        }
       }
 
       postProfileData(profileId, {
@@ -1524,23 +1529,19 @@ function TataFitDashboard({
         ...todayStateRef.current,
         dateKey: currentDateStr,
         workoutId: benchmarkLog.workoutId,
-        completedExerciseIds: [...benchmarkExerciseIds],
-        skippedExerciseIds: [],
+        completedExerciseIds: [...benchmarkLog.completedExerciseIds],
+        skippedExerciseIds: [...(benchmarkLog.skippedExerciseIds || [])],
       };
       todayStateRef.current = nextTodayState;
       setTodayState(nextTodayState);
       saveTodayState(nextTodayState, profileId);
     }
 
-    const completionOutcome = processWorkoutCompletion(
-      'benchmark',
-      benchmarkLog.workoutId,
-      'just_right',
-      benchmarkLog.painRating,
+    const completionOutcome = processBenchmarkCompletion(
+      { ...result, dateKey: effectiveDate },
+      benchmarkLog,
       benchOutcome.updatedProgression,
       updatedLogs,
-      tataWorkoutMode,
-      benchmarkExerciseIds,
       effectiveDate
     );
 
@@ -1831,6 +1832,7 @@ function TataFitDashboard({
               {isShowingUnifiedCompletionOrRest ? (
                 <DailyCompletionCard
                   activityStatus={dailyActivityStatus}
+                  benchmarkHistory={progression.benchmarkHistory}
                   onReviewExercises={
                     dailyCtaVisibility.showDailyCompletionCard &&
                     !dailyActivityStatus.isPrimaryStandaloneTataMode
@@ -2308,11 +2310,11 @@ function TataFitDashboard({
         isOpen={isBenchmarkModalOpen}
         onClose={closeBenchmarkModal}
         progression={progression}
-        todayExerciseReps={
-          !benchmarkTargetDateKey || benchmarkTargetDateKey === currentDateStr
-            ? todayState.exerciseReps
-            : undefined
-        }
+        confirmedTodayValues={resolveConfirmedTodayBenchmarkValues({
+          todayState,
+          targetDateKey: benchmarkTargetDateKey || currentDateStr,
+          currentDateStr,
+        })}
         targetDateKey={benchmarkTargetDateKey || currentDateStr}
         onSaveBenchmarkResult={handleSaveBenchmarkResult}
       />

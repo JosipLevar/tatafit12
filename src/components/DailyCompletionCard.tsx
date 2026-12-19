@@ -11,6 +11,12 @@ import {
   Trophy,
   Zap,
 } from 'lucide-react';
+import { BenchmarkResult } from '../types/workout';
+import {
+  buildBenchmarkComparison,
+  formatBenchmarkValue,
+  getBenchmarkForDate,
+} from '../utils/benchmarkProgression';
 import { DailyActivityStatus } from '../utils/dailyActivityStatus';
 import {
   formatActivityTypeLabelHr,
@@ -26,6 +32,7 @@ import {
 
 export interface DailyCompletionCardProps {
   activityStatus: DailyActivityStatus;
+  benchmarkHistory?: BenchmarkResult[];
   onReviewExercises?: () => void;
   onEditPrimaryLog?: () => void;
   canMoveTodayToYesterday?: boolean;
@@ -35,6 +42,7 @@ export interface DailyCompletionCardProps {
 
 export const DailyCompletionCard: React.FC<DailyCompletionCardProps> = ({
   activityStatus,
+  benchmarkHistory,
   onReviewExercises,
   onEditPrimaryLog,
   canMoveTodayToYesterday = false,
@@ -139,12 +147,22 @@ export const DailyCompletionCard: React.FC<DailyCompletionCardProps> = ({
     : Array.isArray(primaryLog.performedExercises)
       ? primaryLog.performedExercises.length
       : 0;
+  const hasPainRating = typeof primaryLog.painRating === 'number';
   const difficultyLabel =
     primaryLog.difficultyFeedback === 'just_right'
       ? 'Taman'
       : primaryLog.difficultyFeedback === 'too_easy'
         ? 'Lagano'
-        : 'Teško';
+        : primaryLog.difficultyFeedback === 'too_hard'
+          ? 'Teško'
+          : null;
+
+  const benchmarkRecordForDay = isBenchmarkPrimary
+    ? getBenchmarkForDate(benchmarkHistory, primaryLog.dateKey)
+    : null;
+  const benchmarkComparison = benchmarkRecordForDay
+    ? buildBenchmarkComparison(benchmarkRecordForDay, benchmarkHistory)
+    : null;
 
   return (
     <section
@@ -174,59 +192,153 @@ export const DailyCompletionCard: React.FC<DailyCompletionCardProps> = ({
           {primaryLog.title}
         </p>
         <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-          Odličan posao! Za danas je trening završen. Odmori leđa i posveti se obitelji — novi trening se otključava u ponoć.
+          {isBenchmarkPrimary
+            ? 'Rezultati mjerenja su spremljeni. Ispod vidiš stvarnu usporedbu s prethodnim valjanim mjerenjima — bez skrivenih pretpostavki.'
+            : 'Odličan posao! Za danas je trening završen. Odmori leđa i posveti se obitelji — novi trening se otključava u ponoć.'}
         </p>
       </div>
 
-      {/* Key Metrics Grid */}
-      <div className="space-y-2.5">
-        <div className="grid grid-cols-3 gap-3 bg-slate-950/80 border border-slate-800 rounded-2xl p-4">
-          <div>
-            <span className="text-[10px] uppercase font-bold text-slate-500 block">Trajanje</span>
-            <span className="text-sm font-bold text-white font-mono mt-0.5 block">
-              {typeof primaryLog.durationMinutes === 'number' && primaryLog.durationMinutes > 0
-                ? `${primaryLog.durationMinutes} min`
-                : '—'}
-            </span>
-          </div>
-          <div>
-            <span className="text-[10px] uppercase font-bold text-slate-500 block">Leđa / bol</span>
-            <span className="text-sm font-bold text-emerald-400 font-mono mt-0.5 block">
-              {primaryLog.painRating}/5
-            </span>
-          </div>
-          <div>
-            <span className="text-[10px] uppercase font-bold text-slate-500 block">Osjećaj</span>
-            <span className="text-xs font-bold text-amber-300 mt-1 block">
-              {difficultyLabel}
-            </span>
-          </div>
-        </div>
-
-        {/* Completed exercises / Tata Mode result summary */}
-        {(doneExercisesCount > 0 ||
-          isTataPrimary ||
-          primaryLog.sessionConfirmedWithoutExerciseTracking) && (
-          <div className="bg-slate-950/75 border border-emerald-500/25 rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="inline-flex items-center gap-1.5 text-emerald-300 font-semibold">
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
-              <span>
-                {isTataPrimary
-                  ? formatMicroCompletionStatusHr(deriveMicroCompletionStatus(primaryLog))
-                  : doneExercisesCount > 0 && plannedExercisesCount > 0
-                    ? `Završeno ${doneExercisesCount}/${plannedExercisesCount} vježbi`
-                    : doneExercisesCount > 0
-                      ? `Završeno ${doneExercisesCount} vježbi`
-                      : 'Sesija potvrđena kao cjelina'}
+      {/* Post-save Benchmark 2.0 Comparison Report */}
+      {isBenchmarkPrimary && benchmarkComparison ? (
+        <div
+          data-testid="benchmark-comparison-report"
+          className="bg-slate-950/85 border border-amber-500/30 rounded-2xl p-4 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <span className="text-[10px] uppercase font-bold tracking-wider text-amber-300 block">
+                Izvještaj Benchmark 2.0
               </span>
-            </span>
-            {isTataPrimary && doneExercisesCount > 0 && plannedExercisesCount > 0 && (
-              <span className="font-mono text-slate-300">
-                {doneExercisesCount}/{plannedExercisesCount} vježbi
+              <p className="text-xs text-slate-300 mt-0.5">
+                {benchmarkComparison.isFirstBenchmark
+                  ? 'Prvi benchmark — postavljena je početna baza za buduće usporedbe.'
+                  : `Valjanih testova: ${benchmarkComparison.validCount}/4 · Pokušano: ${benchmarkComparison.attemptedCount}/4`}
+              </p>
+            </div>
+            {benchmarkComparison.hasLegacyComparison && (
+              <span className="text-[10px] font-semibold px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-300">
+                Uključuje stari zapis (kvaliteta nije bila evidentirana)
               </span>
             )}
           </div>
-        )}
+
+          <div className="space-y-2">
+            {benchmarkComparison.rows.map(row => {
+              const deltaTone =
+                row.direction === 'improved'
+                  ? 'text-emerald-400'
+                  : row.direction === 'declined'
+                    ? 'text-rose-400'
+                    : row.direction === 'same'
+                      ? 'text-amber-300'
+                      : 'text-slate-400';
+
+              return (
+                <div
+                  key={row.testId}
+                  data-testid={`benchmark-report-row-${row.testId}`}
+                  className="bg-slate-900/80 border border-slate-800 rounded-xl px-3 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-bold text-white">{row.shortLabel}</span>
+                      <span
+                        className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${
+                          row.currentQuality === 'valid'
+                            ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                            : row.currentQuality === 'pain_stopped'
+                              ? 'bg-rose-500/15 border-rose-500/30 text-rose-300'
+                              : row.currentQuality === 'not_performed'
+                                ? 'bg-slate-800 border-slate-700 text-slate-400'
+                                : 'bg-amber-500/15 border-amber-500/30 text-amber-300'
+                        }`}
+                      >
+                        {row.statusLabelHr}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-400 mt-0.5 font-mono">
+                      Sada:{' '}
+                      <strong className="text-slate-100">
+                        {row.currentQuality === 'not_performed'
+                          ? '—'
+                          : formatBenchmarkValue(row.currentValue, row.unit)}
+                      </strong>
+                      {' · '}
+                      Prethodni:{' '}
+                      <span className="text-slate-300">
+                        {row.previousValue !== null
+                          ? `${formatBenchmarkValue(row.previousValue, row.unit)}${
+                              row.previousIsLegacyUnverified ? ' (stari zapis)' : ''
+                            }`
+                          : 'nema'}
+                      </span>
+                    </div>
+                  </div>
+                  <span className={`text-[11px] font-bold font-mono shrink-0 ${deltaTone}`}>
+                    {row.comparisonLabelHr}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : (
+        /* Key Metrics Grid for regular/non-benchmark workouts */
+        <div className="space-y-2.5">
+          {(primaryLog.durationMinutes > 0 || hasPainRating || difficultyLabel) && (
+            <div className="grid grid-cols-3 gap-3 bg-slate-950/80 border border-slate-800 rounded-2xl p-4">
+              <div>
+                <span className="text-[10px] uppercase font-bold text-slate-500 block">Trajanje</span>
+                <span className="text-sm font-bold text-white font-mono mt-0.5 block">
+                  {typeof primaryLog.durationMinutes === 'number' && primaryLog.durationMinutes > 0
+                    ? `${primaryLog.durationMinutes} min`
+                    : '—'}
+                </span>
+              </div>
+              <div>
+                <span className="text-[10px] uppercase font-bold text-slate-500 block">Leđa / bol</span>
+                <span className="text-sm font-bold text-emerald-400 font-mono mt-0.5 block">
+                  {hasPainRating ? `${primaryLog.painRating}/5` : '—'}
+                </span>
+              </div>
+              <div>
+                <span className="text-[10px] uppercase font-bold text-slate-500 block">Osjećaj</span>
+                <span className="text-xs font-bold text-amber-300 mt-1 block">
+                  {difficultyLabel || '—'}
+                </span>
+              </div>
+            </div>
+          )}
+
+          {/* Completed exercises / Tata Mode result summary */}
+          {(doneExercisesCount > 0 ||
+            isTataPrimary ||
+            primaryLog.sessionConfirmedWithoutExerciseTracking) && (
+            <div className="bg-slate-950/75 border border-emerald-500/25 rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="inline-flex items-center gap-1.5 text-emerald-300 font-semibold">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>
+                  {isTataPrimary
+                    ? formatMicroCompletionStatusHr(deriveMicroCompletionStatus(primaryLog))
+                    : doneExercisesCount > 0 && plannedExercisesCount > 0
+                      ? `Završeno ${doneExercisesCount}/${plannedExercisesCount} vježbi`
+                      : doneExercisesCount > 0
+                        ? `Završeno ${doneExercisesCount} vježbi`
+                        : 'Sesija potvrđena kao cjelina'}
+                </span>
+              </span>
+              {isTataPrimary && doneExercisesCount > 0 && plannedExercisesCount > 0 && (
+                <span className="font-mono text-slate-300">
+                  {doneExercisesCount}/{plannedExercisesCount} vježbi
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Metrics line & User notes */}
+      <div className="space-y-2.5">
 
         {/* Cardio / Challenge / Benchmark metrics line */}
         {metricsLine && (

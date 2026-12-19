@@ -521,9 +521,10 @@ export function sanitizeWorkoutLogForFirestore(
   const dateKey = /^\d{4}-\d{2}-\d{2}$/.test(log.dateKey) ? log.dateKey : getZagrebDateString();
   const type = ALLOWED_WORKOUT_TYPES.has(log.type) ? log.type : ('calisthenics' as WorkoutType);
   const status = ALLOWED_STATUSES.has(log.status) ? log.status : 'completed';
-  const difficultyFeedback = ALLOWED_DIFFICULTIES.has(log.difficultyFeedback)
-    ? log.difficultyFeedback
-    : 'just_right';
+  const difficultyFeedback =
+    typeof log.difficultyFeedback === 'string' && ALLOWED_DIFFICULTIES.has(log.difficultyFeedback)
+      ? log.difficultyFeedback
+      : undefined;
 
   const completedExerciseIds = Array.from(
     new Set(
@@ -542,11 +543,16 @@ export function sanitizeWorkoutLogForFirestore(
     status,
     completedAt: (log.completedAt || new Date().toISOString()).slice(0, 40),
     durationMinutes: clampNum(log.durationMinutes, 0, 600, 0),
-    painRating: clampNum(log.painRating, 0, 10, 1),
-    difficultyFeedback,
     userNotes: (log.userNotes || '').slice(0, 1000),
     completedExerciseIds,
   };
+
+  if (typeof log.painRating === 'number' && Number.isFinite(log.painRating)) {
+    docData.painRating = clampNum(log.painRating, 0, 10, 1);
+  }
+  if (difficultyFeedback) {
+    docData.difficultyFeedback = difficultyFeedback;
+  }
 
   if (typeof log.challengeRepsCompleted === 'number' && !Number.isNaN(log.challengeRepsCompleted)) {
     docData.challengeRepsCompleted = clampNum(log.challengeRepsCompleted, 0, 100000, 0);
@@ -817,8 +823,12 @@ export function deserializeWorkoutLogFromFirestore(d: Record<string, unknown>): 
     status: d.status as WorkoutLog['status'],
     completedAt: String(d.completedAt || ''),
     durationMinutes: typeof d.durationMinutes === 'number' ? d.durationMinutes : 0,
-    painRating: typeof d.painRating === 'number' ? d.painRating : 1,
-    difficultyFeedback: d.difficultyFeedback as WorkoutLog['difficultyFeedback'],
+    ...(typeof d.painRating === 'number' && Number.isFinite(d.painRating)
+      ? { painRating: d.painRating }
+      : {}),
+    ...(typeof d.difficultyFeedback === 'string' && ALLOWED_DIFFICULTIES.has(d.difficultyFeedback)
+      ? { difficultyFeedback: d.difficultyFeedback as WorkoutLog['difficultyFeedback'] }
+      : {}),
     userNotes: typeof d.userNotes === 'string' ? d.userNotes : '',
     completedExerciseIds: Array.isArray(d.completedExerciseIds)
       ? (d.completedExerciseIds as string[])
