@@ -6,6 +6,7 @@ import {
   ExerciseExecutionFeedback,
   ExercisePainEvent,
   LateralityMode,
+  LoadType,
   PainOnset,
   PainRatingSource,
   PerformedExerciseRecord,
@@ -21,8 +22,10 @@ import {
   ALLOWED_BODY_LOCATIONS,
   ALLOWED_BODY_SIDES,
   ALLOWED_LATERALITY_MODES,
+  ALLOWED_LOAD_TYPES,
   ALLOWED_PAIN_ONSETS,
   ALLOWED_PAIN_RATING_SOURCES,
+  ALLOWED_SET_STATUSES,
   deserializeWorkoutLogFromFirestore,
   makeSafeLogDocId,
   sanitizeExerciseFeedbackMap,
@@ -1183,6 +1186,60 @@ const VALID_PERFORMED_EXERCISE_STATUSES: ReadonlySet<PerformedExerciseStatus> = 
   'unconfirmed',
 ]);
 
+const VALID_EXECUTION_QUALITIES: ReadonlySet<'clean' | 'solid' | 'compromised'> = new Set([
+  'clean',
+  'solid',
+  'compromised',
+]);
+
+const VALID_ACTIVITY_TYPES: ReadonlySet<ActivityType> = new Set([
+  'strength',
+  'mobility',
+  'cardio',
+  'skill',
+  'recovery',
+]);
+
+const VALID_BALANCE_CATEGORIES: ReadonlySet<BalanceCategory> = new Set([
+  'horizontal_push',
+  'vertical_push',
+  'horizontal_pull',
+  'vertical_pull',
+  'shoulder_stability',
+  'elbow_flexion',
+  'elbow_extension',
+  'knee_dominant',
+  'hip_dominant',
+  'unilateral_lower_body',
+  'gluteus',
+  'hamstrings',
+  'calves',
+  'tibialis',
+  'foot_strength',
+  'anti_extension',
+  'anti_rotation',
+  'lateral_trunk_stability',
+  'hip_mobility',
+  'spine_thoracic_mobility',
+  'aerobic_conditioning',
+  'conditioning_intervals',
+  'movement_skills',
+]);
+
+const ALLOWED_PERFORMED_SET_LOAD_KEYS: ReadonlySet<string> = new Set([
+  'type',
+  'valueKg',
+  'label',
+]);
+
+function isFiniteNumberInRange(value: unknown, min: number, max: number): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
+}
+
+function isIntegerInRange(value: unknown, min: number, max: number): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max;
+}
+
 function isValidTrimmedExerciseId(value: unknown): value is string {
   return (
     typeof value === 'string' &&
@@ -1191,6 +1248,219 @@ function isValidTrimmedExerciseId(value: unknown): value is string {
     value.trim().length > 0 &&
     value === value.trim()
   );
+}
+
+/**
+ * Strict fail-closed validator for `PerformedSetLoad` used by the recovery trust gate.
+ * Does NOT sanitize or drop bad fields — any invalid value returns `false`.
+ */
+function isValidPerformedSetLoadForRecovery(raw: unknown): boolean {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const obj = raw as Record<string, unknown>;
+
+  for (const key of Object.keys(obj)) {
+    if (!ALLOWED_PERFORMED_SET_LOAD_KEYS.has(key)) return false;
+  }
+
+  if (typeof obj.type !== 'string' || !ALLOWED_LOAD_TYPES.has(obj.type as LoadType)) {
+    return false;
+  }
+
+  if (obj.valueKg !== undefined && !isFiniteNumberInRange(obj.valueKg, 0, 500)) {
+    return false;
+  }
+
+  if (
+    obj.label !== undefined &&
+    (typeof obj.label !== 'string' || obj.label.trim().length < 1 || obj.label.length > 60)
+  ) {
+    return false;
+  }
+
+  return true;
+}
+
+/**
+ * Strict fail-closed validator for a single `PerformedSetRecord` in the recovery trust gate.
+ * Matches Firestore subcollection bounds (`setNumber` 1..30, integer reps/durations, RIR 0..10).
+ */
+function isValidPerformedSetRecordForRecovery(raw: unknown): raw is PerformedSetRecord {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const obj = raw as Record<string, unknown>;
+
+  if (!isIntegerInRange(obj.setNumber, 1, MAX_SETS_PER_EXERCISE_SUBCOLLECTION)) return false;
+  if (typeof obj.status !== 'string' || !ALLOWED_SET_STATUSES.has(obj.status as SetStatus)) {
+    return false;
+  }
+
+  if (obj.reps !== undefined && !isIntegerInRange(obj.reps, 0, 10000)) return false;
+  if (obj.durationSeconds !== undefined && !isIntegerInRange(obj.durationSeconds, 0, 86400)) {
+    return false;
+  }
+  if (obj.leftReps !== undefined && !isIntegerInRange(obj.leftReps, 0, 10000)) return false;
+  if (obj.rightReps !== undefined && !isIntegerInRange(obj.rightReps, 0, 10000)) return false;
+  if (
+    obj.leftDurationSeconds !== undefined &&
+    !isIntegerInRange(obj.leftDurationSeconds, 0, 86400)
+  ) {
+    return false;
+  }
+  if (
+    obj.rightDurationSeconds !== undefined &&
+    !isIntegerInRange(obj.rightDurationSeconds, 0, 86400)
+  ) {
+    return false;
+  }
+  if (obj.rir !== undefined && !isFiniteNumberInRange(obj.rir, 0, 10)) return false;
+  if (obj.load !== undefined && !isValidPerformedSetLoadForRecovery(obj.load)) return false;
+  if (
+    obj.completedAt !== undefined &&
+    (typeof obj.completedAt !== 'string' ||
+      obj.completedAt.trim().length < 10 ||
+      obj.completedAt.length > 40 ||
+      obj.completedAt !== obj.completedAt.trim())
+  ) {
+    return false;
+  }
+
+  return true;
+}
+
+/**
+ * Strict fail-closed validator for a single `ExercisePainEvent` in the recovery trust gate.
+ * Matches Firestore subcollection bounds (`intensity` 0..10, optional `setNumber` 1..50, `note` 1..200).
+ */
+function isValidExercisePainEventForRecovery(raw: unknown): raw is ExercisePainEvent {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const obj = raw as Record<string, unknown>;
+
+  if (
+    typeof obj.location !== 'string' ||
+    !ALLOWED_BODY_LOCATIONS.has(obj.location as BodyLocationId)
+  ) {
+    return false;
+  }
+  if (typeof obj.side !== 'string' || !ALLOWED_BODY_SIDES.has(obj.side as BodySide)) {
+    return false;
+  }
+  if (typeof obj.onset !== 'string' || !ALLOWED_PAIN_ONSETS.has(obj.onset as PainOnset)) {
+    return false;
+  }
+  if (!isFiniteNumberInRange(obj.intensity, 0, 10)) {
+    return false;
+  }
+  if (obj.setNumber !== undefined && !isIntegerInRange(obj.setNumber, 1, 50)) {
+    return false;
+  }
+  if (
+    obj.note !== undefined &&
+    (typeof obj.note !== 'string' || obj.note.trim().length < 1 || obj.note.length > 200)
+  ) {
+    return false;
+  }
+
+  return true;
+}
+
+/**
+ * Strict fail-closed validator for a single `PerformedExerciseRecord` (including all optional
+ * metadata fields and every nested element of `sets` and `painEvents`).
+ * Preserves legacy records where optional fields are omitted (`undefined`).
+ */
+function isValidPerformedExerciseRecordForRecovery(raw: unknown): raw is PerformedExerciseRecord {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const obj = raw as Record<string, unknown>;
+
+  if (!isValidTrimmedExerciseId(obj.exerciseId)) return false;
+  if (obj.originalExerciseId !== undefined && !isValidTrimmedExerciseId(obj.originalExerciseId)) {
+    return false;
+  }
+  if (typeof obj.name !== 'string' || obj.name.trim().length === 0 || obj.name.length > 140) {
+    return false;
+  }
+  if (
+    typeof obj.status !== 'string' ||
+    !VALID_PERFORMED_EXERCISE_STATUSES.has(obj.status as PerformedExerciseStatus)
+  ) {
+    return false;
+  }
+
+  if (obj.plannedSets !== undefined && !isIntegerInRange(obj.plannedSets, 0, 50)) return false;
+  if (obj.completedSets !== undefined && !isIntegerInRange(obj.completedSets, 0, 50)) return false;
+  if (
+    obj.plannedReps !== undefined &&
+    (typeof obj.plannedReps !== 'string' || obj.plannedReps.length > 80)
+  ) {
+    return false;
+  }
+  if (obj.actualCount !== undefined && !isFiniteNumberInRange(obj.actualCount, 0, 100000)) {
+    return false;
+  }
+  if (obj.rpe !== undefined && !isFiniteNumberInRange(obj.rpe, 1, 10)) return false;
+  if (
+    obj.executionQuality !== undefined &&
+    (typeof obj.executionQuality !== 'string' ||
+      !VALID_EXECUTION_QUALITIES.has(obj.executionQuality as 'clean' | 'solid' | 'compromised'))
+  ) {
+    return false;
+  }
+  if (obj.painRating !== undefined && !isFiniteNumberInRange(obj.painRating, 1, 5)) return false;
+  if (
+    obj.painRatingSource !== undefined &&
+    (typeof obj.painRatingSource !== 'string' ||
+      !ALLOWED_PAIN_RATING_SOURCES.has(obj.painRatingSource as PainRatingSource))
+  ) {
+    return false;
+  }
+  if (
+    obj.laterality !== undefined &&
+    (typeof obj.laterality !== 'string' ||
+      !ALLOWED_LATERALITY_MODES.has(obj.laterality as LateralityMode))
+  ) {
+    return false;
+  }
+  if (obj.isTimed !== undefined && typeof obj.isTimed !== 'boolean') return false;
+  if (obj.wasReplaced !== undefined && typeof obj.wasReplaced !== 'boolean') return false;
+  if (
+    obj.activityType !== undefined &&
+    (typeof obj.activityType !== 'string' ||
+      !VALID_ACTIVITY_TYPES.has(obj.activityType as ActivityType))
+  ) {
+    return false;
+  }
+  if (
+    obj.primaryCategory !== undefined &&
+    (typeof obj.primaryCategory !== 'string' ||
+      !VALID_BALANCE_CATEGORIES.has(obj.primaryCategory as BalanceCategory))
+  ) {
+    return false;
+  }
+
+  if (obj.sets !== undefined) {
+    if (!Array.isArray(obj.sets) || obj.sets.length > MAX_SETS_PER_EXERCISE_SUBCOLLECTION) {
+      return false;
+    }
+    const seenSetNumbers = new Set<number>();
+    for (const rawSet of obj.sets as unknown[]) {
+      if (!isValidPerformedSetRecordForRecovery(rawSet)) return false;
+      if (seenSetNumbers.has(rawSet.setNumber)) return false;
+      seenSetNumbers.add(rawSet.setNumber);
+    }
+  }
+
+  if (obj.painEvents !== undefined) {
+    if (
+      !Array.isArray(obj.painEvents) ||
+      obj.painEvents.length > MAX_PAIN_EVENTS_PER_EXERCISE_SUBCOLLECTION
+    ) {
+      return false;
+    }
+    for (const rawEvent of obj.painEvents as unknown[]) {
+      if (!isValidExercisePainEventForRecovery(rawEvent)) return false;
+    }
+  }
+
+  return true;
 }
 
 /**
@@ -1435,16 +1705,8 @@ export function isTrustedCompleteLocalWorkoutLog(
     }
   };
 
-  for (const row of localLog.performedExercises) {
-    if (!row || typeof row !== 'object' || Array.isArray(row)) return false;
-    if (!isValidTrimmedExerciseId(row.exerciseId)) return false;
-    if (typeof row.name !== 'string') return false;
-    if (!VALID_PERFORMED_EXERCISE_STATUSES.has(row.status)) return false;
-    if (row.originalExerciseId !== undefined && !isValidTrimmedExerciseId(row.originalExerciseId)) {
-      return false;
-    }
-    if (row.sets !== undefined && !Array.isArray(row.sets)) return false;
-    if (row.painEvents !== undefined && !Array.isArray(row.painEvents)) return false;
+  for (const row of localLog.performedExercises as unknown[]) {
+    if (!isValidPerformedExerciseRecordForRecovery(row)) return false;
     registerRow(row.exerciseId, row);
     if (row.originalExerciseId) {
       registerRow(row.originalExerciseId, row);
