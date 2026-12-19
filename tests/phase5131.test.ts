@@ -874,7 +874,7 @@ describe('Phase 5.1.3.1 – Siguran oporavak nepotpunih (detailsStatus: writing)
     assert.ok(deleteOrder[0].startsWith('painEvent:'));
     assert.equal(store.getEntry(largeId), undefined);
   });
-
+});
 
 // ============================================================================
 // Phase 5.1.3.2 – Strict local/cloud recovery trust validation
