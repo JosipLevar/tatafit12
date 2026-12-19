@@ -1172,14 +1172,78 @@ export function getWorkoutLogKey(log: Pick<WorkoutLog, 'dateKey' | 'workoutId'>)
   return `${log.dateKey}_${log.workoutId}`;
 }
 
+export const MAX_CLOUD_EXERCISE_ID_LIST_LENGTH = 60;
+export const MAX_EXERCISE_ID_LENGTH = 120;
+export const MAX_REPLACED_EXERCISES_PER_LOG = 20;
+
+const VALID_PERFORMED_EXERCISE_STATUSES: ReadonlySet<PerformedExerciseStatus> = new Set([
+  'completed',
+  'skipped',
+  'replaced',
+  'unconfirmed',
+]);
+
+function isValidTrimmedExerciseId(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= MAX_EXERCISE_ID_LENGTH &&
+    value.trim().length > 0 &&
+    value === value.trim()
+  );
+}
+
+/**
+ * Strictly parses and validates an exercise ID array from a cloud `WorkoutLog` parent document.
+ * Fail-closed: returns `null` for missing required lists, non-array structures, non-string items,
+ * empty/whitespace/untrimmed strings, overlong IDs (> 120 chars), duplicate IDs, or oversized arrays.
+ */
+export function readCloudExerciseIds(
+  cloudParentRaw: Record<string, unknown>,
+  field: 'completedExerciseIds' | 'plannedExerciseIds' | 'skippedExerciseIds',
+  options?: { required?: boolean; maxLen?: number }
+): string[] | null {
+  const required = options?.required ?? false;
+  const maxLen = options?.maxLen ?? MAX_PERFORMED_EXERCISES_PER_LOG_SUBCOLLECTION;
+  const rawIds = cloudParentRaw[field];
+
+  if (rawIds === undefined) {
+    return required ? null : [];
+  }
+  if (!Array.isArray(rawIds)) {
+    return null;
+  }
+  if (rawIds.length > maxLen) {
+    return null;
+  }
+
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  for (const rawId of rawIds as unknown[]) {
+    if (!isValidTrimmedExerciseId(rawId)) return null;
+    if (seen.has(rawId)) return null;
+    seen.add(rawId);
+    ids.push(rawId);
+  }
+
+  return ids;
+}
+
 /**
  * Verifies whether a candidate local `WorkoutLog` is a reliable, complete source
  * eligible to recover a cloud parent stuck in `detailsStatus: 'writing'`.
  *
- * Never trusts:
- * - missing local record
- * - any object marked as an incomplete cloud reconstruction
- * - a completed tracked workout missing `performedExercises` or missing exercises recorded on the cloud parent
+ * Fail-closed guarantees (Phase 5.1.3.2 + 5.1.3.3):
+ * - Rejects missing records, partial cloud reconstructions, or mismatched identity/confirmation modes.
+ * - Preserves whole-session confirmation (`sessionConfirmedWithoutExerciseTracking: true` on both sides)
+ *   ONLY when there is no per-exercise execution or same-workout planned manifest to reconstruct;
+ *   never bypasses validation for Case C (session confirmation combined with tracked exercises).
+ * - Distinguishes whole-workout swaps (`plannedWorkoutId !== workoutId`, e.g. `customWorkoutSwap` /
+ *   `customAiWorkout`) from same-workout executions so original planned IDs are not required in the
+ *   swapped workout's `performedExercises`, while still strictly verifying active completed/skipped IDs.
+ * - Validates `completedExerciseIds`, `skippedExerciseIds` (enforcing `skipped` status without
+ *   allowing replacement by `completed`), and same-workout `plannedExerciseIds`, recognizing
+ *   individual replacements via `exerciseId` or `originalExerciseId`.
  */
 export function isTrustedCompleteLocalWorkoutLog(
   localLog: WorkoutLog | null | undefined,
@@ -1206,47 +1270,226 @@ export function isTrustedCompleteLocalWorkoutLog(
     return false;
   }
 
-  // Explicitly confirmed whole session without per-exercise tracking
-  if (localLog.sessionConfirmedWithoutExerciseTracking === true) {
-    return true;
+  if (cloudParentRaw.status !== 'completed' && cloudParentRaw.status !== 'skipped') {
+    return false;
   }
 
-  const cloudCompletedIds = Array.isArray(cloudParentRaw.completedExerciseIds)
-    ? (cloudParentRaw.completedExerciseIds as unknown[]).filter(
-        (id): id is string => typeof id === 'string' && id.length > 0
-      )
-    : [];
-  const cloudPlannedIds = Array.isArray(cloudParentRaw.plannedExerciseIds)
-    ? (cloudParentRaw.plannedExerciseIds as unknown[]).filter(
-        (id): id is string => typeof id === 'string' && id.length > 0
-      )
-    : [];
+  // Confirmation mode must be well-typed and strictly agree between local and cloud parent.
+  if (
+    cloudParentRaw.sessionConfirmedWithoutExerciseTracking !== undefined &&
+    typeof cloudParentRaw.sessionConfirmedWithoutExerciseTracking !== 'boolean'
+  ) {
+    return false;
+  }
+  if (
+    localLog.sessionConfirmedWithoutExerciseTracking !== undefined &&
+    typeof localLog.sessionConfirmedWithoutExerciseTracking !== 'boolean'
+  ) {
+    return false;
+  }
+  const localConfirmedWithoutTracking =
+    localLog.sessionConfirmedWithoutExerciseTracking === true;
+  const cloudConfirmedWithoutTracking =
+    cloudParentRaw.sessionConfirmedWithoutExerciseTracking === true;
+  if (localConfirmedWithoutTracking !== cloudConfirmedWithoutTracking) {
+    return false;
+  }
+
+  // Determine whether cloud parent represents a whole-workout swap (`plannedWorkoutId !== workoutId`).
+  let cloudPlannedWorkoutId: string | null = null;
+  if (cloudParentRaw.plannedWorkoutId !== undefined) {
+    if (typeof cloudParentRaw.plannedWorkoutId !== 'string') return false;
+    cloudPlannedWorkoutId = normalizeWorkoutId(cloudParentRaw.plannedWorkoutId);
+    if (!cloudPlannedWorkoutId) return false;
+    if (localLog.plannedWorkoutId !== undefined) {
+      const localPlannedWorkoutId = normalizeWorkoutId(localLog.plannedWorkoutId);
+      if (!localPlannedWorkoutId || localPlannedWorkoutId !== cloudPlannedWorkoutId) {
+        return false;
+      }
+    }
+  }
+  const isWholeWorkoutSwap =
+    cloudPlannedWorkoutId !== null && cloudPlannedWorkoutId !== cloudWorkoutId;
+
+  // Strictly parse and validate all cloud exercise ID lists (fail-closed on any invalid structure/item).
+  const cloudCompletedIds = readCloudExerciseIds(cloudParentRaw, 'completedExerciseIds', {
+    required: true,
+    maxLen: MAX_PERFORMED_EXERCISES_PER_LOG_SUBCOLLECTION,
+  });
+  const cloudSkippedIds = readCloudExerciseIds(cloudParentRaw, 'skippedExerciseIds', {
+    required: false,
+    maxLen: MAX_PERFORMED_EXERCISES_PER_LOG_SUBCOLLECTION,
+  });
+  const cloudPlannedIds = readCloudExerciseIds(cloudParentRaw, 'plannedExerciseIds', {
+    required: false,
+    maxLen: isWholeWorkoutSwap
+      ? MAX_CLOUD_EXERCISE_ID_LIST_LENGTH
+      : MAX_PERFORMED_EXERCISES_PER_LOG_SUBCOLLECTION,
+  });
+  if (cloudCompletedIds === null || cloudSkippedIds === null || cloudPlannedIds === null) {
+    return false;
+  }
+
+  // Contradictory cloud manifest: same exercise cannot be both completed and skipped.
+  const cloudCompletedSet = new Set(cloudCompletedIds);
+  for (const skippedId of cloudSkippedIds) {
+    if (cloudCompletedSet.has(skippedId)) {
+      return false;
+    }
+  }
+
+  // Validate optional `replacedExercises` manifest if present on cloud parent.
+  const cloudReplacedEntries: Array<{ originalExerciseId: string; replacementExerciseId: string }> = [];
+  if (cloudParentRaw.replacedExercises !== undefined) {
+    if (
+      !Array.isArray(cloudParentRaw.replacedExercises) ||
+      cloudParentRaw.replacedExercises.length > MAX_REPLACED_EXERCISES_PER_LOG
+    ) {
+      return false;
+    }
+    for (const rawEntry of cloudParentRaw.replacedExercises as unknown[]) {
+      if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) {
+        return false;
+      }
+      const rec = rawEntry as Record<string, unknown>;
+      if (
+        !isValidTrimmedExerciseId(rec.originalExerciseId) ||
+        !isValidTrimmedExerciseId(rec.replacementExerciseId)
+      ) {
+        return false;
+      }
+      cloudReplacedEntries.push({
+        originalExerciseId: rec.originalExerciseId,
+        replacementExerciseId: rec.replacementExerciseId,
+      });
+    }
+  }
+
+  const hasCloudExerciseExecutionEvidence =
+    cloudCompletedIds.length > 0 ||
+    cloudSkippedIds.length > 0 ||
+    cloudReplacedEntries.length > 0;
+  const hasSameWorkoutPlanToCover = !isWholeWorkoutSwap && cloudPlannedIds.length > 0;
+
+  // Case A: Whole-session confirmation without per-exercise tracking is accepted without
+  // `performedExercises` ONLY when there is no per-exercise execution or same-workout plan to reconstruct.
+  // Case C (both flags true + tracked completed/skipped/replaced/planned exercises) MUST NOT bypass validation.
+  if (localConfirmedWithoutTracking && cloudConfirmedWithoutTracking) {
+    if (!hasCloudExerciseExecutionEvidence && !hasSameWorkoutPlanToCover) {
+      const localHasTrackedIds =
+        (Array.isArray(localLog.completedExerciseIds) && localLog.completedExerciseIds.length > 0) ||
+        (Array.isArray(localLog.skippedExerciseIds) && localLog.skippedExerciseIds.length > 0);
+      if (
+        localHasTrackedIds &&
+        (!Array.isArray(localLog.performedExercises) || localLog.performedExercises.length === 0)
+      ) {
+        return false;
+      }
+      return true;
+    }
+  }
+
   const expectsPerformedExercises =
-    cloudParentRaw.sessionConfirmedWithoutExerciseTracking !== true &&
-    (cloudCompletedIds.length > 0 ||
-      cloudPlannedIds.length > 0 ||
-      cloudParentRaw.schemaVersion === 2);
+    hasCloudExerciseExecutionEvidence ||
+    hasSameWorkoutPlanToCover ||
+    cloudParentRaw.schemaVersion === 2;
 
   if (!expectsPerformedExercises) {
     return true;
   }
 
-  if (!Array.isArray(localLog.performedExercises) || localLog.performedExercises.length === 0) {
+  if (
+    !Array.isArray(localLog.performedExercises) ||
+    localLog.performedExercises.length === 0 ||
+    localLog.performedExercises.length > MAX_PERFORMED_EXERCISES_PER_LOG_SUBCOLLECTION
+  ) {
     return false;
   }
 
-  if (cloudCompletedIds.length > 0) {
-    const localPerformedIdSet = new Set<string>();
-    for (const row of localLog.performedExercises) {
-      if (row.exerciseId) localPerformedIdSet.add(row.exerciseId);
-      if (row.originalExerciseId) localPerformedIdSet.add(row.originalExerciseId);
+  // Index valid local performedExercises by BOTH `exerciseId` and `originalExerciseId`
+  // so individual replacements match reliably regardless of which ID appears in the cloud manifest.
+  const localRowsById = new Map<string, PerformedExerciseRecord[]>();
+  const registerRow = (key: string, row: PerformedExerciseRecord) => {
+    const bucket = localRowsById.get(key);
+    if (bucket) {
+      bucket.push(row);
+    } else {
+      localRowsById.set(key, [row]);
     }
-    const boundedCloudCompleted = cloudCompletedIds.slice(
-      0,
-      MAX_PERFORMED_EXERCISES_PER_LOG_SUBCOLLECTION
-    );
-    for (const id of boundedCloudCompleted) {
-      if (!localPerformedIdSet.has(id)) {
+  };
+
+  for (const row of localLog.performedExercises) {
+    if (!row || typeof row !== 'object') return false;
+    if (!isValidTrimmedExerciseId(row.exerciseId)) return false;
+    if (!VALID_PERFORMED_EXERCISE_STATUSES.has(row.status)) return false;
+    if (row.originalExerciseId !== undefined && !isValidTrimmedExerciseId(row.originalExerciseId)) {
+      return false;
+    }
+    registerRow(row.exerciseId, row);
+    if (row.originalExerciseId) {
+      registerRow(row.originalExerciseId, row);
+    }
+  }
+
+  // 1. Every cloud-completed exercise must be present locally with status === 'completed'.
+  for (const id of cloudCompletedIds) {
+    const rows = localRowsById.get(id);
+    if (!rows || !rows.some(r => r.status === 'completed')) {
+      return false;
+    }
+  }
+
+  // 2. Every cloud-skipped exercise must be present locally with status === 'skipped'
+  //    and MUST NOT be substituted with status === 'completed'.
+  for (const id of cloudSkippedIds) {
+    const rows = localRowsById.get(id);
+    if (
+      !rows ||
+      !rows.some(r => r.status === 'skipped') ||
+      rows.some(r => r.status === 'completed')
+    ) {
+      return false;
+    }
+  }
+
+  // 3. When NOT a whole-workout swap (`plannedWorkoutId === workoutId` or omitted),
+  //    every planned exercise and replacement pair must be represented in `performedExercises`.
+  //    When the whole workout was swapped (`customWorkoutSwap` / `customAiWorkout`),
+  //    original planned IDs belong to the unperformed workout and are NOT required here.
+  if (!isWholeWorkoutSwap) {
+    for (const id of cloudPlannedIds) {
+      const rows = localRowsById.get(id);
+      if (!rows || rows.length === 0) {
+        return false;
+      }
+    }
+    for (const rep of cloudReplacedEntries) {
+      if (!localRowsById.has(rep.originalExerciseId) || !localRowsById.has(rep.replacementExerciseId)) {
+        return false;
+      }
+    }
+  }
+
+  // 4. Local self-consistency guard: local completed/skipped lists must also be backed by `performedExercises`
+  //    (prevents accepting an incomplete swapped or regular local log whose own rows were truncated).
+  if (Array.isArray(localLog.completedExerciseIds)) {
+    for (const id of localLog.completedExerciseIds) {
+      if (!isValidTrimmedExerciseId(id)) return false;
+      const rows = localRowsById.get(id);
+      if (!rows || !rows.some(r => r.status === 'completed')) {
+        return false;
+      }
+    }
+  }
+  if (Array.isArray(localLog.skippedExerciseIds)) {
+    for (const id of localLog.skippedExerciseIds) {
+      if (!isValidTrimmedExerciseId(id)) return false;
+      const rows = localRowsById.get(id);
+      if (
+        !rows ||
+        !rows.some(r => r.status === 'skipped') ||
+        rows.some(r => r.status === 'completed')
+      ) {
         return false;
       }
     }

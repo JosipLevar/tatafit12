@@ -9,9 +9,12 @@ import {
   isCloudWorkoutLogIncompleteWriting,
   isIncompleteWritingCloudLog,
   isTrustedCompleteLocalWorkoutLog,
+  MAX_CLOUD_EXERCISE_ID_LIST_LENGTH,
+  MAX_PERFORMED_EXERCISES_PER_LOG_SUBCOLLECTION,
   persistWorkoutLogWithAdapter,
   planWorkoutLogDeletionBatches,
   planWritingLogRecoveries,
+  readCloudExerciseIds,
   WorkoutLogPersistenceAdapter,
 } from '../src/utils/normalizedFirestoreCodec';
 import { makeSafeLogDocId, mergeCloudAndLocalData } from '../src/utils/cloudSync';
@@ -875,3 +878,897 @@ describe('Phase 5.1.3.1 – Siguran oporavak nepotpunih (detailsStatus: writing)
     assert.equal(store.getEntry(largeId), undefined);
   });
 });
+
+// ============================================================================
+// Phase 5.1.3.2 – Strict local/cloud recovery trust validation (TS2322 fixed)
+// ============================================================================
+
+describe('Phase 5.1.3.2 – Stroga provjera potpunosti lokalnog WorkoutLog izvora', () => {
+  const parentBase = {
+    dateKey: '2026-12-18',
+    workoutId: 'strength_small_normal',
+    plannedWorkoutId: 'strength_small_normal',
+    status: 'completed',
+    schemaVersion: 2,
+    detailsMode: 'normalized',
+    detailsStatus: 'writing',
+    sessionConfirmedWithoutExerciseTracking: false,
+    completedExerciseIds: ['ex_squat', 'ex_pushup'],
+    plannedExerciseIds: ['ex_squat', 'ex_pushup', 'ex_lunge'],
+  };
+
+  it('odbija lokalnu potvrdu bez praćenja ako cloud parent nije potvrdio isti način rada', () => {
+    const local: WorkoutLog = {
+      ...makeSmallWorkoutLog(),
+      sessionConfirmedWithoutExerciseTracking: true,
+    };
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(local, {
+        ...parentBase,
+        sessionConfirmedWithoutExerciseTracking: false,
+      }),
+      false
+    );
+  });
+
+  it('odbija cloud potvrdu bez praćenja ako lokalni zapis nema istu potvrdu', () => {
+    const local: WorkoutLog = {
+      ...makeSmallWorkoutLog(),
+      sessionConfirmedWithoutExerciseTracking: false,
+    };
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(local, {
+        ...parentBase,
+        sessionConfirmedWithoutExerciseTracking: true,
+      }),
+      false
+    );
+  });
+
+  it('prihvaća potvrdu cijele sesije bez praćenja samo kada je potvrda true na obje strane i bez pojedinačnog praćenja', () => {
+    const local: WorkoutLog = {
+      ...makeSmallWorkoutLog(),
+      sessionConfirmedWithoutExerciseTracking: true,
+      completedExerciseIds: [],
+      plannedExerciseIds: [],
+      performedExercises: undefined,
+    };
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(local, {
+        ...parentBase,
+        sessionConfirmedWithoutExerciseTracking: true,
+        completedExerciseIds: [],
+        plannedExerciseIds: [],
+      }),
+      true
+    );
+  });
+
+  it('odbija lokalni zapis kojem nedostaje planirana vježba iako su sve cloud-completed vježbe prisutne', () => {
+    const base = makeSmallWorkoutLog();
+    const fullRows: PerformedExerciseRecord[] = [
+      ...base.performedExercises!,
+      {
+        exerciseId: 'ex_lunge',
+        name: 'Iskorak',
+        status: 'skipped',
+        plannedSets: 3,
+        completedSets: 0,
+      },
+    ];
+    const local: WorkoutLog = {
+      ...base,
+      plannedWorkoutId: 'strength_small_normal',
+      plannedExerciseIds: ['ex_squat', 'ex_pushup', 'ex_lunge'],
+      performedExercises: fullRows.filter(row => row.exerciseId !== 'ex_lunge'),
+    };
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(local, {
+        ...parentBase,
+        completedExerciseIds: ['ex_squat', 'ex_pushup'],
+      }),
+      false
+    );
+  });
+
+  it('prihvaća zamjensku vježbu kada originalExerciseId predstavlja planiranu vježbu', () => {
+    const base = makeSmallWorkoutLog();
+    const local: WorkoutLog = {
+      ...base,
+      plannedWorkoutId: 'strength_small_normal',
+      completedExerciseIds: ['ex_squat', 'ex_pushup'],
+      plannedExerciseIds: ['ex_squat', 'ex_pushup'],
+      performedExercises: [
+        base.performedExercises![0],
+        {
+          ...base.performedExercises![1],
+          exerciseId: 'ex_pushup_incline',
+          originalExerciseId: 'ex_pushup',
+          wasReplaced: true,
+        },
+      ],
+    };
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(local, {
+        ...parentBase,
+        completedExerciseIds: ['ex_squat', 'ex_pushup'],
+        plannedExerciseIds: ['ex_squat', 'ex_pushup'],
+      }),
+      true
+    );
+  });
+
+  it('prihvaća potpuni lokalni zapis kada su sve planned i completed vježbe zastupljene', () => {
+    const base = makeSmallWorkoutLog();
+    const local: WorkoutLog = {
+      ...base,
+      plannedWorkoutId: 'strength_small_normal',
+      performedExercises: [
+        ...base.performedExercises!,
+        {
+          exerciseId: 'ex_lunge',
+          name: 'Iskorak',
+          status: 'skipped',
+          plannedSets: 3,
+          completedSets: 0,
+        },
+      ],
+    };
+    assert.equal(isTrustedCompleteLocalWorkoutLog(local, parentBase), true);
+  });
+});
+
+// ============================================================================
+// Phase 5.1.3.3 – Case C, Whole-Workout Swaps, skippedExerciseIds & readCloudExerciseIds
+// ============================================================================
+
+describe('Phase 5.1.3.3 – Case C (potvrđena sesija s djelomičnim praćenjem vježbi)', () => {
+  const baseCloud = {
+    dateKey: '2026-12-18',
+    workoutId: 'strength_case_c',
+    plannedWorkoutId: 'strength_case_c',
+    status: 'completed',
+    schemaVersion: 2,
+    detailsMode: 'normalized',
+    detailsStatus: 'writing',
+    sessionConfirmedWithoutExerciseTracking: true,
+  };
+
+  it('1. Oba flaga true bez pojedinačnog praćenja – legitimni zapis se prihvaća', () => {
+    const local: WorkoutLog = {
+      ...makeSmallWorkoutLog('2026-12-18', 'strength_case_c'),
+      plannedWorkoutId: 'strength_case_c',
+      sessionConfirmedWithoutExerciseTracking: true,
+      completedExerciseIds: [],
+      plannedExerciseIds: [],
+      performedExercises: undefined,
+    };
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(local, {
+        ...baseCloud,
+        completedExerciseIds: [],
+        plannedExerciseIds: [],
+      }),
+      true
+    );
+  });
+
+  it('2. Oba flaga true, ali postoje completedExerciseIds i lokalnom zapisu nedostaje performedExercises – zapis se odbija', () => {
+    const localMissingDetails: WorkoutLog = {
+      ...makeSmallWorkoutLog('2026-12-18', 'strength_case_c'),
+      plannedWorkoutId: 'strength_case_c',
+      sessionConfirmedWithoutExerciseTracking: true,
+      completedExerciseIds: ['ex_squat'],
+      plannedExerciseIds: ['ex_squat', 'ex_pushup'],
+      performedExercises: undefined,
+    };
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(localMissingDetails, {
+        ...baseCloud,
+        completedExerciseIds: ['ex_squat'],
+        plannedExerciseIds: ['ex_squat', 'ex_pushup'],
+      }),
+      false
+    );
+
+    const localTruncatedDetails: WorkoutLog = {
+      ...localMissingDetails,
+      performedExercises: [
+        {
+          exerciseId: 'ex_pushup',
+          name: 'Sklekovi',
+          status: 'unconfirmed',
+          plannedSets: 2,
+        },
+      ],
+    };
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(localTruncatedDetails, {
+        ...baseCloud,
+        completedExerciseIds: ['ex_squat'],
+        plannedExerciseIds: ['ex_squat', 'ex_pushup'],
+      }),
+      false
+    );
+  });
+
+  it('3. Oba flaga true, postoje završene i preskočene vježbe i sve su pravilno zastupljene – zapis se prihvaća', () => {
+    const base = makeSmallWorkoutLog('2026-12-18', 'strength_case_c');
+    const local: WorkoutLog = {
+      ...base,
+      plannedWorkoutId: 'strength_case_c',
+      sessionConfirmedWithoutExerciseTracking: true,
+      completedExerciseIds: ['ex_squat'],
+      skippedExerciseIds: ['ex_lunge'],
+      plannedExerciseIds: ['ex_squat', 'ex_pushup', 'ex_lunge'],
+      performedExercises: [
+        base.performedExercises![0], // ex_squat: completed
+        {
+          exerciseId: 'ex_pushup',
+          name: 'Sklekovi',
+          status: 'unconfirmed',
+          plannedSets: 2,
+        },
+        {
+          exerciseId: 'ex_lunge',
+          name: 'Iskorak',
+          status: 'skipped',
+          plannedSets: 3,
+          completedSets: 0,
+        },
+      ],
+    };
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(local, {
+        ...baseCloud,
+        completedExerciseIds: ['ex_squat'],
+        skippedExerciseIds: ['ex_lunge'],
+        plannedExerciseIds: ['ex_squat', 'ex_pushup', 'ex_lunge'],
+      }),
+      true
+    );
+  });
+
+  it('4. Postoji skippedExerciseIds, ali nedostaje odgovarajuća lokalna evidencija – zapis se odbija', () => {
+    const base = makeSmallWorkoutLog('2026-12-18', 'strength_case_c');
+    const local: WorkoutLog = {
+      ...base,
+      plannedWorkoutId: 'strength_case_c',
+      sessionConfirmedWithoutExerciseTracking: true,
+      completedExerciseIds: ['ex_squat'],
+      plannedExerciseIds: ['ex_squat', 'ex_lunge'],
+      performedExercises: [base.performedExercises![0]],
+    };
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(local, {
+        ...baseCloud,
+        completedExerciseIds: ['ex_squat'],
+        skippedExerciseIds: ['ex_lunge'],
+        plannedExerciseIds: ['ex_squat', 'ex_lunge'],
+      }),
+      false
+    );
+  });
+});
+
+describe('Phase 5.1.3.3 – Zamjena cijelog treninga (customWorkoutSwap / customAiWorkout) i zamjena pojedinačne vježbe', () => {
+  it('prihvaća customWorkoutSwap kada plannedWorkoutId !== workoutId i oporavlja cloud zapis iz potpunog lokalnog zapisa', async () => {
+    const swappedLog: WorkoutLog = {
+      ...makeLargeWorkoutLog('2026-12-18', 'back_bulletproof_2026-12-18'),
+      title: 'Zamjenski trening za leđa',
+      type: 'back_bulletproof',
+      plannedWorkoutId: 'strength_a_2026-12-18',
+      plannedTitle: 'Trening A – Snaga',
+      plannedType: 'strength_a',
+      // Original planned workout had completely different exercises
+      plannedExerciseIds: ['orig_squat', 'orig_rdl', 'orig_calf_raise'],
+    };
+
+    const store = new InMemoryWorkoutLogCloudStore();
+    const logId = makeSafeLogDocId(swappedLog);
+
+    // Simulate interrupted two-phase write (> 499 children) leaving parent in `writing`
+    await assert.rejects(() =>
+      persistWorkoutLogWithAdapter({
+        log: swappedLog,
+        ownerId: 'user_1',
+        logId,
+        sourceProvenance: 'local_authoritative',
+        adapter: store.createAdapter(logId, { failOnUpsertBatchIndex: 1 }),
+      })
+    );
+
+    const cloudParent = store.getEntry(logId)!.parent;
+    assert.equal(cloudParent.detailsStatus, 'writing');
+    assert.equal(cloudParent.plannedWorkoutId, 'strength_a_2026-12-18');
+    assert.equal(cloudParent.workoutId, 'back_bulletproof_2026-12-18');
+    assert.equal(isTrustedCompleteLocalWorkoutLog(swappedLog, cloudParent), true);
+
+    const recoveryRes = await persistWorkoutLogWithAdapter({
+      log: swappedLog,
+      ownerId: 'user_1',
+      logId,
+      sourceProvenance: 'local_authoritative',
+      adapter: store.createAdapter(logId),
+    });
+    assert.equal(recoveryRes.outcome, 'recovered_writing_complete');
+    assert.equal(recoveryRes.finalizedComplete, true);
+    assert.equal(store.getEntry(logId)!.parent.detailsStatus, 'complete');
+  });
+
+  it('prihvaća customAiWorkout kada plannedWorkoutId !== workoutId i sve AI vježbe su u performedExercises', () => {
+    const aiLog: WorkoutLog = {
+      dateKey: '2026-12-18',
+      workoutId: 'ai_custom_2026-12-18',
+      title: 'AI Prilagođeni Trening',
+      type: 'calisthenics',
+      status: 'completed',
+      completedAt: '2026-12-18T11:00:00.000Z',
+      durationMinutes: 25,
+      painRating: 1,
+      difficultyFeedback: 'just_right',
+      userNotes: 'AI zamjenski trening',
+      schemaVersion: 2,
+      plannedWorkoutId: 'strength_b_2026-12-18',
+      plannedExerciseIds: ['orig_pushup', 'orig_row', 'orig_plank'],
+      completedExerciseIds: ['ai_ex_0_1734521899', 'ai_ex_1_1734521900'],
+      performedExercises: [
+        {
+          exerciseId: 'ai_ex_0_1734521899',
+          name: 'AI Bird Dog',
+          status: 'completed',
+          plannedSets: 3,
+          completedSets: 3,
+        },
+        {
+          exerciseId: 'ai_ex_1_1734521900',
+          name: 'AI Glute Bridge',
+          status: 'completed',
+          plannedSets: 3,
+          completedSets: 3,
+        },
+      ],
+    };
+
+    const cloudParent = {
+      dateKey: '2026-12-18',
+      workoutId: 'ai_custom_2026-12-18',
+      plannedWorkoutId: 'strength_b_2026-12-18',
+      status: 'completed',
+      schemaVersion: 2,
+      detailsMode: 'normalized',
+      detailsStatus: 'writing',
+      plannedExerciseIds: ['orig_pushup', 'orig_row', 'orig_plank'],
+      completedExerciseIds: ['ai_ex_0_1734521899', 'ai_ex_1_1734521900'],
+    };
+
+    assert.equal(isTrustedCompleteLocalWorkoutLog(aiLog, cloudParent), true);
+  });
+
+  it('prihvaća djelomično završeni zamjenski trening (završene + preskočene aktivne vježbe)', () => {
+    const partialSwapLog: WorkoutLog = {
+      dateKey: '2026-12-18',
+      workoutId: 'hip_mobility_2026-12-18',
+      title: 'Mobilnost kukova',
+      type: 'hip_mobility',
+      status: 'completed',
+      completedAt: '2026-12-18T11:30:00.000Z',
+      durationMinutes: 18,
+      painRating: 2,
+      difficultyFeedback: 'just_right',
+      userNotes: 'Djelomično završen zamjenski trening',
+      schemaVersion: 2,
+      plannedWorkoutId: 'strength_c_2026-12-18',
+      plannedExerciseIds: ['orig_c1', 'orig_c2', 'orig_c3'],
+      completedExerciseIds: ['hip_90_90'],
+      skippedExerciseIds: ['hip_cossack'],
+      performedExercises: [
+        {
+          exerciseId: 'hip_90_90',
+          name: '90/90 rotacija kuka',
+          status: 'completed',
+          plannedSets: 3,
+          completedSets: 3,
+        },
+        {
+          exerciseId: 'hip_cossack',
+          name: 'Cossack čučanj',
+          status: 'skipped',
+          plannedSets: 2,
+          completedSets: 0,
+        },
+      ],
+    };
+
+    const cloudParent = {
+      dateKey: '2026-12-18',
+      workoutId: 'hip_mobility_2026-12-18',
+      plannedWorkoutId: 'strength_c_2026-12-18',
+      status: 'completed',
+      schemaVersion: 2,
+      detailsMode: 'normalized',
+      detailsStatus: 'writing',
+      plannedExerciseIds: ['orig_c1', 'orig_c2', 'orig_c3'],
+      completedExerciseIds: ['hip_90_90'],
+      skippedExerciseIds: ['hip_cossack'],
+    };
+
+    assert.equal(isTrustedCompleteLocalWorkoutLog(partialSwapLog, cloudParent), true);
+  });
+
+  it('odbija nepotpun lokalni zapis zamjenskog treninga (nedostaje završena, preskočena ili prazni performedExercises)', () => {
+    const cloudParent = {
+      dateKey: '2026-12-18',
+      workoutId: 'hip_mobility_2026-12-18',
+      plannedWorkoutId: 'strength_c_2026-12-18',
+      status: 'completed',
+      schemaVersion: 2,
+      detailsMode: 'normalized',
+      detailsStatus: 'writing',
+      plannedExerciseIds: ['orig_c1', 'orig_c2'],
+      completedExerciseIds: ['hip_90_90', 'hip_car'],
+      skippedExerciseIds: ['hip_cossack'],
+    };
+
+    const baseSwap: WorkoutLog = {
+      dateKey: '2026-12-18',
+      workoutId: 'hip_mobility_2026-12-18',
+      title: 'Mobilnost kukova',
+      type: 'hip_mobility',
+      status: 'completed',
+      completedAt: '2026-12-18T11:30:00.000Z',
+      durationMinutes: 18,
+      painRating: 2,
+      difficultyFeedback: 'just_right',
+      userNotes: '',
+      schemaVersion: 2,
+      plannedWorkoutId: 'strength_c_2026-12-18',
+      plannedExerciseIds: ['orig_c1', 'orig_c2'],
+      completedExerciseIds: ['hip_90_90', 'hip_car'],
+      skippedExerciseIds: ['hip_cossack'],
+    };
+
+    // Missing completed active exercise `hip_car`
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(
+        {
+          ...baseSwap,
+          performedExercises: [
+            { exerciseId: 'hip_90_90', name: '90/90', status: 'completed' },
+            { exerciseId: 'hip_cossack', name: 'Cossack', status: 'skipped' },
+          ],
+        },
+        cloudParent
+      ),
+      false
+    );
+
+    // Missing skipped active exercise `hip_cossack`
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(
+        {
+          ...baseSwap,
+          performedExercises: [
+            { exerciseId: 'hip_90_90', name: '90/90', status: 'completed' },
+            { exerciseId: 'hip_car', name: 'Hip CAR', status: 'completed' },
+          ],
+        },
+        cloudParent
+      ),
+      false
+    );
+
+    // Empty performedExercises on swapped workout
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog({ ...baseSwap, performedExercises: [] }, cloudParent),
+      false
+    );
+  });
+
+  it('prihvaća valjanu pojedinačnu zamjenu vježbe (preko exerciseId i originalExerciseId uz replacedExercises manifest)', () => {
+    const base = makeSmallWorkoutLog();
+    const localWithReplacement: WorkoutLog = {
+      ...base,
+      plannedWorkoutId: 'strength_small_normal',
+      plannedExerciseIds: ['ex_squat', 'ex_pushup'],
+      completedExerciseIds: ['ex_squat', 'ex_pushup_incline'],
+      replacedExercises: [
+        {
+          originalExerciseId: 'ex_pushup',
+          originalExerciseName: 'Sklekovi',
+          replacementExerciseId: 'ex_pushup_incline',
+          replacementExerciseName: 'Kosi sklekovi',
+        },
+      ],
+      performedExercises: [
+        base.performedExercises![0],
+        {
+          ...base.performedExercises![1],
+          exerciseId: 'ex_pushup_incline',
+          originalExerciseId: 'ex_pushup',
+          name: 'Kosi sklekovi',
+          status: 'completed',
+          wasReplaced: true,
+        },
+      ],
+    };
+
+    const cloudParent = {
+      dateKey: '2026-12-18',
+      workoutId: 'strength_small_normal',
+      plannedWorkoutId: 'strength_small_normal',
+      status: 'completed',
+      schemaVersion: 2,
+      detailsMode: 'normalized',
+      detailsStatus: 'writing',
+      plannedExerciseIds: ['ex_squat', 'ex_pushup'],
+      completedExerciseIds: ['ex_squat', 'ex_pushup_incline'],
+      replacedExercises: [
+        {
+          originalExerciseId: 'ex_pushup',
+          originalExerciseName: 'Sklekovi',
+          replacementExerciseId: 'ex_pushup_incline',
+          replacementExerciseName: 'Kosi sklekovi',
+        },
+      ],
+    };
+
+    assert.equal(isTrustedCompleteLocalWorkoutLog(localWithReplacement, cloudParent), true);
+
+    // Reject if local log lost the replacement and still only has the original exercise
+    const staleUnreplacedLocal: WorkoutLog = {
+      ...base,
+      plannedWorkoutId: 'strength_small_normal',
+      plannedExerciseIds: ['ex_squat', 'ex_pushup'],
+      completedExerciseIds: ['ex_squat', 'ex_pushup'],
+    };
+    assert.equal(isTrustedCompleteLocalWorkoutLog(staleUnreplacedLocal, cloudParent), false);
+  });
+});
+
+describe('Phase 5.1.3.3 – Validacija skippedExerciseIds (običan trening, pojedinačna zamjena i zamjena cijelog treninga)', () => {
+  it('običan trening: zahtijeva status skipped za preskočenu vježbu i odbija ako je zamijenjen statusom completed ili nedostaje', () => {
+    const base = makeSmallWorkoutLog();
+    const cloudParent = {
+      dateKey: '2026-12-18',
+      workoutId: 'strength_small_normal',
+      plannedWorkoutId: 'strength_small_normal',
+      status: 'completed',
+      schemaVersion: 2,
+      detailsMode: 'normalized',
+      detailsStatus: 'writing',
+      plannedExerciseIds: ['ex_squat', 'ex_pushup', 'ex_lunge'],
+      completedExerciseIds: ['ex_squat', 'ex_pushup'],
+      skippedExerciseIds: ['ex_lunge'],
+    };
+
+    // Valid: ex_lunge has status === 'skipped'
+    const validLocal: WorkoutLog = {
+      ...base,
+      plannedWorkoutId: 'strength_small_normal',
+      plannedExerciseIds: ['ex_squat', 'ex_pushup', 'ex_lunge'],
+      skippedExerciseIds: ['ex_lunge'],
+      performedExercises: [
+        ...base.performedExercises!,
+        {
+          exerciseId: 'ex_lunge',
+          name: 'Iskorak',
+          status: 'skipped',
+          plannedSets: 3,
+          completedSets: 0,
+        },
+      ],
+    };
+    assert.equal(isTrustedCompleteLocalWorkoutLog(validLocal, cloudParent), true);
+
+    // Invalid: ex_lunge wrongly marked as 'completed' instead of 'skipped'
+    const wrongStatusLocal: WorkoutLog = {
+      ...validLocal,
+      performedExercises: [
+        ...base.performedExercises!,
+        {
+          exerciseId: 'ex_lunge',
+          name: 'Iskorak',
+          status: 'completed',
+          plannedSets: 3,
+          completedSets: 3,
+        },
+      ],
+    };
+    assert.equal(isTrustedCompleteLocalWorkoutLog(wrongStatusLocal, cloudParent), false);
+
+    // Invalid: ex_lunge marked 'unconfirmed' instead of 'skipped'
+    const unconfirmedLocal: WorkoutLog = {
+      ...validLocal,
+      performedExercises: [
+        ...base.performedExercises!,
+        {
+          exerciseId: 'ex_lunge',
+          name: 'Iskorak',
+          status: 'unconfirmed',
+          plannedSets: 3,
+        },
+      ],
+    };
+    assert.equal(isTrustedCompleteLocalWorkoutLog(unconfirmedLocal, cloudParent), false);
+  });
+
+  it('pojedinačna zamjena: preskočena zamjenska vježba prihvaća se samo uz status skipped', () => {
+    const base = makeSmallWorkoutLog();
+    const cloudParent = {
+      dateKey: '2026-12-18',
+      workoutId: 'strength_small_normal',
+      plannedWorkoutId: 'strength_small_normal',
+      status: 'completed',
+      schemaVersion: 2,
+      detailsMode: 'normalized',
+      detailsStatus: 'writing',
+      plannedExerciseIds: ['ex_squat', 'ex_pushup'],
+      completedExerciseIds: ['ex_squat'],
+      skippedExerciseIds: ['ex_pushup_incline'],
+      replacedExercises: [
+        {
+          originalExerciseId: 'ex_pushup',
+          originalExerciseName: 'Sklekovi',
+          replacementExerciseId: 'ex_pushup_incline',
+          replacementExerciseName: 'Kosi sklekovi',
+        },
+      ],
+    };
+
+    const validReplacedSkip: WorkoutLog = {
+      ...base,
+      plannedWorkoutId: 'strength_small_normal',
+      plannedExerciseIds: ['ex_squat', 'ex_pushup'],
+      completedExerciseIds: ['ex_squat'],
+      skippedExerciseIds: ['ex_pushup_incline'],
+      performedExercises: [
+        base.performedExercises![0],
+        {
+          exerciseId: 'ex_pushup_incline',
+          originalExerciseId: 'ex_pushup',
+          name: 'Kosi sklekovi',
+          status: 'skipped',
+          wasReplaced: true,
+        },
+      ],
+    };
+    assert.equal(isTrustedCompleteLocalWorkoutLog(validReplacedSkip, cloudParent), true);
+
+    const completedInsteadOfSkipped: WorkoutLog = {
+      ...validReplacedSkip,
+      performedExercises: [
+        base.performedExercises![0],
+        {
+          exerciseId: 'ex_pushup_incline',
+          originalExerciseId: 'ex_pushup',
+          name: 'Kosi sklekovi',
+          status: 'completed',
+          wasReplaced: true,
+        },
+      ],
+    };
+    assert.equal(isTrustedCompleteLocalWorkoutLog(completedInsteadOfSkipped, cloudParent), false);
+  });
+
+  it('zamjena cijelog treninga: ne uspoređuje izvorne plannedExerciseIds s aktivnim treningom, ali strogo provjerava skippedExerciseIds aktivnog treninga', () => {
+    const cloudParent = {
+      dateKey: '2026-12-18',
+      workoutId: 'spine_thoracic_2026-12-18',
+      plannedWorkoutId: 'strength_a_2026-12-18',
+      status: 'completed',
+      schemaVersion: 2,
+      detailsMode: 'normalized',
+      detailsStatus: 'writing',
+      plannedExerciseIds: ['orig_squat', 'orig_hinge', 'orig_split_squat'],
+      completedExerciseIds: ['thoracic_open_book'],
+      skippedExerciseIds: ['thoracic_wall_slide'],
+    };
+
+    const validSwappedSkip: WorkoutLog = {
+      dateKey: '2026-12-18',
+      workoutId: 'spine_thoracic_2026-12-18',
+      title: 'Torakalna mobilnost',
+      type: 'spine_thoracic',
+      status: 'completed',
+      completedAt: '2026-12-18T12:00:00.000Z',
+      durationMinutes: 15,
+      painRating: 1,
+      difficultyFeedback: 'just_right',
+      userNotes: '',
+      schemaVersion: 2,
+      plannedWorkoutId: 'strength_a_2026-12-18',
+      plannedExerciseIds: ['orig_squat', 'orig_hinge', 'orig_split_squat'],
+      completedExerciseIds: ['thoracic_open_book'],
+      skippedExerciseIds: ['thoracic_wall_slide'],
+      performedExercises: [
+        { exerciseId: 'thoracic_open_book', name: 'Open Book', status: 'completed' },
+        { exerciseId: 'thoracic_wall_slide', name: 'Wall Slide', status: 'skipped' },
+      ],
+    };
+    assert.equal(isTrustedCompleteLocalWorkoutLog(validSwappedSkip, cloudParent), true);
+
+    // Substituting skipped -> completed in swapped workout MUST fail
+    const swappedWrongStatus: WorkoutLog = {
+      ...validSwappedSkip,
+      performedExercises: [
+        { exerciseId: 'thoracic_open_book', name: 'Open Book', status: 'completed' },
+        { exerciseId: 'thoracic_wall_slide', name: 'Wall Slide', status: 'completed' },
+      ],
+    };
+    assert.equal(isTrustedCompleteLocalWorkoutLog(swappedWrongStatus, cloudParent), false);
+  });
+});
+
+describe('Phase 5.1.3.3 – Ojačani readCloudExerciseIds (fail-closed validacija cloud podataka)', () => {
+  const validLocal = makeSmallWorkoutLog();
+  const validCloudBase = {
+    dateKey: '2026-12-18',
+    workoutId: 'strength_small_normal',
+    plannedWorkoutId: 'strength_small_normal',
+    status: 'completed',
+    schemaVersion: 2,
+    detailsMode: 'normalized',
+    detailsStatus: 'writing',
+    completedExerciseIds: ['ex_squat', 'ex_pushup'],
+    plannedExerciseIds: ['ex_squat', 'ex_pushup'],
+  };
+
+  it('odbija prazan string, string sa samo razmacima i ne-trimmirani string', () => {
+    assert.equal(readCloudExerciseIds({ completedExerciseIds: ['ex_squat', ''] }, 'completedExerciseIds', { required: true }), null);
+    assert.equal(readCloudExerciseIds({ completedExerciseIds: ['   '] }, 'completedExerciseIds', { required: true }), null);
+    assert.equal(readCloudExerciseIds({ completedExerciseIds: [' ex_squat '] }, 'completedExerciseIds', { required: true }), null);
+
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(validLocal, { ...validCloudBase, completedExerciseIds: ['ex_squat', ''] }),
+      false
+    );
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(validLocal, { ...validCloudBase, plannedExerciseIds: ['ex_squat', '   '] }),
+      false
+    );
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(validLocal, { ...validCloudBase, skippedExerciseIds: [' ex_pushup '] }),
+      false
+    );
+  });
+
+  it('odbija ne-string vrijednosti u listi ID-jeva', () => {
+    const badValues: unknown[] = [123, null, undefined, true, { id: 'ex_squat' }, ['ex_squat']];
+    for (const bad of badValues) {
+      assert.equal(
+        readCloudExerciseIds({ completedExerciseIds: ['ex_squat', bad] }, 'completedExerciseIds', { required: true }),
+        null
+      );
+      assert.equal(
+        isTrustedCompleteLocalWorkoutLog(validLocal, {
+          ...validCloudBase,
+          plannedExerciseIds: ['ex_squat', bad],
+        }),
+        false
+      );
+    }
+  });
+
+  it('odbija duplicirane ID-jeve i kontradiktorno preklapanje completed + skipped', () => {
+    assert.equal(
+      readCloudExerciseIds({ completedExerciseIds: ['ex_squat', 'ex_squat'] }, 'completedExerciseIds', { required: true }),
+      null
+    );
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(validLocal, {
+        ...validCloudBase,
+        completedExerciseIds: ['ex_squat', 'ex_squat'],
+      }),
+      false
+    );
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(validLocal, {
+        ...validCloudBase,
+        plannedExerciseIds: ['ex_squat', 'ex_pushup', 'ex_pushup'],
+      }),
+      false
+    );
+    // Same exercise simultaneously in completedExerciseIds and skippedExerciseIds
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(validLocal, {
+        ...validCloudBase,
+        completedExerciseIds: ['ex_squat', 'ex_pushup'],
+        skippedExerciseIds: ['ex_pushup'],
+      }),
+      false
+    );
+  });
+
+  it('odbija neispravne strukture i nedostajuće obavezne liste', () => {
+    // Missing required completedExerciseIds
+    const withoutCompleted: Record<string, unknown> = { ...validCloudBase };
+    delete withoutCompleted.completedExerciseIds;
+    assert.equal(readCloudExerciseIds(withoutCompleted, 'completedExerciseIds', { required: true }), null);
+    assert.equal(isTrustedCompleteLocalWorkoutLog(validLocal, withoutCompleted), false);
+
+    // Optional plannedExerciseIds / skippedExerciseIds allowed when undefined
+    assert.deepEqual(readCloudExerciseIds({}, 'plannedExerciseIds', { required: false }), []);
+    assert.deepEqual(readCloudExerciseIds({}, 'skippedExerciseIds', { required: false }), []);
+
+    // Non-array structures rejected
+    for (const nonArray of [null, 'ex_squat', 42, { 0: 'ex_squat' }, true]) {
+      assert.equal(
+        readCloudExerciseIds({ completedExerciseIds: nonArray }, 'completedExerciseIds', { required: true }),
+        null
+      );
+      assert.equal(
+        isTrustedCompleteLocalWorkoutLog(validLocal, { ...validCloudBase, skippedExerciseIds: nonArray }),
+        false
+      );
+    }
+
+    // Malformed sessionConfirmedWithoutExerciseTracking, plannedWorkoutId, replacedExercises
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(validLocal, {
+        ...validCloudBase,
+        sessionConfirmedWithoutExerciseTracking: 'true',
+      }),
+      false
+    );
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(validLocal, {
+        ...validCloudBase,
+        plannedWorkoutId: '   ',
+      }),
+      false
+    );
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(validLocal, {
+        ...validCloudBase,
+        replacedExercises: [{ originalExerciseId: '', replacementExerciseId: 'ex_pushup_incline' }],
+      }),
+      false
+    );
+  });
+
+  it('odbija prevelike nizove i preduge ID-jeve usklađeno s Firestore granicama (30 za aktivne/performedExercises, 60 za swapped plannedExerciseIds, 120 znakova po ID-ju)', () => {
+    const ids31 = Array.from({ length: MAX_PERFORMED_EXERCISES_PER_LOG_SUBCOLLECTION + 1 }, (_, i) => `ex_${i}`);
+    assert.equal(
+      readCloudExerciseIds({ completedExerciseIds: ids31 }, 'completedExerciseIds', {
+        required: true,
+        maxLen: MAX_PERFORMED_EXERCISES_PER_LOG_SUBCOLLECTION,
+      }),
+      null
+    );
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(validLocal, { ...validCloudBase, completedExerciseIds: ids31 }),
+      false
+    );
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(validLocal, { ...validCloudBase, plannedExerciseIds: ids31 }),
+      false
+    );
+
+    // Swapped workout plannedExerciseIds honors Firestore 60-item limit (accepts <= 60, rejects 61)
+    const ids60 = Array.from({ length: MAX_CLOUD_EXERCISE_ID_LIST_LENGTH }, (_, i) => `orig_${i}`);
+    const ids61 = Array.from({ length: MAX_CLOUD_EXERCISE_ID_LIST_LENGTH + 1 }, (_, i) => `orig_${i}`);
+    const swappedCloud60 = {
+      ...validCloudBase,
+      plannedWorkoutId: 'other_planned_workout',
+      plannedExerciseIds: ids60,
+    };
+    assert.equal(isTrustedCompleteLocalWorkoutLog(validLocal, swappedCloud60), true);
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(validLocal, { ...swappedCloud60, plannedExerciseIds: ids61 }),
+      false
+    );
+
+    // Overlong single exercise ID (> 120 chars, exceeding Firestore isValidExerciseKey)
+    const tooLongId = 'e'.repeat(121);
+    assert.equal(
+      readCloudExerciseIds({ completedExerciseIds: [tooLongId] }, 'completedExerciseIds', { required: true }),
+      null
+    );
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(validLocal, { ...validCloudBase, completedExerciseIds: [tooLongId] }),
+      false
+    );
+  });
+});
+
