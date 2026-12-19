@@ -1206,26 +1206,42 @@ export function isTrustedCompleteLocalWorkoutLog(
     return false;
   }
 
-  // Explicitly confirmed whole session without per-exercise tracking
-  if (localLog.sessionConfirmedWithoutExerciseTracking === true) {
+  // Confirmation mode is authoritative only when BOTH local and cloud parent agree.
+  // A mismatch can indicate a truncated/stale local copy, so fail closed.
+  const localConfirmedWithoutTracking =
+    localLog.sessionConfirmedWithoutExerciseTracking === true;
+  const cloudConfirmedWithoutTracking =
+    cloudParentRaw.sessionConfirmedWithoutExerciseTracking === true;
+  if (localConfirmedWithoutTracking !== cloudConfirmedWithoutTracking) {
+    return false;
+  }
+  if (localConfirmedWithoutTracking && cloudConfirmedWithoutTracking) {
     return true;
   }
 
-  const cloudCompletedIds = Array.isArray(cloudParentRaw.completedExerciseIds)
-    ? (cloudParentRaw.completedExerciseIds as unknown[]).filter(
-        (id): id is string => typeof id === 'string' && id.length > 0
-      )
-    : [];
-  const cloudPlannedIds = Array.isArray(cloudParentRaw.plannedExerciseIds)
-    ? (cloudParentRaw.plannedExerciseIds as unknown[]).filter(
-        (id): id is string => typeof id === 'string' && id.length > 0
-      )
-    : [];
+  const readCloudExerciseIds = (field: 'completedExerciseIds' | 'plannedExerciseIds'): string[] | null => {
+    const rawIds = cloudParentRaw[field];
+    if (rawIds === undefined) return [];
+    if (!Array.isArray(rawIds)) return null;
+    const ids: string[] = [];
+    for (const rawId of rawIds as unknown[]) {
+      if (typeof rawId !== 'string' || rawId.trim().length === 0) return null;
+      ids.push(rawId);
+    }
+    // Never truncate validation: an oversized cloud manifest cannot be proven complete
+    // by the bounded local performedExercises collection.
+    if (ids.length > MAX_PERFORMED_EXERCISES_PER_LOG_SUBCOLLECTION) return null;
+    return Array.from(new Set(ids));
+  };
+
+  const cloudCompletedIds = readCloudExerciseIds('completedExerciseIds');
+  const cloudPlannedIds = readCloudExerciseIds('plannedExerciseIds');
+  if (cloudCompletedIds === null || cloudPlannedIds === null) return false;
+
   const expectsPerformedExercises =
-    cloudParentRaw.sessionConfirmedWithoutExerciseTracking !== true &&
-    (cloudCompletedIds.length > 0 ||
-      cloudPlannedIds.length > 0 ||
-      cloudParentRaw.schemaVersion === 2);
+    cloudCompletedIds.length > 0 ||
+    cloudPlannedIds.length > 0 ||
+    cloudParentRaw.schemaVersion === 2;
 
   if (!expectsPerformedExercises) {
     return true;
@@ -1235,20 +1251,24 @@ export function isTrustedCompleteLocalWorkoutLog(
     return false;
   }
 
-  if (cloudCompletedIds.length > 0) {
-    const localPerformedIdSet = new Set<string>();
-    for (const row of localLog.performedExercises) {
-      if (row.exerciseId) localPerformedIdSet.add(row.exerciseId);
-      if (row.originalExerciseId) localPerformedIdSet.add(row.originalExerciseId);
+  // Replacements count as representing the original planned exercise, but both IDs
+  // remain available for matching against the cloud manifest.
+  const localPerformedIdSet = new Set<string>();
+  for (const row of localLog.performedExercises) {
+    if (typeof row.exerciseId === 'string' && row.exerciseId.length > 0) {
+      localPerformedIdSet.add(row.exerciseId);
     }
-    const boundedCloudCompleted = cloudCompletedIds.slice(
-      0,
-      MAX_PERFORMED_EXERCISES_PER_LOG_SUBCOLLECTION
-    );
-    for (const id of boundedCloudCompleted) {
-      if (!localPerformedIdSet.has(id)) {
-        return false;
-      }
+    if (typeof row.originalExerciseId === 'string' && row.originalExerciseId.length > 0) {
+      localPerformedIdSet.add(row.originalExerciseId);
+    }
+  }
+
+  // Every cloud-completed AND every cloud-planned exercise must be represented locally.
+  // Checking only completed IDs would allow a truncated local log to erase skipped/unperformed
+  // planned exercises when recovery performs its destructive diff-delete.
+  for (const id of [...cloudCompletedIds, ...cloudPlannedIds]) {
+    if (!localPerformedIdSet.has(id)) {
+      return false;
     }
   }
 

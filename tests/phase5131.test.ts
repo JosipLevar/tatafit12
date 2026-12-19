@@ -874,4 +874,128 @@ describe('Phase 5.1.3.1 – Siguran oporavak nepotpunih (detailsStatus: writing)
     assert.ok(deleteOrder[0].startsWith('painEvent:'));
     assert.equal(store.getEntry(largeId), undefined);
   });
+
+
+// ============================================================================
+// Phase 5.1.3.2 – Strict local/cloud recovery trust validation
+// ============================================================================
+
+describe('Phase 5.1.3.2 – Stroga provjera potpunosti lokalnog WorkoutLog izvora', () => {
+  const parentBase = {
+    dateKey: '2026-12-18',
+    workoutId: 'strength_small_normal',
+    status: 'completed',
+    schemaVersion: 2,
+    detailsMode: 'normalized',
+    detailsStatus: 'writing',
+    sessionConfirmedWithoutExerciseTracking: false,
+    completedExerciseIds: ['ex_squat', 'ex_pushup'],
+    plannedExerciseIds: ['ex_squat', 'ex_pushup', 'ex_lunge'],
+  };
+
+  it('odbija lokalnu potvrdu bez praćenja ako cloud parent nije potvrdio isti način rada', () => {
+    const local = {
+      ...makeSmallWorkoutLog(),
+      sessionConfirmedWithoutExerciseTracking: true,
+    };
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(local, {
+        ...parentBase,
+        sessionConfirmedWithoutExerciseTracking: false,
+      }),
+      false
+    );
+  });
+
+  it('odbija cloud potvrdu bez praćenja ako lokalni zapis nema istu potvrdu', () => {
+    const local = {
+      ...makeSmallWorkoutLog(),
+      sessionConfirmedWithoutExerciseTracking: false,
+    };
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(local, {
+        ...parentBase,
+        sessionConfirmedWithoutExerciseTracking: true,
+      }),
+      false
+    );
+  });
+
+  it('prihvaća potvrdu cijele sesije bez praćenja samo kada je potvrda true na obje strane', () => {
+    const local = {
+      ...makeSmallWorkoutLog(),
+      sessionConfirmedWithoutExerciseTracking: true,
+      performedExercises: undefined,
+    };
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(local, {
+        ...parentBase,
+        sessionConfirmedWithoutExerciseTracking: true,
+        completedExerciseIds: [],
+        plannedExerciseIds: [],
+      }),
+      true
+    );
+  });
+
+  it('odbija lokalni zapis kojem nedostaje planirana vježba iako su sve cloud-completed vježbe prisutne', () => {
+    const local = {
+      ...makeSmallWorkoutLog(),
+      performedExercises: makeSmallWorkoutLog().performedExercises!.filter(
+        row => row.exerciseId !== 'ex_lunge'
+      ),
+    };
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(local, {
+        ...parentBase,
+        completedExerciseIds: ['ex_squat', 'ex_pushup'],
+      }),
+      false
+    );
+  });
+
+  it('prihvaća zamjensku vježbu kada originalExerciseId predstavlja planiranu vježbu', () => {
+    const base = makeSmallWorkoutLog();
+    const local: WorkoutLog = {
+      ...base,
+      completedExerciseIds: ['ex_squat', 'ex_pushup'],
+      plannedExerciseIds: ['ex_squat', 'ex_pushup'],
+      performedExercises: [
+        base.performedExercises![0],
+        {
+          ...base.performedExercises![1],
+          exerciseId: 'ex_pushup_incline',
+          originalExerciseId: 'ex_pushup',
+          wasReplaced: true,
+        },
+      ],
+    };
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(local, {
+        ...parentBase,
+        completedExerciseIds: ['ex_squat', 'ex_pushup'],
+        plannedExerciseIds: ['ex_squat', 'ex_pushup'],
+      }),
+      true
+    );
+  });
+
+  it('prihvaća potpuni lokalni zapis kada su sve planned i completed vježbe zastupljene', () => {
+    const base = makeSmallWorkoutLog();
+    const local: WorkoutLog = {
+      ...base,
+      performedExercises: [
+        ...base.performedExercises!,
+        {
+          exerciseId: 'ex_lunge',
+          name: 'Iskorak',
+          status: 'skipped',
+          plannedSets: 3,
+          completedSets: 0,
+        },
+      ],
+    };
+    assert.equal(isTrustedCompleteLocalWorkoutLog(local, parentBase), true);
+  });
 });
+
