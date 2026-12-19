@@ -939,11 +939,20 @@ describe('Phase 5.1.3.2 – Stroga provjera potpunosti lokalnog WorkoutLog izvor
   });
 
   it('odbija lokalni zapis kojem nedostaje planirana vježba iako su sve cloud-completed vježbe prisutne', () => {
-    const local = {
-      ...makeSmallWorkoutLog(),
-      performedExercises: makeSmallWorkoutLog().performedExercises!.filter(
-        row => row.exerciseId !== 'ex_lunge'
-      ),
+    const base = makeSmallWorkoutLog();
+    const local: WorkoutLog = {
+      ...base,
+      plannedExerciseIds: ['ex_squat', 'ex_pushup', 'ex_lunge'],
+      performedExercises: [
+        ...base.performedExercises!,
+        {
+          exerciseId: 'ex_lunge',
+          name: 'Iskorak',
+          status: 'skipped',
+          plannedSets: 3,
+          completedSets: 0,
+        },
+      ].filter(row => row.exerciseId !== 'ex_lunge'),
     };
     assert.equal(
       isTrustedCompleteLocalWorkoutLog(local, {
