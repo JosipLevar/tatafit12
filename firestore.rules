@@ -182,17 +182,42 @@ service cloud.firestore {
         && (!('completedAt' in s) || (s.completedAt is string && s.completedAt.size() >= 10 && s.completedAt.size() <= 40));
     }
 
+    function isValidPerformedSetChunk5(sets, start) {
+      return start >= sets.size()
+        || (
+          isValidPerformedSetRecord(sets[start])
+          && (start + 1 >= sets.size() || (
+            isValidPerformedSetRecord(sets[start + 1])
+            && (start + 2 >= sets.size() || (
+              isValidPerformedSetRecord(sets[start + 2])
+              && (start + 3 >= sets.size() || (
+                isValidPerformedSetRecord(sets[start + 3])
+                && (start + 4 >= sets.size() || isValidPerformedSetRecord(sets[start + 4]))
+              ))
+            ))
+          ))
+        );
+    }
+
     function isValidPerformedSetList(sets) {
       return sets is list
         && sets.size() <= 30
-        && (
-          sets.size() == 0
-          || (
-            isValidPerformedSetRecord(sets[0])
-            && (sets.size() <= 1 || isValidPerformedSetRecord(sets[1]))
-            && (sets.size() <= 2 || isValidPerformedSetRecord(sets[sets.size() - 1]))
-          )
-        );
+        && (sets.size() == 0 || (
+          isValidPerformedSetChunk5(sets, 0)
+          && (sets.size() <= 5 || (
+            isValidPerformedSetChunk5(sets, 5)
+            && (sets.size() <= 10 || (
+              isValidPerformedSetChunk5(sets, 10)
+              && (sets.size() <= 15 || (
+                isValidPerformedSetChunk5(sets, 15)
+                && (sets.size() <= 20 || (
+                  isValidPerformedSetChunk5(sets, 20)
+                  && (sets.size() <= 25 || isValidPerformedSetChunk5(sets, 25))
+                ))
+              ))
+            ))
+          ))
+        ));
     }
 
     function isValidBodyLocation(loc) {
@@ -228,17 +253,36 @@ service cloud.firestore {
         && (!('note' in e) || (e.note is string && e.note.size() >= 1 && e.note.size() <= 200));
     }
 
+    function isValidExercisePainEventChunk5(events, start) {
+      return start >= events.size()
+        || (
+          isValidExercisePainEvent(events[start])
+          && (start + 1 >= events.size() || (
+            isValidExercisePainEvent(events[start + 1])
+            && (start + 2 >= events.size() || (
+              isValidExercisePainEvent(events[start + 2])
+              && (start + 3 >= events.size() || (
+                isValidExercisePainEvent(events[start + 3])
+                && (start + 4 >= events.size() || isValidExercisePainEvent(events[start + 4]))
+              ))
+            ))
+          ))
+        );
+    }
+
     function isValidExercisePainEventList(events) {
       return events is list
         && events.size() <= 20
-        && (
-          events.size() == 0
-          || (
-            isValidExercisePainEvent(events[0])
-            && (events.size() <= 1 || isValidExercisePainEvent(events[1]))
-            && (events.size() <= 2 || isValidExercisePainEvent(events[events.size() - 1]))
-          )
-        );
+        && (events.size() == 0 || (
+          isValidExercisePainEventChunk5(events, 0)
+          && (events.size() <= 5 || (
+            isValidExercisePainEventChunk5(events, 5)
+            && (events.size() <= 10 || (
+              isValidExercisePainEventChunk5(events, 10)
+              && (events.size() <= 15 || isValidExercisePainEventChunk5(events, 15))
+            ))
+          ))
+        ));
     }
 
     function isValidExerciseFeedbackEntry(fb) {
@@ -263,13 +307,48 @@ service cloud.firestore {
       return isValidExerciseKey(k) && isValidPerformedSetList(m[k]);
     }
 
-    function isValidExerciseSetsEntries(m, keys) {
-      return keys.size() == 0
+    function isValidExerciseSetsChunk5(m, keys, start) {
+      return start >= keys.size()
         || (
-          isValidExerciseSetsEntry(m, keys[0])
-          && (keys.size() <= 1 || isValidExerciseSetsEntry(m, keys[1]))
-          && (keys.size() <= 2 || isValidExerciseSetsEntry(m, keys[keys.size() - 1]))
+          isValidExerciseSetsEntry(m, keys[start])
+          && (start + 1 >= keys.size() || (
+            isValidExerciseSetsEntry(m, keys[start + 1])
+            && (start + 2 >= keys.size() || (
+              isValidExerciseSetsEntry(m, keys[start + 2])
+              && (start + 3 >= keys.size() || (
+                isValidExerciseSetsEntry(m, keys[start + 3])
+                && (start + 4 >= keys.size() || isValidExerciseSetsEntry(m, keys[start + 4]))
+              ))
+            ))
+          ))
         );
+    }
+
+    function isValidExerciseSetsChunk10(m, keys, start) {
+      return start >= keys.size()
+        || (
+          isValidExerciseSetsChunk5(m, keys, start)
+          && (start + 5 >= keys.size() || isValidExerciseSetsChunk5(m, keys, start + 5))
+        );
+    }
+
+    function isValidExerciseSetsEntries(m, keys) {
+      return keys.size() == 0 || (
+        isValidExerciseSetsChunk10(m, keys, 0)
+        && (keys.size() <= 10 || (
+          isValidExerciseSetsChunk10(m, keys, 10)
+          && (keys.size() <= 20 || (
+            isValidExerciseSetsChunk10(m, keys, 20)
+            && (keys.size() <= 30 || (
+              isValidExerciseSetsChunk10(m, keys, 30)
+              && (keys.size() <= 40 || (
+                isValidExerciseSetsChunk10(m, keys, 40)
+                && (keys.size() <= 50 || isValidExerciseSetsChunk10(m, keys, 50))
+              ))
+            ))
+          ))
+        ))
+      );
     }
 
     function isValidExerciseSetsMap(m) {
@@ -282,13 +361,48 @@ service cloud.firestore {
       return isValidExerciseKey(k) && isValidExerciseFeedbackEntry(m[k]);
     }
 
-    function isValidExerciseFeedbackEntries(m, keys) {
-      return keys.size() == 0
+    function isValidExerciseFeedbackChunk5(m, keys, start) {
+      return start >= keys.size()
         || (
-          isValidExerciseFeedbackMapEntry(m, keys[0])
-          && (keys.size() <= 1 || isValidExerciseFeedbackMapEntry(m, keys[1]))
-          && (keys.size() <= 2 || isValidExerciseFeedbackMapEntry(m, keys[keys.size() - 1]))
+          isValidExerciseFeedbackMapEntry(m, keys[start])
+          && (start + 1 >= keys.size() || (
+            isValidExerciseFeedbackMapEntry(m, keys[start + 1])
+            && (start + 2 >= keys.size() || (
+              isValidExerciseFeedbackMapEntry(m, keys[start + 2])
+              && (start + 3 >= keys.size() || (
+                isValidExerciseFeedbackMapEntry(m, keys[start + 3])
+                && (start + 4 >= keys.size() || isValidExerciseFeedbackMapEntry(m, keys[start + 4]))
+              ))
+            ))
+          ))
         );
+    }
+
+    function isValidExerciseFeedbackChunk10(m, keys, start) {
+      return start >= keys.size()
+        || (
+          isValidExerciseFeedbackChunk5(m, keys, start)
+          && (start + 5 >= keys.size() || isValidExerciseFeedbackChunk5(m, keys, start + 5))
+        );
+    }
+
+    function isValidExerciseFeedbackEntries(m, keys) {
+      return keys.size() == 0 || (
+        isValidExerciseFeedbackChunk10(m, keys, 0)
+        && (keys.size() <= 10 || (
+          isValidExerciseFeedbackChunk10(m, keys, 10)
+          && (keys.size() <= 20 || (
+            isValidExerciseFeedbackChunk10(m, keys, 20)
+            && (keys.size() <= 30 || (
+              isValidExerciseFeedbackChunk10(m, keys, 30)
+              && (keys.size() <= 40 || (
+                isValidExerciseFeedbackChunk10(m, keys, 40)
+                && (keys.size() <= 50 || isValidExerciseFeedbackChunk10(m, keys, 50))
+              ))
+            ))
+          ))
+        ))
+      );
     }
 
     function isValidExerciseFeedbackMap(m) {
@@ -342,17 +456,42 @@ service cloud.firestore {
         && (!('primaryCategory' in item) || (item.primaryCategory is string && item.primaryCategory.size() <= 40));
     }
 
+    function isValidPerformedExerciseChunk5(items, start) {
+      return start >= items.size()
+        || (
+          isValidPerformedExerciseRecord(items[start])
+          && (start + 1 >= items.size() || (
+            isValidPerformedExerciseRecord(items[start + 1])
+            && (start + 2 >= items.size() || (
+              isValidPerformedExerciseRecord(items[start + 2])
+              && (start + 3 >= items.size() || (
+                isValidPerformedExerciseRecord(items[start + 3])
+                && (start + 4 >= items.size() || isValidPerformedExerciseRecord(items[start + 4]))
+              ))
+            ))
+          ))
+        );
+    }
+
     function isValidPerformedExerciseList(items) {
       return items is list
         && items.size() <= 30
-        && (
-          items.size() == 0
-          || (
-            isValidPerformedExerciseRecord(items[0])
-            && (items.size() <= 1 || isValidPerformedExerciseRecord(items[1]))
-            && (items.size() <= 2 || isValidPerformedExerciseRecord(items[items.size() - 1]))
-          )
-        );
+        && (items.size() == 0 || (
+          isValidPerformedExerciseChunk5(items, 0)
+          && (items.size() <= 5 || (
+            isValidPerformedExerciseChunk5(items, 5)
+            && (items.size() <= 10 || (
+              isValidPerformedExerciseChunk5(items, 10)
+              && (items.size() <= 15 || (
+                isValidPerformedExerciseChunk5(items, 15)
+                && (items.size() <= 20 || (
+                  isValidPerformedExerciseChunk5(items, 20)
+                  && (items.size() <= 25 || isValidPerformedExerciseChunk5(items, 25))
+                ))
+              ))
+            ))
+          ))
+        ));
     }
 
     function isValidTodayState(ts) {
