@@ -1772,3 +1772,237 @@ describe('Phase 5.1.3.3 – Ojačani readCloudExerciseIds (fail-closed validacij
   });
 });
 
+describe('Phase 5.1.3.3 – Case A lokalna konzistentnost (cloud bez pojedinačnog praćenja)', () => {
+  const cloudCaseAParent: Record<string, unknown> = {
+    dateKey: '2026-04-28',
+    workoutId: 'session_confirm_case_a',
+    status: 'completed',
+    completedAt: '2026-04-28T07:30:00.000Z',
+    sessionConfirmedWithoutExerciseTracking: true,
+    completedExerciseIds: [],
+    plannedExerciseIds: [],
+    detailsMode: 'normalized',
+    detailsStatus: 'writing',
+  };
+
+  const baseLocalCaseA: WorkoutLog = {
+    dateKey: '2026-04-28',
+    workoutId: 'session_confirm_case_a',
+    title: 'Jutarnji trening bez pojedinačnog praćenja',
+    type: 'strength_a',
+    status: 'completed',
+    completedAt: '2026-04-28T07:30:00.000Z',
+    durationMinutes: 25,
+    painRating: 1,
+    difficultyFeedback: 'just_right',
+    userNotes: '',
+    completedExerciseIds: [],
+    sessionConfirmedWithoutExerciseTracking: true,
+  };
+
+  it('čuva legitimni čisti Case A kada ni cloud ni lokalni zapis nemaju pojedinačne podatke o vježbama', () => {
+    assert.equal(isTrustedCompleteLocalWorkoutLog(baseLocalCaseA, cloudCaseAParent), true);
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(
+        { ...baseLocalCaseA, completedExerciseIds: [], skippedExerciseIds: [], performedExercises: [] },
+        cloudCaseAParent
+      ),
+      true
+    );
+  });
+
+  it('odbija 1 lokalni completedExerciseId kada nedostaju performedExercises (undefined ili [])', () => {
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(
+        {
+          ...baseLocalCaseA,
+          completedExerciseIds: ['ex_squat'],
+          performedExercises: undefined,
+        },
+        cloudCaseAParent
+      ),
+      false
+    );
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(
+        {
+          ...baseLocalCaseA,
+          completedExerciseIds: ['ex_squat'],
+          performedExercises: [],
+        },
+        cloudCaseAParent
+      ),
+      false
+    );
+  });
+
+  it('odbija djelomično zastupljene lokalne completedExerciseIds (npr. 3 ID-ja, samo 1 performedExercises red)', () => {
+    const partialLocal: WorkoutLog = {
+      ...baseLocalCaseA,
+      completedExerciseIds: ['ex_squat', 'ex_pushup', 'ex_lunge'],
+      performedExercises: [
+        { exerciseId: 'ex_squat', name: 'Čučanj', status: 'completed' },
+      ],
+    };
+    assert.equal(isTrustedCompleteLocalWorkoutLog(partialLocal, cloudCaseAParent), false);
+
+    // Also reject when all 3 rows exist, but one does NOT have status === 'completed'
+    const wrongStatusLocal: WorkoutLog = {
+      ...baseLocalCaseA,
+      completedExerciseIds: ['ex_squat', 'ex_pushup', 'ex_lunge'],
+      performedExercises: [
+        { exerciseId: 'ex_squat', name: 'Čučanj', status: 'completed' },
+        { exerciseId: 'ex_pushup', name: 'Sklekovi', status: 'completed' },
+        { exerciseId: 'ex_lunge', name: 'Iskorak', status: 'unconfirmed' },
+      ],
+    };
+    assert.equal(isTrustedCompleteLocalWorkoutLog(wrongStatusLocal, cloudCaseAParent), false);
+  });
+
+  it('odbija neispravan lokalni skipped status, nedostajući skipped red i preklapanje completed/skipped ID-jeva', () => {
+    // skippedExerciseIds backed by status === 'completed' -> false
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(
+        {
+          ...baseLocalCaseA,
+          skippedExerciseIds: ['ex_lunge'],
+          performedExercises: [
+            { exerciseId: 'ex_lunge', name: 'Iskorak', status: 'completed' },
+          ],
+        },
+        cloudCaseAParent
+      ),
+      false
+    );
+
+    // skippedExerciseIds backed by status === 'unconfirmed' -> false
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(
+        {
+          ...baseLocalCaseA,
+          skippedExerciseIds: ['ex_lunge'],
+          performedExercises: [
+            { exerciseId: 'ex_lunge', name: 'Iskorak', status: 'unconfirmed' },
+          ],
+        },
+        cloudCaseAParent
+      ),
+      false
+    );
+
+    // skippedExerciseIds missing from performedExercises -> false
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(
+        {
+          ...baseLocalCaseA,
+          completedExerciseIds: ['ex_squat'],
+          skippedExerciseIds: ['ex_lunge'],
+          performedExercises: [
+            { exerciseId: 'ex_squat', name: 'Čučanj', status: 'completed' },
+          ],
+        },
+        cloudCaseAParent
+      ),
+      false
+    );
+
+    // Overlapping ID in both local completedExerciseIds and skippedExerciseIds -> false
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(
+        {
+          ...baseLocalCaseA,
+          completedExerciseIds: ['ex_squat'],
+          skippedExerciseIds: ['ex_squat'],
+          performedExercises: [
+            { exerciseId: 'ex_squat', name: 'Čučanj', status: 'completed' },
+            { exerciseId: 'ex_squat', name: 'Čučanj', status: 'skipped' },
+          ],
+        },
+        cloudCaseAParent
+      ),
+      false
+    );
+  });
+
+  it('odbija strukturno neispravan lokalni performedExercises red i prihvaća valjane unconfirmed redove kada cloud nema pojedinačne podatke', () => {
+    const emptyExerciseIdRow = {
+      exerciseId: '',
+      name: 'Čučanj',
+      status: 'unconfirmed',
+    } as PerformedExerciseRecord;
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(
+        {
+          ...baseLocalCaseA,
+          performedExercises: [emptyExerciseIdRow],
+        },
+        cloudCaseAParent
+      ),
+      false
+    );
+
+    const invalidStatusRow = {
+      exerciseId: 'ex_squat',
+      name: 'Čučanj',
+      status: 'bogus_status' as PerformedExerciseRecord['status'],
+    };
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(
+        {
+          ...baseLocalCaseA,
+          performedExercises: [invalidStatusRow],
+        },
+        cloudCaseAParent
+      ),
+      false
+    );
+
+    const invalidSetsRow: PerformedExerciseRecord = {
+      exerciseId: 'ex_squat',
+      name: 'Čučanj',
+      status: 'unconfirmed',
+      sets: 'not-an-array' as unknown as PerformedExerciseRecord['sets'],
+    };
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(
+        {
+          ...baseLocalCaseA,
+          performedExercises: [invalidSetsRow],
+        },
+        cloudCaseAParent
+      ),
+      false
+    );
+
+    // Valid unconfirmed performedExercises rows are structurally valid and accepted
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(
+        {
+          ...baseLocalCaseA,
+          performedExercises: [
+            { exerciseId: 'ex_squat', name: 'Čučanj', status: 'unconfirmed' },
+            { exerciseId: 'ex_pushup', name: 'Sklekovi', status: 'unconfirmed' },
+          ],
+        },
+        cloudCaseAParent
+      ),
+      true
+    );
+  });
+
+  it('prihvaća potpuno zastupljene lokalne completedExerciseIds i skippedExerciseIds u performedExercises s odgovarajućim statusima', () => {
+    const completeLocal: WorkoutLog = {
+      ...baseLocalCaseA,
+      completedExerciseIds: ['ex_squat', 'ex_pushup'],
+      skippedExerciseIds: ['ex_lunge'],
+      performedExercises: [
+        { exerciseId: 'ex_squat', name: 'Čučanj', status: 'completed' },
+        { exerciseId: 'ex_pushup', name: 'Sklekovi', status: 'completed' },
+        { exerciseId: 'ex_lunge', name: 'Iskorak', status: 'skipped' },
+      ],
+    };
+    assert.equal(isTrustedCompleteLocalWorkoutLog(completeLocal, cloudCaseAParent), true);
+  });
+});
+
+

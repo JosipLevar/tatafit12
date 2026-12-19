@@ -1365,6 +1365,23 @@ export function isTrustedCompleteLocalWorkoutLog(
     }
   }
 
+  // Fail-closed type guards on local tracking arrays when defined.
+  if (localLog.completedExerciseIds !== undefined && !Array.isArray(localLog.completedExerciseIds)) {
+    return false;
+  }
+  if (localLog.skippedExerciseIds !== undefined && !Array.isArray(localLog.skippedExerciseIds)) {
+    return false;
+  }
+  if (localLog.performedExercises !== undefined && !Array.isArray(localLog.performedExercises)) {
+    return false;
+  }
+
+  const localCompletedIds = localLog.completedExerciseIds ?? [];
+  const localSkippedIds = localLog.skippedExerciseIds ?? [];
+  const localHasTrackedIds = localCompletedIds.length > 0 || localSkippedIds.length > 0;
+  const localHasPerformedRows =
+    Array.isArray(localLog.performedExercises) && localLog.performedExercises.length > 0;
+
   const hasCloudExerciseExecutionEvidence =
     cloudCompletedIds.length > 0 ||
     cloudSkippedIds.length > 0 ||
@@ -1372,19 +1389,17 @@ export function isTrustedCompleteLocalWorkoutLog(
   const hasSameWorkoutPlanToCover = !isWholeWorkoutSwap && cloudPlannedIds.length > 0;
 
   // Case A: Whole-session confirmation without per-exercise tracking is accepted without
-  // `performedExercises` ONLY when there is no per-exercise execution or same-workout plan to reconstruct.
-  // Case C (both flags true + tracked completed/skipped/replaced/planned exercises) MUST NOT bypass validation.
+  // `performedExercises` ONLY when NEITHER cloud NOR local carries any per-exercise data
+  // (no completed/skipped/replaced/planned IDs and no local `performedExercises` rows).
+  // If local has any tracked IDs or `performedExercises` rows, fall through to full structural
+  // and self-consistency validation below.
   if (localConfirmedWithoutTracking && cloudConfirmedWithoutTracking) {
-    if (!hasCloudExerciseExecutionEvidence && !hasSameWorkoutPlanToCover) {
-      const localHasTrackedIds =
-        (Array.isArray(localLog.completedExerciseIds) && localLog.completedExerciseIds.length > 0) ||
-        (Array.isArray(localLog.skippedExerciseIds) && localLog.skippedExerciseIds.length > 0);
-      if (
-        localHasTrackedIds &&
-        (!Array.isArray(localLog.performedExercises) || localLog.performedExercises.length === 0)
-      ) {
-        return false;
-      }
+    if (
+      !hasCloudExerciseExecutionEvidence &&
+      !hasSameWorkoutPlanToCover &&
+      !localHasTrackedIds &&
+      !localHasPerformedRows
+    ) {
       return true;
     }
   }
@@ -1392,6 +1407,8 @@ export function isTrustedCompleteLocalWorkoutLog(
   const expectsPerformedExercises =
     hasCloudExerciseExecutionEvidence ||
     hasSameWorkoutPlanToCover ||
+    localHasTrackedIds ||
+    localHasPerformedRows ||
     cloudParentRaw.schemaVersion === 2;
 
   if (!expectsPerformedExercises) {
@@ -1419,12 +1436,15 @@ export function isTrustedCompleteLocalWorkoutLog(
   };
 
   for (const row of localLog.performedExercises) {
-    if (!row || typeof row !== 'object') return false;
+    if (!row || typeof row !== 'object' || Array.isArray(row)) return false;
     if (!isValidTrimmedExerciseId(row.exerciseId)) return false;
+    if (typeof row.name !== 'string') return false;
     if (!VALID_PERFORMED_EXERCISE_STATUSES.has(row.status)) return false;
     if (row.originalExerciseId !== undefined && !isValidTrimmedExerciseId(row.originalExerciseId)) {
       return false;
     }
+    if (row.sets !== undefined && !Array.isArray(row.sets)) return false;
+    if (row.painEvents !== undefined && !Array.isArray(row.painEvents)) return false;
     registerRow(row.exerciseId, row);
     if (row.originalExerciseId) {
       registerRow(row.originalExerciseId, row);
@@ -1470,28 +1490,46 @@ export function isTrustedCompleteLocalWorkoutLog(
     }
   }
 
-  // 4. Local self-consistency guard: local completed/skipped lists must also be backed by `performedExercises`
-  //    (prevents accepting an incomplete swapped or regular local log whose own rows were truncated).
-  if (Array.isArray(localLog.completedExerciseIds)) {
-    for (const id of localLog.completedExerciseIds) {
-      if (!isValidTrimmedExerciseId(id)) return false;
-      const rows = localRowsById.get(id);
-      if (!rows || !rows.some(r => r.status === 'completed')) {
-        return false;
-      }
+  // 4. Local self-consistency guard: ALL local completed/skipped IDs must be within bounds,
+  //    valid, unique, disjoint, and backed by matching `performedExercises` rows with matching statuses.
+  if (
+    localCompletedIds.length > MAX_PERFORMED_EXERCISES_PER_LOG_SUBCOLLECTION ||
+    localSkippedIds.length > MAX_PERFORMED_EXERCISES_PER_LOG_SUBCOLLECTION
+  ) {
+    return false;
+  }
+
+  const seenLocalCompleted = new Set<string>();
+  for (const id of localCompletedIds) {
+    if (!isValidTrimmedExerciseId(id) || seenLocalCompleted.has(id)) return false;
+    seenLocalCompleted.add(id);
+    const rows = localRowsById.get(id);
+    if (
+      !rows ||
+      !rows.some(r => r.status === 'completed') ||
+      rows.some(r => r.status === 'skipped')
+    ) {
+      return false;
     }
   }
-  if (Array.isArray(localLog.skippedExerciseIds)) {
-    for (const id of localLog.skippedExerciseIds) {
-      if (!isValidTrimmedExerciseId(id)) return false;
-      const rows = localRowsById.get(id);
-      if (
-        !rows ||
-        !rows.some(r => r.status === 'skipped') ||
-        rows.some(r => r.status === 'completed')
-      ) {
-        return false;
-      }
+
+  const seenLocalSkipped = new Set<string>();
+  for (const id of localSkippedIds) {
+    if (
+      !isValidTrimmedExerciseId(id) ||
+      seenLocalSkipped.has(id) ||
+      seenLocalCompleted.has(id)
+    ) {
+      return false;
+    }
+    seenLocalSkipped.add(id);
+    const rows = localRowsById.get(id);
+    if (
+      !rows ||
+      !rows.some(r => r.status === 'skipped') ||
+      rows.some(r => r.status === 'completed')
+    ) {
+      return false;
     }
   }
 
