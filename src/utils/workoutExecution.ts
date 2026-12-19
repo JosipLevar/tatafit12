@@ -15,6 +15,10 @@ import {
   sanitizePerformedSetRecords,
   validatePerformedSetLoad,
 } from './workoutLogSanitizer';
+import {
+  getDefaultRestDurationForKind,
+  RestTimerKind,
+} from './restTimerEngine';
 
 const UNILATERAL_REPS_REGEX =
   /po\s+(strani|nozi|ruci|stran|kuku|stopalu)|svak(a|u|o)\s+(stran|nog|ruk|kuk|stopal)|\/\s*(stran|nog|ruk|noga|strana|stopal)/i;
@@ -745,24 +749,29 @@ export interface ExerciseModalTimerSnapshot {
   secondsLeft: number;
   stopwatchElapsed: number;
   autoSavedSec: number | null;
-  restSecondsLeft: number;
+  restKind: RestTimerKind;
   restDuration: number;
+  restSecondsLeft: number;
   isRestOpen: boolean;
   restFinished: boolean;
+  autoRestEnabled: boolean;
 }
 
 export function createDefaultExerciseTimerSnapshot(
-  exercise: Pick<ExerciseItem, 'durationSeconds' | 'restSeconds'>
+  exercise: Pick<ExerciseItem, 'durationSeconds' | 'restSeconds'>,
+  autoRestEnabled: boolean = true
 ): ExerciseModalTimerSnapshot {
-  const defaultRest = exercise.restSeconds || 60;
+  const defaultRest = getDefaultRestDurationForKind('between_sets', exercise.restSeconds);
   return {
     secondsLeft: exercise.durationSeconds || 30,
     stopwatchElapsed: 0,
     autoSavedSec: null,
-    restSecondsLeft: defaultRest,
+    restKind: 'between_sets',
     restDuration: defaultRest,
+    restSecondsLeft: defaultRest,
     isRestOpen: false,
     restFinished: false,
+    autoRestEnabled,
   };
 }
 

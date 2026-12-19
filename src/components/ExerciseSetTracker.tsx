@@ -30,12 +30,15 @@ import {
   MAX_SETS_PER_EXERCISE,
   validatePerformedSetLoad,
 } from '../utils/workoutLogSanitizer';
+import { ExerciseSetSavedEvent } from '../utils/restTimerEngine';
 
 export interface ExerciseSetTrackerProps {
   exercise: ExerciseItem;
   laterality: LateralityMode;
   sets: PerformedSetRecord[];
   onUpdateSets: (exerciseId: string, nextSets: PerformedSetRecord[]) => void;
+  /** Optional Phase 5.4 hook emitted immediately after a set is saved (never emitted on delete). */
+  onSetSaved?: (event: ExerciseSetSavedEvent) => void;
   /** Optional initial expanded set (defaults to null; used in UI tests). */
   initialExpandedSetNumber?: number | null;
 }
@@ -71,6 +74,7 @@ export const ExerciseSetTracker: React.FC<ExerciseSetTrackerProps> = ({
   laterality,
   sets,
   onUpdateSets,
+  onSetSaved,
   initialExpandedSetNumber = null,
 }) => {
   const isTimed = Boolean(exercise.isTimed);
@@ -179,6 +183,10 @@ export const ExerciseSetTracker: React.FC<ExerciseSetTrackerProps> = ({
   const handleSaveSet = (setNumber: number, targetStatus: Exclude<SetStatus, 'pending'>) => {
     setValidationError(null);
 
+    const previousRecord = setsByNumber.get(setNumber);
+    const previousStatus: SetStatus = previousRecord?.status ?? 'pending';
+    const isNewRecord = !previousRecord;
+
     if (targetStatus === 'skipped') {
       const res = upsertPerformedSetInList({
         existingSets: sets,
@@ -195,6 +203,15 @@ export const ExerciseSetTracker: React.FC<ExerciseSetTrackerProps> = ({
         return;
       }
       onUpdateSets(exercise.id, res.sets);
+      onSetSaved?.({
+        exerciseId: exercise.id,
+        setNumber,
+        previousStatus,
+        nextStatus: 'skipped',
+        isNewRecord,
+        totalSetSlots: visibleSlotCount,
+        updatedSets: res.sets,
+      });
       setExpandedSetNumber(null);
       return;
     }
@@ -294,6 +311,15 @@ export const ExerciseSetTracker: React.FC<ExerciseSetTrackerProps> = ({
     }
 
     onUpdateSets(exercise.id, res.sets);
+    onSetSaved?.({
+      exerciseId: exercise.id,
+      setNumber,
+      previousStatus,
+      nextStatus: targetStatus,
+      isNewRecord,
+      totalSetSlots: visibleSlotCount,
+      updatedSets: res.sets,
+    });
     setExpandedSetNumber(null);
   };
 

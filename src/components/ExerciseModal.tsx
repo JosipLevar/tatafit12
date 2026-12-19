@@ -43,6 +43,31 @@ import {
   shouldUsePerSetTracker,
 } from '../utils/workoutExecution';
 import { ExerciseSetTracker } from './ExerciseSetTracker';
+import {
+  createInitialModalTimersState,
+  createInitialRestTimerState,
+  createInitialWorkTimerState,
+  DEFAULT_BETWEEN_EXERCISES_REST_SECONDS,
+  ExerciseSetSavedEvent,
+  formatRestDurationCompactHr,
+  getDefaultRestDurationForKind,
+  getRestKindLabelHr,
+  getRestStatusLabelHr,
+  isAutoRestDisabledForExercise,
+  ModalTimersState,
+  pauseRestTimerState,
+  pauseWorkTimerState,
+  resetRestTimerOnly,
+  resetWorkTimerOnly,
+  REST_TIMER_PRESETS,
+  RestTimerKind,
+  selectRestPresetDuration,
+  shouldAutoStartRestAfterSet,
+  skipRestTimer,
+  startRestTimer,
+  startWorkTimer,
+  tickModalTimers,
+} from '../utils/restTimerEngine';
 
 export interface ExerciseModalProps {
   exercise: ExerciseItem | null;
@@ -62,6 +87,10 @@ export interface ExerciseModalProps {
   laterality?: LateralityMode;
   resolvedExercise?: ResolvedWorkoutExercise | null;
   onNavigateExercise?: (nextExerciseId: string) => void;
+  /** Optional initial rest panel open state (defaults to false; used in UI tests). */
+  initialRestOpen?: boolean;
+  /** Optional initial rest kind (defaults to 'between_sets'; used in UI tests). */
+  initialRestKind?: RestTimerKind;
 }
 
 export const ExerciseModal: React.FC<ExerciseModalProps> = ({
@@ -82,55 +111,74 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
   laterality,
   resolvedExercise = null,
   onNavigateExercise,
+  initialRestOpen = false,
+  initialRestKind = 'between_sets',
 }) => {
-  // Isometric work timer state (countdown for fixed holds, count-up from 0:00 for max-hold benchmarks)
-  const [secondsLeft, setSecondsLeft] = useState<number>(0);
-  const [stopwatchElapsed, setStopwatchElapsed] = useState<number>(0);
-  const [isRunning, setIsRunning] = useState<boolean>(false);
-  const workEndTimeRef = useRef<number>(0);
-  const stopwatchStartTimeRef = useRef<number>(0);
-  const lastWorkBeepRef = useRef<number>(-1);
-
-  // Inline rest ("Pauza") timer state
-  const [restDuration, setRestDuration] = useState<number>(45);
-  const [restSecondsLeft, setRestSecondsLeft] = useState<number>(45);
-  const [isRestOpen, setIsRestOpen] = useState<boolean>(false);
-  const [isRestRunning, setIsRestRunning] = useState<boolean>(false);
-  const [restFinished, setRestFinished] = useState<boolean>(false);
-  const restEndTimeRef = useRef<number>(0);
-  const lastRestBeepRef = useRef<number>(-1);
-
-  const [soundOn, setSoundOn] = useState<boolean>(true);
-  const [autoSavedSec, setAutoSavedSec] = useState<number | null>(null);
-
-  // Local per-modal-session timer memory keyed by exerciseId (never persisted outside open modal)
-  const timerCacheRef = useRef<Map<string, ExerciseModalTimerSnapshot>>(new Map());
-  const activeExerciseIdRef = useRef<string | null>(null);
-  const latestTimerSnapshotRef = useRef<ExerciseModalTimerSnapshot>({
-    secondsLeft: 0,
-    stopwatchElapsed: 0,
-    autoSavedSec: null,
-    restSecondsLeft: 45,
-    restDuration: 45,
-    isRestOpen: false,
-    restFinished: false,
-  });
-
-  latestTimerSnapshotRef.current = {
-    secondsLeft,
-    stopwatchElapsed,
-    autoSavedSec,
-    restSecondsLeft,
-    restDuration,
-    isRestOpen,
-    restFinished,
-  };
-
   const isMaxHoldStopwatch = Boolean(
     exercise?.isTimed &&
       (exercise.id.startsWith('bench_') ||
         /maksimalni|max\s*izdr/i.test(`${exercise.name} ${exercise.reps}`))
   );
+
+  // Unified local modal timer state (work countdown/stopwatch + contextual rest timer)
+  const [timers, setTimers] = useState<ModalTimersState>(() => {
+    const base = createInitialModalTimersState({
+      isTimed: Boolean(exercise?.isTimed),
+      isMaxHoldStopwatch,
+      durationSeconds: exercise?.durationSeconds,
+      exerciseRestSeconds: exercise?.restSeconds,
+      autoRestEnabled: true,
+    });
+    if (initialRestOpen || initialRestKind !== 'between_sets') {
+      base.rest = createInitialRestTimerState({
+        kind: initialRestKind,
+        exerciseRestSeconds: exercise?.restSeconds,
+        isOpen: initialRestOpen,
+      });
+    }
+    return base;
+  });
+  const timersRef = useRef<ModalTimersState>(timers);
+  timersRef.current = timers;
+
+  const commitTimersState = (next: ModalTimersState) => {
+    timersRef.current = next;
+    setTimers(next);
+  };
+
+  const [soundOn, setSoundOn] = useState<boolean>(true);
+  const soundOnRef = useRef<boolean>(soundOn);
+  soundOnRef.current = soundOn;
+
+  const isRunning = timers.work.isRunning;
+  const secondsLeft = timers.work.remainingSeconds;
+  const stopwatchElapsed = timers.work.stopwatchElapsedSeconds;
+  const autoSavedSec = timers.work.autoSavedSec;
+
+  const restKind = timers.rest.kind;
+  const restStatus = timers.rest.status;
+  const restDuration = timers.rest.durationSeconds;
+  const restSecondsLeft = timers.rest.remainingSeconds;
+  const isRestOpen = timers.rest.isOpen;
+  const isRestRunning = timers.rest.status === 'running';
+  const restFinished = timers.rest.finished;
+  const autoRestEnabled = timers.autoRestEnabled;
+
+  // Local per-modal-session timer memory keyed by exerciseId (never persisted outside open modal)
+  const timerCacheRef = useRef<Map<string, ExerciseModalTimerSnapshot>>(new Map());
+  const activeExerciseIdRef = useRef<string | null>(exercise?.id ?? null);
+
+  const buildCurrentSnapshot = (state: ModalTimersState): ExerciseModalTimerSnapshot => ({
+    secondsLeft: state.work.remainingSeconds,
+    stopwatchElapsed: state.work.stopwatchElapsedSeconds,
+    autoSavedSec: state.work.autoSavedSec,
+    restKind: state.rest.kind,
+    restDuration: state.rest.durationSeconds,
+    restSecondsLeft: state.rest.remainingSeconds,
+    isRestOpen: state.rest.isOpen,
+    restFinished: state.rest.finished,
+    autoRestEnabled: state.autoRestEnabled,
+  });
 
   const anyTimerRunning = isOpen && (isRunning || isRestRunning);
   const wakeLockActive = useWakeLock(anyTimerRunning);
@@ -149,13 +197,14 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
     if (!isOpen) {
       timerCacheRef.current.clear();
       activeExerciseIdRef.current = null;
-      setIsRunning(false);
-      setIsRestRunning(false);
-      workEndTimeRef.current = 0;
-      stopwatchStartTimeRef.current = 0;
-      restEndTimeRef.current = 0;
-      lastWorkBeepRef.current = -1;
-      lastRestBeepRef.current = -1;
+      const resetState = createInitialModalTimersState({
+        isTimed: currentExerciseIsTimed,
+        isMaxHoldStopwatch,
+        durationSeconds: currentExerciseDurationSec,
+        exerciseRestSeconds: currentExerciseRestSec,
+        autoRestEnabled: true,
+      });
+      commitTimersState(resetState);
       soundEffects.stopBackgroundAudioKeepalive();
       return;
     }
@@ -164,38 +213,53 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
 
     const prevId = activeExerciseIdRef.current;
     if (prevId && prevId !== currentExerciseId) {
-      timerCacheRef.current.set(prevId, { ...latestTimerSnapshotRef.current });
+      // Never carry running countdown across exercise switch; save paused snapshot for previous exercise
+      const now = Date.now();
+      const pausedWork = pauseWorkTimerState(timersRef.current.work, now).nextWork;
+      const pausedRest = pauseRestTimerState(timersRef.current.rest, now);
+      timerCacheRef.current.set(
+        prevId,
+        buildCurrentSnapshot({
+          work: pausedWork,
+          rest: pausedRest,
+          autoRestEnabled: timersRef.current.autoRestEnabled,
+        })
+      );
     }
 
     if (prevId !== currentExerciseId) {
       const cached = timerCacheRef.current.get(currentExerciseId);
-      setIsRunning(false);
-      setIsRestRunning(false);
-      workEndTimeRef.current = 0;
-      stopwatchStartTimeRef.current = 0;
-      restEndTimeRef.current = 0;
-      lastWorkBeepRef.current = -1;
-      lastRestBeepRef.current = -1;
+      const sessionAutoRest = timersRef.current.autoRestEnabled;
 
       if (cached) {
-        setSecondsLeft(cached.secondsLeft);
-        setStopwatchElapsed(cached.stopwatchElapsed);
-        setAutoSavedSec(cached.autoSavedSec);
-        setRestDuration(cached.restDuration);
-        setRestSecondsLeft(cached.restSecondsLeft);
-        setIsRestOpen(cached.isRestOpen);
-        setRestFinished(cached.restFinished);
+        commitTimersState({
+          work: createInitialWorkTimerState({
+            isTimed: currentExerciseIsTimed,
+            isMaxHoldStopwatch,
+            durationSeconds: currentExerciseDurationSec,
+            secondsLeft: cached.secondsLeft,
+            stopwatchElapsed: cached.stopwatchElapsed,
+            autoSavedSec: cached.autoSavedSec,
+          }),
+          rest: createInitialRestTimerState({
+            kind: cached.restKind,
+            exerciseRestSeconds: currentExerciseRestSec,
+            durationSeconds: cached.restDuration,
+            remainingSeconds: cached.restSecondsLeft,
+            isOpen: cached.isRestOpen,
+            finished: cached.restFinished,
+          }),
+          autoRestEnabled: sessionAutoRest,
+        });
       } else {
-        const workSec = currentExerciseDurationSec || 60;
-        const defaultRest =
-          currentExerciseRestSec && currentExerciseRestSec > 0 ? currentExerciseRestSec : 45;
-        setSecondsLeft(currentExerciseIsTimed ? workSec : 0);
-        setStopwatchElapsed(0);
-        setAutoSavedSec(null);
-        setRestDuration(defaultRest);
-        setRestSecondsLeft(defaultRest);
-        setIsRestOpen(false);
-        setRestFinished(false);
+        const fresh = createInitialModalTimersState({
+          isTimed: currentExerciseIsTimed,
+          isMaxHoldStopwatch,
+          durationSeconds: currentExerciseDurationSec,
+          exerciseRestSeconds: currentExerciseRestSec,
+          autoRestEnabled: sessionAutoRest,
+        });
+        commitTimersState(fresh);
       }
 
       activeExerciseIdRef.current = currentExerciseId;
@@ -206,9 +270,10 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
     currentExerciseIsTimed,
     currentExerciseDurationSec,
     currentExerciseRestSec,
+    isMaxHoldStopwatch,
   ]);
 
-  // Keep background audio keepalive active while any timer runs
+  // Keep background audio keepalive active strictly while any timer runs; clean up on unmount
   useEffect(() => {
     if (anyTimerRunning) {
       soundEffects.startBackgroundAudioKeepalive();
@@ -216,88 +281,59 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
       soundEffects.stopBackgroundAudioKeepalive();
     }
     return () => {
-      if (!anyTimerRunning) {
-        soundEffects.stopBackgroundAudioKeepalive();
-      }
+      soundEffects.stopBackgroundAudioKeepalive();
     };
   }, [anyTimerRunning]);
 
-  // Real-clock loop for isometric work timer (count-up for max-hold benchmarks, countdown for fixed holds)
+  // Single authoritative real-clock loop + visibilitychange reconciliation (zero drift, single-fire finish)
   useEffect(() => {
-    if (!isOpen || !isRunning) return;
-    const interval = setInterval(() => {
-      if (isMaxHoldStopwatch) {
-        if (stopwatchStartTimeRef.current <= 0) return;
-        const elapsed = Math.max(0, Math.floor((Date.now() - stopwatchStartTimeRef.current) / 1000));
-        setStopwatchElapsed(elapsed);
-        return;
+    if (!isOpen || !anyTimerRunning) return;
+
+    const reconcileWithWallClock = () => {
+      const { nextState, effects } = tickModalTimers(timersRef.current, Date.now());
+      if (nextState !== timersRef.current) {
+        commitTimersState(nextState);
       }
-
-      if (workEndTimeRef.current <= 0) return;
-      const diffMs = workEndTimeRef.current - Date.now();
-      const sec = Math.max(0, Math.ceil(diffMs / 1000));
-
-      if (sec <= 3 && sec >= 1 && sec !== lastWorkBeepRef.current) {
-        lastWorkBeepRef.current = sec;
-        soundEffects.playCountdownBeep();
+      if (soundOnRef.current) {
+        if (effects.countdownBeepSecond !== null) {
+          soundEffects.playCountdownBeep();
+        }
+        if (effects.workFinished) {
+          soundEffects.playFinishFanfare();
+        }
+        if (effects.restFinished) {
+          soundEffects.playStartGong();
+        }
       }
+    };
 
-      if (sec > 0) {
-        setSecondsLeft(sec);
-      } else {
-        setSecondsLeft(0);
-        setIsRunning(false);
-        workEndTimeRef.current = 0;
-        lastWorkBeepRef.current = -1;
-        soundEffects.playFinishFanfare();
+    const interval = setInterval(reconcileWithWallClock, 200);
+
+    const handleVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        reconcileWithWallClock();
       }
-    }, 200);
+    };
 
-    return () => clearInterval(interval);
-  }, [isOpen, isRunning, isMaxHoldStopwatch]);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
 
-  // Real-clock loop for inline rest ("Pauza") timer
-  useEffect(() => {
-    if (!isOpen || !isRestRunning) return;
-    const interval = setInterval(() => {
-      if (restEndTimeRef.current <= 0) return;
-      const diffMs = restEndTimeRef.current - Date.now();
-      const sec = Math.max(0, Math.ceil(diffMs / 1000));
-
-      if (sec <= 3 && sec >= 1 && sec !== lastRestBeepRef.current) {
-        lastRestBeepRef.current = sec;
-        soundEffects.playCountdownBeep();
+    return () => {
+      clearInterval(interval);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
       }
-
-      if (sec > 0) {
-        setRestSecondsLeft(sec);
-      } else {
-        setRestSecondsLeft(0);
-        setIsRestRunning(false);
-        setRestFinished(true);
-        restEndTimeRef.current = 0;
-        lastRestBeepRef.current = -1;
-        soundEffects.playStartGong();
-      }
-    }, 200);
-
-    return () => clearInterval(interval);
-  }, [isOpen, isRestRunning]);
+    };
+  }, [isOpen, anyTimerRunning]);
 
   if (!isOpen || !exercise) return null;
 
   const formatTime = (secs: number) => {
-    const m = Math.floor(secs / 60);
-    const s = secs % 60;
+    const safe = Math.max(0, Math.floor(secs));
+    const m = Math.floor(safe / 60);
+    const s = safe % 60;
     return `${m}:${s.toString().padStart(2, '0')}`;
-  };
-
-  const getLiveStopwatchElapsed = () => {
-    if (!isMaxHoldStopwatch) return 0;
-    if (isRunning && stopwatchStartTimeRef.current > 0) {
-      return Math.max(0, Math.floor((Date.now() - stopwatchStartTimeRef.current) / 1000));
-    }
-    return stopwatchElapsed;
   };
 
   const commitStopwatchSeconds = (elapsed: number) => {
@@ -307,116 +343,133 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
     } else if (onUpdateAccumulatedReps && elapsed !== accumulatedReps) {
       onUpdateAccumulatedReps(exercise.id, elapsed - accumulatedReps);
     }
-    setAutoSavedSec(elapsed);
+    commitTimersState({
+      ...timersRef.current,
+      work: {
+        ...timersRef.current.work,
+        autoSavedSec: elapsed,
+      },
+    });
   };
 
   const handleToggleWorkTimer = () => {
-    soundEffects.unlock();
-    if (isMaxHoldStopwatch) {
-      if (isRunning) {
-        const elapsed =
-          stopwatchStartTimeRef.current > 0
-            ? Math.max(0, Math.floor((Date.now() - stopwatchStartTimeRef.current) / 1000))
-            : stopwatchElapsed;
-        setStopwatchElapsed(elapsed);
-        setIsRunning(false);
-        stopwatchStartTimeRef.current = 0;
-        commitStopwatchSeconds(elapsed);
-      } else {
-        if (isRestRunning) {
-          setIsRestRunning(false);
-          restEndTimeRef.current = 0;
-        }
-        setAutoSavedSec(null);
-        stopwatchStartTimeRef.current = Date.now() - stopwatchElapsed * 1000;
-        soundEffects.playStartGong();
-        setIsRunning(true);
+    if (soundOnRef.current) soundEffects.unlock();
+    const now = Date.now();
+    if (timersRef.current.work.isRunning) {
+      const { nextWork, commitStopwatchSeconds: elapsedToCommit } = pauseWorkTimerState(
+        timersRef.current.work,
+        now
+      );
+      commitTimersState({
+        ...timersRef.current,
+        work: nextWork,
+      });
+      if (elapsedToCommit !== null) {
+        commitStopwatchSeconds(elapsedToCommit);
       }
       return;
     }
 
-    if (isRunning) {
-      const rem = workEndTimeRef.current > 0
-        ? Math.max(0, Math.ceil((workEndTimeRef.current - Date.now()) / 1000))
-        : secondsLeft;
-      setSecondsLeft(rem);
-      setIsRunning(false);
-      workEndTimeRef.current = 0;
-    } else {
-      // Pause rest timer if switching back to work
-      if (isRestRunning) {
-        setIsRestRunning(false);
-        restEndTimeRef.current = 0;
+    const { nextState, started } = startWorkTimer(timersRef.current, now);
+    if (started) {
+      commitTimersState(nextState);
+      if (soundOnRef.current) {
+        soundEffects.playStartGong();
       }
-      const startFrom = secondsLeft > 0 ? secondsLeft : (exercise.durationSeconds || 60);
-      setSecondsLeft(startFrom);
-      workEndTimeRef.current = Date.now() + startFrom * 1000;
-      lastWorkBeepRef.current = -1;
-      soundEffects.playStartGong();
-      setIsRunning(true);
     }
   };
 
   const handleResetWorkTimer = () => {
-    setIsRunning(false);
-    workEndTimeRef.current = 0;
-    stopwatchStartTimeRef.current = 0;
-    lastWorkBeepRef.current = -1;
-    setStopwatchElapsed(0);
-    setAutoSavedSec(null);
-    setSecondsLeft(exercise.durationSeconds || 60);
+    commitTimersState(resetWorkTimerOnly(timersRef.current));
   };
 
-  const startRestCountdown = (secondsToUse: number) => {
-    soundEffects.unlock();
-    // Pause work timer if currently running (preserving & auto-saving elapsed max-hold time)
-    if (isRunning) {
-      if (isMaxHoldStopwatch && stopwatchStartTimeRef.current > 0) {
-        const elapsed = Math.max(0, Math.floor((Date.now() - stopwatchStartTimeRef.current) / 1000));
-        setStopwatchElapsed(elapsed);
-        stopwatchStartTimeRef.current = 0;
-        commitStopwatchSeconds(elapsed);
+  const handleStartRest = (
+    kind?: RestTimerKind,
+    durationSeconds?: number,
+    restart: boolean = false
+  ) => {
+    if (soundOnRef.current) soundEffects.unlock();
+    const now = Date.now();
+    const { nextState, started, commitStopwatchSeconds: elapsedToCommit } = startRestTimer(
+      timersRef.current,
+      now,
+      { kind, durationSeconds, restart }
+    );
+    if (started) {
+      commitTimersState(nextState);
+      if (elapsedToCommit !== null) {
+        commitStopwatchSeconds(elapsedToCommit);
       }
-      setIsRunning(false);
-      workEndTimeRef.current = 0;
+      if (soundOnRef.current) {
+        soundEffects.playRestTone();
+      }
     }
-    setIsRestOpen(true);
-    setRestFinished(false);
-    setRestSecondsLeft(secondsToUse);
-    restEndTimeRef.current = Date.now() + secondsToUse * 1000;
-    lastRestBeepRef.current = -1;
-    soundEffects.playRestTone();
-    setIsRestRunning(true);
+  };
+
+  const handlePauseRest = () => {
+    const pausedRest = pauseRestTimerState(timersRef.current.rest, Date.now());
+    if (pausedRest !== timersRef.current.rest) {
+      commitTimersState({
+        ...timersRef.current,
+        rest: pausedRest,
+      });
+    }
   };
 
   const handleClickPauzaField = () => {
-    if (!isRestOpen) {
-      const baseRest = restSecondsLeft > 0 ? restSecondsLeft : restDuration;
-      startRestCountdown(baseRest);
-    } else if (isRestRunning) {
-      const rem = restEndTimeRef.current > 0
-        ? Math.max(0, Math.ceil((restEndTimeRef.current - Date.now()) / 1000))
-        : restSecondsLeft;
-      setRestSecondsLeft(rem);
-      setIsRestRunning(false);
-      restEndTimeRef.current = 0;
+    const currentRest = timersRef.current.rest;
+    if (!currentRest.isOpen) {
+      const targetDuration =
+        currentRest.kind === 'between_sets'
+          ? currentRest.durationSeconds
+          : getDefaultRestDurationForKind('between_sets', exercise.restSeconds);
+      handleStartRest('between_sets', targetDuration, false);
+    } else if (currentRest.status === 'running') {
+      handlePauseRest();
     } else {
-      const startFrom = restSecondsLeft > 0 ? restSecondsLeft : restDuration;
-      startRestCountdown(startFrom);
+      handleStartRest(currentRest.kind, undefined, currentRest.status === 'finished');
+    }
+  };
+
+  const handlePrimaryRestAction = () => {
+    const currentRest = timersRef.current.rest;
+    if (currentRest.status === 'running') {
+      handlePauseRest();
+    } else if (currentRest.status === 'finished') {
+      handleStartRest(currentRest.kind, currentRest.durationSeconds, true);
+    } else {
+      handleStartRest(currentRest.kind, undefined, false);
     }
   };
 
   const handleSelectRestPreset = (sec: number) => {
-    setRestDuration(sec);
-    startRestCountdown(sec);
+    const nextState = selectRestPresetDuration(timersRef.current, sec, Date.now());
+    commitTimersState(nextState);
   };
 
   const handleResetRestTimer = () => {
-    setIsRestRunning(false);
-    setRestFinished(false);
-    restEndTimeRef.current = 0;
-    lastRestBeepRef.current = -1;
-    setRestSecondsLeft(restDuration);
+    const nextState = resetRestTimerOnly(timersRef.current);
+    if (nextState !== timersRef.current) {
+      commitTimersState(nextState);
+    }
+  };
+
+  const handleSkipRestTimer = () => {
+    const { nextState, didSkip } = skipRestTimer(timersRef.current);
+    if (didSkip) {
+      commitTimersState(nextState);
+    }
+  };
+
+  const handleStartTransitionRest = () => {
+    handleStartRest('between_exercises', DEFAULT_BETWEEN_EXERCISES_REST_SECONDS, true);
+  };
+
+  const handleToggleAutoRest = () => {
+    commitTimersState({
+      ...timersRef.current,
+      autoRestEnabled: !timersRef.current.autoRestEnabled,
+    });
   };
 
   const isBenchmarkTest = exercise.id.startsWith('bench_');
@@ -464,43 +517,54 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
     resolvedExercise && onNavigateExercise && resolvedExercise.totalCount > 0
   );
 
+  const handleSetSaved = (event: ExerciseSetSavedEvent) => {
+    if (
+      shouldAutoStartRestAfterSet({
+        event,
+        exerciseRestSeconds: exercise.restSeconds,
+        autoRestEnabled: timersRef.current.autoRestEnabled,
+        isUsingPerSetTracker: showStructuredSetTracker,
+        isWorkTimerRunning: timersRef.current.work.isRunning,
+        isRestTimerRunning: timersRef.current.rest.status === 'running',
+      })
+    ) {
+      const durationSec = getDefaultRestDurationForKind('between_sets', exercise.restSeconds);
+      handleStartRest('between_sets', durationSec, true);
+    }
+  };
+
   const handleNavigateToExercise = (targetExerciseId: string | null) => {
     if (!targetExerciseId || !onNavigateExercise || navBlock.isBlockedByRunningTimer) return;
     if (isMaxHoldStopwatch && stopwatchElapsed > 0 && autoSavedSec === null) {
       commitStopwatchSeconds(stopwatchElapsed);
     }
-    timerCacheRef.current.set(exercise.id, {
-      secondsLeft,
-      stopwatchElapsed,
-      autoSavedSec,
-      restSecondsLeft,
-      restDuration,
-      isRestOpen,
-      restFinished,
-    });
+    timerCacheRef.current.set(exercise.id, buildCurrentSnapshot(timersRef.current));
     onNavigateExercise(targetExerciseId);
   };
 
   const pauseActiveTimersAndCommitStopwatch = () => {
+    const now = Date.now();
+    const { nextWork, commitStopwatchSeconds: liveElapsed } = pauseWorkTimerState(
+      timersRef.current.work,
+      now
+    );
+    const nextRest = pauseRestTimerState(timersRef.current.rest, now);
+
+    commitTimersState({
+      ...timersRef.current,
+      work: nextWork,
+      rest: nextRest,
+    });
+
     if (isMaxHoldStopwatch) {
-      const finalElapsed = getLiveStopwatchElapsed();
-      if (finalElapsed > 0 && (isRunning || autoSavedSec === null || accumulatedReps === 0)) {
+      const finalElapsed = liveElapsed ?? nextWork.stopwatchElapsedSeconds;
+      if (
+        finalElapsed > 0 &&
+        (liveElapsed !== null || nextWork.autoSavedSec === null || accumulatedReps === 0)
+      ) {
         commitStopwatchSeconds(finalElapsed);
       }
-      setStopwatchElapsed(finalElapsed);
-      stopwatchStartTimeRef.current = 0;
-    } else if (isRunning && workEndTimeRef.current > 0) {
-      const rem = Math.max(0, Math.ceil((workEndTimeRef.current - Date.now()) / 1000));
-      setSecondsLeft(rem);
-      workEndTimeRef.current = 0;
     }
-    if (isRestRunning && restEndTimeRef.current > 0) {
-      const rem = Math.max(0, Math.ceil((restEndTimeRef.current - Date.now()) / 1000));
-      setRestSecondsLeft(rem);
-      restEndTimeRef.current = 0;
-    }
-    setIsRunning(false);
-    setIsRestRunning(false);
   };
 
   return (
@@ -675,6 +739,7 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
             </div>
             <button
               type="button"
+              data-testid="exercise-pauza-summary-btn"
               onClick={handleClickPauzaField}
               className={`rounded-xl p-3 text-center border transition-all cursor-pointer group ${
                 isRestRunning
@@ -683,19 +748,19 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
                   ? 'bg-sky-950/50 border-sky-500/50'
                   : 'bg-slate-950/80 border-sky-500/35 hover:border-sky-400 hover:bg-sky-950/30'
               }`}
-              title="Klikni za pokretanje ugrađenog timera pauze"
+              title="Klikni za otvaranje ili pokretanje ugrađenog timera pauze"
             >
               <span className="text-[10px] uppercase font-bold tracking-wider text-sky-300/80 block">
                 {exercise.id.startsWith('emom_') ? 'Pauza (u min)' : 'Pauza'}
               </span>
-              <span className="text-lg font-bold font-mono text-sky-400 block leading-tight">
+              <span className="text-lg font-bold font-mono tabular-nums text-sky-400 block leading-tight">
                 {isRestRunning
                   ? formatTime(restSecondsLeft)
-                  : exercise.restSeconds && exercise.restSeconds > 0
-                  ? exercise.id.startsWith('emom_')
-                    ? `~${exercise.restSeconds}s`
-                    : `${exercise.restSeconds}s`
-                  : 'Slobodno'}
+                  : exercise.restSeconds === 0
+                  ? '0s'
+                  : exercise.id.startsWith('emom_') && exercise.restSeconds
+                  ? `~${exercise.restSeconds}s`
+                  : `${getDefaultRestDurationForKind('between_sets', exercise.restSeconds)}s`}
               </span>
               <span className="text-[10px] font-bold text-sky-300 flex items-center justify-center gap-1 mt-0.5">
                 <Timer className="w-3 h-3" />
@@ -703,10 +768,58 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
                   ? 'Pauziraj'
                   : exercise.id.startsWith('emom_')
                   ? 'Ostatak min'
-                  : 'Pokreni ⏱️'}
+                  : 'Pokreni'}
               </span>
             </button>
           </div>
+
+          {/* Compact Contextual Rest Action Strip (auto-rest toggle + manual transition rest trigger) */}
+          {(showStructuredSetTracker || Boolean(resolvedExercise?.nextActiveExerciseId)) && (
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              {showStructuredSetTracker ? (
+                isAutoRestDisabledForExercise(exercise.restSeconds) ? (
+                  <span
+                    data-testid="auto-rest-disabled-by-exercise"
+                    className="text-[11px] font-medium text-slate-400"
+                  >
+                    Auto-pauza isključena za ovu vježbu (0s)
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid="auto-rest-toggle"
+                    aria-pressed={autoRestEnabled}
+                    onClick={handleToggleAutoRest}
+                    className={`min-h-[36px] px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                      autoRestEnabled
+                        ? 'bg-sky-500/10 border-sky-500/35 text-sky-200 hover:bg-sky-500/20'
+                        : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <Timer className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      Auto-pauza nakon serije: {autoRestEnabled ? 'Uključena' : 'Isključena'}
+                    </span>
+                  </button>
+                )
+              ) : (
+                <span />
+              )}
+
+              {resolvedExercise?.nextActiveExerciseId && (
+                <button
+                  type="button"
+                  data-testid="start-transition-rest-btn"
+                  onClick={handleStartTransitionRest}
+                  className="min-h-[36px] px-3 py-1.5 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-400/40 text-indigo-200 text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                  title="Ručno pokreni prijelaznu pauzu prije sljedeće vježbe (30s)"
+                >
+                  <Coffee className="w-3.5 h-3.5 shrink-0 text-indigo-300" />
+                  <span>Pauza prije sljedeće ({DEFAULT_BETWEEN_EXERCISES_REST_SECONDS}s)</span>
+                </button>
+              )}
+            </div>
+          )}
 
           {exercise.targetRpeRange && (
             <div className="flex items-center justify-between gap-2 text-xs text-slate-300 bg-slate-950/60 border border-slate-800/80 rounded-xl px-3.5 py-2">
@@ -722,42 +835,85 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
             </div>
           )}
 
-          {/* Inline Inbuilt Rest ("Pauza") Timer Panel directly under Pauza field */}
+          {/* Inline Contextual Rest Timer Panel */}
           {isRestOpen && (
-            <div className="bg-slate-950 border border-sky-500/40 rounded-2xl p-4 space-y-3 animate-in zoom-in-95 duration-150">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Coffee className="w-4 h-4 text-sky-400" />
-                  <span className="text-xs font-bold uppercase tracking-wider text-sky-300">
-                    Timer Pauze (3-2-1 signal)
+            <div
+              data-testid="contextual-rest-timer-panel"
+              data-rest-kind={restKind}
+              data-rest-status={restStatus}
+              className={`bg-slate-950 rounded-2xl p-4 space-y-3 border animate-in zoom-in-95 duration-150 ${
+                restKind === 'between_exercises'
+                  ? 'border-indigo-500/45'
+                  : 'border-sky-500/40'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Coffee
+                    className={`w-4 h-4 shrink-0 ${
+                      restKind === 'between_exercises' ? 'text-indigo-400' : 'text-sky-400'
+                    }`}
+                  />
+                  <span
+                    data-testid="rest-timer-kind-label"
+                    className={`text-xs font-bold uppercase tracking-wider truncate ${
+                      restKind === 'between_exercises' ? 'text-indigo-300' : 'text-sky-300'
+                    }`}
+                  >
+                    {getRestKindLabelHr(restKind)}
                   </span>
                 </div>
-                {wakeLockActive && (
-                  <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
-                    <Sun className="w-3 h-3" />
-                    Ekran upaljen
-                  </span>
-                )}
-              </div>
 
-              <div className="flex items-center justify-between gap-3">
-                <div className="text-3xl font-black font-mono tracking-wider text-white">
-                  {restFinished ? (
-                    <span className="text-emerald-400 text-xl font-extrabold">
-                      Pauza gotova! Kreni 💪
+                <div className="flex items-center gap-2 shrink-0">
+                  <span
+                    data-testid="rest-timer-status"
+                    className={`text-[11px] font-bold ${
+                      restStatus === 'running'
+                        ? 'text-sky-300'
+                        : restStatus === 'finished'
+                        ? 'text-emerald-400'
+                        : restStatus === 'paused'
+                        ? 'text-amber-300'
+                        : 'text-slate-400'
+                    }`}
+                  >
+                    {getRestStatusLabelHr(restStatus)}
+                  </span>
+                  {wakeLockActive && isRestRunning && (
+                    <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-400">
+                      <Sun className="w-3 h-3" />
+                      <span>Ekran upaljen</span>
                     </span>
-                  ) : (
-                    formatTime(restSecondsLeft)
                   )}
                 </div>
+              </div>
 
-                <div className="flex items-center gap-2">
+              <div className="flex items-center justify-between gap-3 flex-wrap">
+                <div className="min-w-0">
+                  <div
+                    data-testid="rest-timer-remaining"
+                    className="text-3xl font-black font-mono tabular-nums tracking-wider text-white"
+                  >
+                    {formatTime(restSecondsLeft)}
+                  </div>
+                  <div
+                    data-testid="rest-timer-selected-duration"
+                    className="text-[11px] font-mono text-slate-400 mt-0.5"
+                  >
+                    Odabrano trajanje: {formatRestDurationCompactHr(restDuration)}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5 flex-wrap">
                   <button
                     type="button"
-                    onClick={handleClickPauzaField}
-                    className={`px-3.5 py-2 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer ${
+                    data-testid="rest-timer-primary-btn"
+                    onClick={handlePrimaryRestAction}
+                    className={`min-h-[44px] px-3.5 py-2 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer ${
                       isRestRunning
                         ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
+                        : restKind === 'between_exercises'
+                        ? 'bg-indigo-500 text-white hover:bg-indigo-400'
                         : 'bg-sky-500 text-slate-950 hover:bg-sky-400'
                     }`}
                   >
@@ -768,38 +924,75 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
                       </>
                     ) : (
                       <>
-                        <Play className="w-3.5 h-3.5 fill-slate-950" />
-                        <span>{restFinished ? 'Ponovi' : 'Nastavi'}</span>
+                        <Play
+                          className={`w-3.5 h-3.5 ${
+                            restKind === 'between_exercises' ? 'fill-white' : 'fill-slate-950'
+                          }`}
+                        />
+                        <span>
+                          {restStatus === 'paused'
+                            ? 'Nastavi'
+                            : restStatus === 'finished'
+                            ? 'Ponovi'
+                            : 'Pokreni'}
+                        </span>
                       </>
                     )}
                   </button>
+
                   <button
                     type="button"
+                    data-testid="rest-timer-skip-btn"
+                    onClick={handleSkipRestTimer}
+                    className="min-h-[44px] px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 hover:border-amber-400/50 text-slate-200 hover:text-amber-200 text-xs font-bold inline-flex items-center gap-1 transition-colors cursor-pointer"
+                    title="Preskoči pauzu i odmah nastavi"
+                  >
+                    <SkipForward className="w-3.5 h-3.5" />
+                    <span>Preskoči</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="rest-timer-reset-btn"
                     onClick={handleResetRestTimer}
-                    className="p-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-400 hover:text-white"
+                    className="min-h-[44px] min-w-[44px] p-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-400 hover:text-white flex items-center justify-center cursor-pointer"
                     title="Resetiraj pauzu"
+                    aria-label="Resetiraj pauzu"
                   >
                     <RotateCcw className="w-4 h-4" />
                   </button>
                 </div>
               </div>
 
+              {restFinished && (
+                <div
+                  data-testid="rest-timer-finished-banner"
+                  className="flex items-center gap-2 px-3 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-xs font-bold"
+                >
+                  <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+                  <span>Pauza je završena! Spreman si za nastavak.</span>
+                </div>
+              )}
+
               {/* Quick rest presets */}
-              <div className="flex items-center justify-between gap-1.5 pt-1 border-t border-slate-800/80 flex-wrap">
+              <div className="flex items-center justify-between gap-1.5 pt-2 border-t border-slate-800/80 flex-wrap">
                 <span className="text-[11px] text-slate-400 font-medium">Brzi odabir:</span>
                 <div className="flex items-center gap-1">
-                  {[30, 45, 60, 90, 120].map(sec => (
+                  {REST_TIMER_PRESETS.map(sec => (
                     <button
                       key={sec}
                       type="button"
+                      data-testid={`rest-preset-${sec}`}
                       onClick={() => handleSelectRestPreset(sec)}
-                      className={`px-2 py-1 rounded-lg text-[11px] font-mono font-bold border transition-colors ${
+                      className={`min-h-[36px] px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold tabular-nums border transition-colors cursor-pointer ${
                         restDuration === sec
-                          ? 'bg-sky-500/20 border-sky-400/50 text-sky-300'
+                          ? restKind === 'between_exercises'
+                            ? 'bg-indigo-500/20 border-indigo-400/60 text-indigo-200'
+                            : 'bg-sky-500/20 border-sky-400/50 text-sky-300'
                           : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
                       }`}
                     >
-                      {sec === 120 ? '2m' : `${sec}s`}
+                      {formatRestDurationCompactHr(sec)}
                     </button>
                   ))}
                 </div>
@@ -876,6 +1069,7 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
               laterality={resolvedLaterality}
               sets={sets ?? []}
               onUpdateSets={onUpdateSets}
+              onSetSaved={handleSetSaved}
             />
           )}
 
@@ -1038,15 +1232,23 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
                 >
                   <RotateCcw className="w-4 h-4" />
                 </button>
-                {exercise.restSeconds && exercise.restSeconds > 0 && (
+                {exercise.restSeconds !== 0 && (
                   <button
                     type="button"
-                    onClick={() => startRestCountdown(exercise.restSeconds || 45)}
+                    onClick={() =>
+                      handleStartRest(
+                        'between_sets',
+                        getDefaultRestDurationForKind('between_sets', exercise.restSeconds),
+                        true
+                      )
+                    }
                     className="px-3.5 py-2.5 rounded-xl bg-sky-500/15 border border-sky-500/40 text-sky-300 hover:bg-sky-500/25 font-bold text-xs flex items-center gap-1.5 cursor-pointer"
                     title="Odmah pokreni pauzu nakon serije"
                   >
                     <Coffee className="w-3.5 h-3.5" />
-                    <span>Pauza {exercise.restSeconds}s</span>
+                    <span>
+                      Pauza {getDefaultRestDurationForKind('between_sets', exercise.restSeconds)}s
+                    </span>
                   </button>
                 )}
               </div>
