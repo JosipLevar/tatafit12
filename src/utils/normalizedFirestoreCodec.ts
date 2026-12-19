@@ -1232,6 +1232,61 @@ const ALLOWED_PERFORMED_SET_LOAD_KEYS: ReadonlySet<string> = new Set([
   'label',
 ]);
 
+const ALLOWED_PERFORMED_EXERCISE_RECORD_KEYS: ReadonlySet<string> = new Set([
+  'exerciseId',
+  'originalExerciseId',
+  'name',
+  'status',
+  'plannedSets',
+  'completedSets',
+  'plannedReps',
+  'actualCount',
+  'rpe',
+  'executionQuality',
+  'painRating',
+  'painRatingSource',
+  'laterality',
+  'sets',
+  'painEvents',
+  'isTimed',
+  'wasReplaced',
+  'activityType',
+  'primaryCategory',
+]);
+
+const ALLOWED_PERFORMED_SET_RECORD_KEYS: ReadonlySet<string> = new Set([
+  'setNumber',
+  'status',
+  'reps',
+  'durationSeconds',
+  'leftReps',
+  'rightReps',
+  'leftDurationSeconds',
+  'rightDurationSeconds',
+  'rir',
+  'load',
+  'completedAt',
+]);
+
+const ALLOWED_EXERCISE_PAIN_EVENT_KEYS: ReadonlySet<string> = new Set([
+  'location',
+  'side',
+  'intensity',
+  'onset',
+  'setNumber',
+  'note',
+]);
+
+function hasOnlyAllowedKeys(
+  obj: Record<string, unknown>,
+  allowedKeys: ReadonlySet<string>
+): boolean {
+  for (const key of Object.keys(obj)) {
+    if (!allowedKeys.has(key)) return false;
+  }
+  return true;
+}
+
 function isFiniteNumberInRange(value: unknown, min: number, max: number): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
 }
@@ -1258,9 +1313,7 @@ function isValidPerformedSetLoadForRecovery(raw: unknown): boolean {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
   const obj = raw as Record<string, unknown>;
 
-  for (const key of Object.keys(obj)) {
-    if (!ALLOWED_PERFORMED_SET_LOAD_KEYS.has(key)) return false;
-  }
+  if (!hasOnlyAllowedKeys(obj, ALLOWED_PERFORMED_SET_LOAD_KEYS)) return false;
 
   if (typeof obj.type !== 'string' || !ALLOWED_LOAD_TYPES.has(obj.type as LoadType)) {
     return false;
@@ -1287,6 +1340,8 @@ function isValidPerformedSetLoadForRecovery(raw: unknown): boolean {
 function isValidPerformedSetRecordForRecovery(raw: unknown): raw is PerformedSetRecord {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
   const obj = raw as Record<string, unknown>;
+
+  if (!hasOnlyAllowedKeys(obj, ALLOWED_PERFORMED_SET_RECORD_KEYS)) return false;
 
   if (!isIntegerInRange(obj.setNumber, 1, MAX_SETS_PER_EXERCISE_SUBCOLLECTION)) return false;
   if (typeof obj.status !== 'string' || !ALLOWED_SET_STATUSES.has(obj.status as SetStatus)) {
@@ -1334,6 +1389,8 @@ function isValidExercisePainEventForRecovery(raw: unknown): raw is ExercisePainE
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
   const obj = raw as Record<string, unknown>;
 
+  if (!hasOnlyAllowedKeys(obj, ALLOWED_EXERCISE_PAIN_EVENT_KEYS)) return false;
+
   if (
     typeof obj.location !== 'string' ||
     !ALLOWED_BODY_LOCATIONS.has(obj.location as BodyLocationId)
@@ -1370,6 +1427,8 @@ function isValidExercisePainEventForRecovery(raw: unknown): raw is ExercisePainE
 function isValidPerformedExerciseRecordForRecovery(raw: unknown): raw is PerformedExerciseRecord {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
   const obj = raw as Record<string, unknown>;
+
+  if (!hasOnlyAllowedKeys(obj, ALLOWED_PERFORMED_EXERCISE_RECORD_KEYS)) return false;
 
   if (!isValidTrimmedExerciseId(obj.exerciseId)) return false;
   if (obj.originalExerciseId !== undefined && !isValidTrimmedExerciseId(obj.originalExerciseId)) {

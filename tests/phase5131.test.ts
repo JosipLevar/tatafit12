@@ -2307,5 +2307,201 @@ describe('Phase 5.1.3.4 – Potpuna validacija ugniježđenih podataka u perform
   });
 });
 
+describe('Phase 5.1.3.5 – Stroga allowlist validacija nepoznatih ključeva', () => {
+  const cloudParent: Record<string, unknown> = {
+    dateKey: '2026-04-30',
+    workoutId: 'strength_a_allowlist_5135',
+    status: 'completed',
+    completedAt: '2026-04-30T08:00:00.000Z',
+    schemaVersion: 2,
+    completedExerciseIds: ['ex_squat'],
+    plannedExerciseIds: ['ex_squat'],
+    detailsMode: 'normalized',
+    detailsStatus: 'writing',
+  };
+
+  const makeLocalWithRow = (row: PerformedExerciseRecord): WorkoutLog => ({
+    dateKey: '2026-04-30',
+    workoutId: 'strength_a_allowlist_5135',
+    title: 'Trening A – Allowlist',
+    type: 'strength_a',
+    status: 'completed',
+    completedAt: '2026-04-30T08:00:00.000Z',
+    durationMinutes: 30,
+    painRating: 1,
+    difficultyFeedback: 'just_right',
+    userNotes: '',
+    schemaVersion: 2,
+    completedExerciseIds: ['ex_squat'],
+    plannedExerciseIds: ['ex_squat'],
+    performedExercises: [row],
+  });
+
+  const validSet1 = {
+    setNumber: 1,
+    status: 'completed' as const,
+    reps: 10,
+    rir: 2,
+    load: { type: 'weight_kg' as const, valueKg: 20, label: 'Girja 20kg' },
+    completedAt: '2026-04-30T07:50:00.000Z',
+  };
+
+  const validPainEvent1 = {
+    location: 'knee' as const,
+    side: 'right' as const,
+    intensity: 2,
+    onset: 'during_exercise' as const,
+    setNumber: 1,
+    note: 'Blaga nelagoda',
+  };
+
+  const validRow: PerformedExerciseRecord = {
+    exerciseId: 'ex_squat',
+    name: 'Čučanj',
+    status: 'completed',
+    plannedSets: 3,
+    completedSets: 3,
+    plannedReps: '8-12',
+    actualCount: 30,
+    rpe: 7,
+    executionQuality: 'clean',
+    painRating: 2,
+    painRatingSource: 'projected_from_pain_events',
+    laterality: 'bilateral',
+    isTimed: false,
+    wasReplaced: false,
+    activityType: 'strength',
+    primaryCategory: 'knee_dominant',
+    sets: [validSet1],
+    painEvents: [validPainEvent1],
+  };
+
+  it('prihvaća valjani PerformedExerciseRecord, PerformedSetRecord i ExercisePainEvent sa svim dopuštenim ključevima', () => {
+    assert.equal(isTrustedCompleteLocalWorkoutLog(makeLocalWithRow(validRow), cloudParent), true);
+  });
+
+  it('odbija PerformedExerciseRecord s dodatnim nepoznatim ključem', () => {
+    const rowWithUnknownKey = {
+      ...validRow,
+      unexpectedExerciseField: 'tampered',
+    } as unknown as PerformedExerciseRecord;
+
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(makeLocalWithRow(rowWithUnknownKey), cloudParent),
+      false
+    );
+
+    // Even an unknown key with value `undefined` must fail Object.keys() allowlist
+    const rowWithUndefinedUnknownKey = {
+      ...validRow,
+      ghostField: undefined,
+    } as unknown as PerformedExerciseRecord;
+
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(makeLocalWithRow(rowWithUndefinedUnknownKey), cloudParent),
+      false
+    );
+  });
+
+  it('odbija PerformedSetRecord s dodatnim nepoznatim ključem (uključujući drugi element nakon valjanog prvog)', () => {
+    const badFirstSet = {
+      ...validSet1,
+      extraSetFlag: true,
+    };
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(
+        makeLocalWithRow({
+          ...validRow,
+          sets: [badFirstSet] as unknown as PerformedExerciseRecord['sets'],
+        }),
+        cloudParent
+      ),
+      false
+    );
+
+    const badSecondSet = {
+      setNumber: 2,
+      status: 'completed' as const,
+      reps: 8,
+      unexpectedMetric: 999,
+    };
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(
+        makeLocalWithRow({
+          ...validRow,
+          sets: [validSet1, badSecondSet] as unknown as PerformedExerciseRecord['sets'],
+        }),
+        cloudParent
+      ),
+      false
+    );
+  });
+
+  it('odbija ExercisePainEvent s dodatnim nepoznatim ključem (uključujući drugi element nakon valjanog prvog)', () => {
+    const badFirstEvent = {
+      ...validPainEvent1,
+      unexpectedPainMeta: 'x',
+    };
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(
+        makeLocalWithRow({
+          ...validRow,
+          painEvents: [badFirstEvent] as unknown as PerformedExerciseRecord['painEvents'],
+        }),
+        cloudParent
+      ),
+      false
+    );
+
+    const badSecondEvent = {
+      location: 'hip' as const,
+      side: 'left' as const,
+      intensity: 1,
+      onset: 'after_exercise' as const,
+      extraDebugInfo: 123,
+    };
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(
+        makeLocalWithRow({
+          ...validRow,
+          painEvents: [validPainEvent1, badSecondEvent] as unknown as PerformedExerciseRecord['painEvents'],
+        }),
+        cloudParent
+      ),
+      false
+    );
+  });
+
+  it('zadržava odbijanje nepoznatih ključeva na PerformedSetLoad i kompatibilnost starih zapisa bez opcionalnih polja', () => {
+    const rowWithUnknownLoadKey: PerformedExerciseRecord = {
+      exerciseId: 'ex_squat',
+      name: 'Čučanj',
+      status: 'completed',
+      sets: [
+        {
+          setNumber: 1,
+          status: 'completed',
+          load: { type: 'weight_kg', valueKg: 16, unknownLoadProp: 'bad' },
+        },
+      ] as unknown as PerformedExerciseRecord['sets'],
+    };
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(makeLocalWithRow(rowWithUnknownLoadKey), cloudParent),
+      false
+    );
+
+    const legacyMinimalRow: PerformedExerciseRecord = {
+      exerciseId: 'ex_squat',
+      name: 'Čučanj',
+      status: 'completed',
+    };
+    assert.equal(
+      isTrustedCompleteLocalWorkoutLog(makeLocalWithRow(legacyMinimalRow), cloudParent),
+      true
+    );
+  });
+});
+
+
 
 
