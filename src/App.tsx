@@ -12,6 +12,7 @@ import {
 import { Header } from './components/Header';
 import { BottomNav, NavTab } from './components/BottomNav';
 import { DailyWorkoutCard } from './components/DailyWorkoutCard';
+import { DailyCompletionCard } from './components/DailyCompletionCard';
 import { ExerciseModal } from './components/ExerciseModal';
 import { WorkoutCompletionModal, WorkoutCompletionExtras } from './components/WorkoutCompletionModal';
 import { BadgesLocker } from './components/BadgesLocker';
@@ -97,9 +98,16 @@ import { analyzeLoadAndJointReaction } from './utils/loadMonitor';
 import {
   deriveMicroCompletionStatus,
   formatMicroCompletionStatusHr,
-  getTodayTataModeLogs,
   isStandaloneTataModeLog,
 } from './utils/tataModeEngine';
+import {
+  buildBenchmarkWorkoutLog,
+  evaluateBenchmarkSaveGuard,
+  evaluateMainWorkoutSaveGuard,
+  evaluateTataModeSaveGuard,
+  getDailyActivityStatus,
+  getDailyCtaVisibility,
+} from './utils/dailyActivityStatus';
 import {
   CHALLENGE_MAP,
   abandonChallenge,
@@ -201,6 +209,8 @@ function TataFitDashboard({
   const [currentDateStr, setCurrentDateStr] = useState<string>(getZagrebDateString());
   const [progression, setProgression] = useState<UserProgression>(() => loadProgression(profileId));
   const [workoutLogs, setWorkoutLogs] = useState<WorkoutLog[]>(() => loadWorkoutLogs(profileId));
+  const workoutLogsRef = useRef<WorkoutLog[]>(workoutLogs);
+  workoutLogsRef.current = workoutLogs;
   const [todayState, setTodayState] = useState<TodayState>(() => loadTodayState(currentDateStr, profileId));
   const todayStateRef = useRef<TodayState>(todayState);
   todayStateRef.current = todayState;
@@ -240,6 +250,8 @@ function TataFitDashboard({
   const [isBenchmarkModalOpen, setIsBenchmarkModalOpen] = useState<boolean>(false);
   const [benchmarkTargetDateKey, setBenchmarkTargetDateKey] = useState<string | null>(null);
   const [isTataModeModalOpen, setIsTataModeModalOpen] = useState<boolean>(false);
+  const [showCompletedExerciseReview, setShowCompletedExerciseReview] = useState<boolean>(false);
+  const [dailyActionNotice, setDailyActionNotice] = useState<string | null>(null);
   const [unlockedBadgeBanner, setUnlockedBadgeBanner] = useState<Badge | null>(null);
   const [completedChallengeNotice, setCompletedChallengeNotice] = useState<ChallengeInstance | null>(null);
 
@@ -266,7 +278,9 @@ function TataFitDashboard({
   const applyMergedStateLocally = useCallback(
     (merged: { progression: UserProgression; workoutLogs: WorkoutLog[]; todayState: TodayState }) => {
       setProgression(merged.progression);
+      workoutLogsRef.current = merged.workoutLogs;
       setWorkoutLogs(merged.workoutLogs);
+      todayStateRef.current = merged.todayState;
       setTodayState(merged.todayState);
       setExerciseReplacements(merged.todayState.exerciseReplacements || {});
       setCustomWorkoutSwap(merged.todayState.customWorkoutSwap || null);
@@ -450,16 +464,24 @@ function TataFitDashboard({
     tataWorkoutMode
   );
 
-  // Find if today's main workout has already been logged or completed
-  // (Standalone Tata Mode micro-sessions NEVER occupy or block the main daily workout slot)
-  const todayLog = workoutLogs.find(
-    l =>
-      l.dateKey === currentDateStr &&
-      !isStandaloneTataModeLog(l) &&
-      (l.status === 'completed' || l.status === 'skipped' || l.status === 'rest_day')
+  // Centralized daily activity status (Phase 5.6): single source of truth derived strictly from workoutLogs.
+  // Keeps `isCurrentWorkoutAlreadyLogged` (main daily slot) strictly separate from `dailyActivityStatus` (daily lock).
+  const dailyActivityStatus = useMemo(
+    () => getDailyActivityStatus(workoutLogs, currentDateStr),
+    [workoutLogs, currentDateStr]
   );
+  const dailyCtaVisibility = useMemo(
+    () => getDailyCtaVisibility(dailyActivityStatus),
+    [dailyActivityStatus]
+  );
+  const todayLog = dailyActivityStatus.mainSlotLog || undefined;
   const isCurrentWorkoutAlreadyLogged = !!todayLog;
-  const todayTataModeLogs = getTodayTataModeLogs(workoutLogs, currentDateStr);
+  const todayTataModeLogs = dailyActivityStatus.tataModeLogs;
+
+  // Reset completed-exercise review view whenever date or primary completed activity changes
+  useEffect(() => {
+    setShowCompletedExerciseReview(false);
+  }, [currentDateStr, dailyActivityStatus.primaryLog?.workoutId, dailyActivityStatus.status]);
 
   // Base planned workout (before per-exercise swaps/replacements)
   const getPlannedBaseWorkout = (): DailyWorkout => {
@@ -748,10 +770,13 @@ function TataFitDashboard({
 
   const handleLogRestDay = (targetDateKey?: string) => {
     const effectiveDate = targetDateKey || currentDateStr;
-    const alreadyActive = workoutLogs.some(
-      l => l.dateKey === effectiveDate && (l.status === 'completed' || l.status === 'rest_day')
-    );
-    if (alreadyActive) return;
+    const targetDailyStatus = getDailyActivityStatus(workoutLogsRef.current, effectiveDate);
+    if (
+      targetDailyStatus.status === 'completed_training' ||
+      targetDailyStatus.status === 'rest_day'
+    ) {
+      return;
+    }
 
     const newLog: WorkoutLog = {
       dateKey: effectiveDate,
@@ -768,6 +793,7 @@ function TataFitDashboard({
     };
 
     const updatedLogs = saveWorkoutLog(newLog, profileId);
+    workoutLogsRef.current = updatedLogs;
     setWorkoutLogs(updatedLogs);
 
     const result = processRestDayLog('Pametan odmor uz bebu', progression, effectiveDate, updatedLogs);
@@ -834,6 +860,7 @@ function TataFitDashboard({
       ],
       profileId
     );
+    workoutLogsRef.current = nextLogs;
     setWorkoutLogs(nextLogs);
 
     const reconciledBase = reconcileProgressionAfterLogMove(
@@ -1207,13 +1234,16 @@ function TataFitDashboard({
         ? getWorkoutDurationInfo(targetWorkout, targetMode, false).minutes
         : adjustedDurationMin);
 
-    const existingLogForDate = workoutLogs.find(
-      l =>
-        l.dateKey === effectiveDate &&
-        !isStandaloneTataModeLog(l) &&
-        l.status === 'completed'
-    );
-    const isUpdatingExistingCompleted = Boolean(existingLogForDate);
+    const mainGuard = evaluateMainWorkoutSaveGuard(workoutLogsRef.current, effectiveDate);
+    if (!mainGuard.allowed) {
+      setDailyActionNotice(mainGuard.messageHr);
+      setCalendarCompletionTarget(null);
+      setIsCompletionModalOpen(false);
+      return;
+    }
+
+    const existingLogForDate = mainGuard.mode === 'update_existing' ? mainGuard.existingLog : undefined;
+    const isUpdatingExistingCompleted = mainGuard.mode === 'update_existing';
 
     const newLog = buildReliableWorkoutLog({
       dateKey: effectiveDate,
@@ -1238,6 +1268,7 @@ function TataFitDashboard({
     const completedExIds = newLog.completedExerciseIds;
 
     const updatedLogs = saveWorkoutLog(newLog, profileId);
+    workoutLogsRef.current = updatedLogs;
     setWorkoutLogs(updatedLogs);
 
     // If marking a prior day's workout done changes today's unlogged workout, reset today's state cleanly
@@ -1348,188 +1379,135 @@ function TataFitDashboard({
   const handleSaveBenchmarkResult = (result: BenchmarkResult) => {
     const effectiveDate = result.dateKey || benchmarkTargetDateKey || currentDateStr;
     const isRetroactiveDate = effectiveDate !== currentDateStr;
+
+    const benchGuard = evaluateBenchmarkSaveGuard(workoutLogsRef.current, effectiveDate);
+    if (!benchGuard.allowed) {
+      setDailyActionNotice(benchGuard.messageHr);
+      setIsBenchmarkModalOpen(false);
+      setBenchmarkTargetDateKey(null);
+      return;
+    }
+
     const benchOutcome = recordBenchmarkResult({ ...result, dateKey: effectiveDate }, progression);
+    const isUpdatingExistingBenchmark = benchGuard.mode === 'update_existing';
 
-    const alreadyLoggedOnEffectiveDate = workoutLogs.some(
-      l =>
-        l.dateKey === effectiveDate &&
-        !isStandaloneTataModeLog(l) &&
-        (l.status === 'completed' || l.status === 'rest_day')
-    );
+    const benchmarkExerciseIds = [
+      'bench_wall_sit',
+      'bench_plank',
+      'bench_max_pushups',
+      'bench_upper_back_hold',
+    ];
 
-    if ((displayedWorkout.type === 'benchmark' || isRetroactiveDate) && !alreadyLoggedOnEffectiveDate) {
-      const benchmarkExerciseIds = [
-        'bench_wall_sit',
-        'bench_plank',
-        'bench_max_pushups',
-        'bench_upper_back_hold',
-      ];
+    const benchmarkLog = buildBenchmarkWorkoutLog({
+      dateKey: effectiveDate,
+      result,
+      modeUsed: tataWorkoutMode,
+      existingBenchmarkLog: isUpdatingExistingBenchmark ? benchGuard.existingLog : undefined,
+    });
 
-      let nextTodayState = todayStateRef.current;
-      if (!isRetroactiveDate) {
-        nextTodayState = {
-          ...todayStateRef.current,
-          dateKey: currentDateStr,
-          workoutId: `monthly_benchmark_test_${effectiveDate}`,
-          completedExerciseIds: [...benchmarkExerciseIds],
-          skippedExerciseIds: [],
-        };
-        todayStateRef.current = nextTodayState;
-        setTodayState(nextTodayState);
-        saveTodayState(nextTodayState, profileId);
-      } else if (!isCurrentWorkoutAlreadyLogged && generatedWorkout.type === 'benchmark') {
-        // Marking yesterday's Benchmark done immediately unlocks a new workout for today
-        nextTodayState = {
-          ...todayStateRef.current,
-          workoutId: null,
-          warmupCompleted: false,
-          completedExerciseIds: [],
-          skippedExerciseIds: [],
-          exerciseReps: {},
-        };
-        todayStateRef.current = nextTodayState;
-        setTodayState(nextTodayState);
-        saveTodayState(nextTodayState, profileId);
-      }
+    const updatedLogs = saveWorkoutLog(benchmarkLog, profileId);
+    workoutLogsRef.current = updatedLogs;
+    setWorkoutLogs(updatedLogs);
 
-      const newLog: WorkoutLog = {
-        schemaVersion: 2,
-        dateKey: effectiveDate,
-        workoutId: `monthly_benchmark_test_${effectiveDate}`,
-        title: 'Mjesečni Benchmark: Test Snage & Izdržljivosti',
-        type: 'benchmark',
-        status: 'completed',
-        completedAt: new Date().toISOString(),
-        durationMinutes: 15,
-        painRating: 1,
-        difficultyFeedback: 'just_right',
-        userNotes: `Mjesečni Benchmark — Wall Sit: ${result.wallSitSeconds}s | Plank: ${result.plankSeconds}s | Sklekovi: ${result.maxPushups ?? 0} | W-Hold gornja leđa: ${result.upperBackHoldSeconds ?? 0}s. ${result.notes}`,
-        completedExerciseIds: benchmarkExerciseIds,
-        modeUsed: tataWorkoutMode,
-        plannedWorkoutId: `monthly_benchmark_test_${effectiveDate}`,
-        plannedTitle: 'Mjesečni Benchmark: Test Snage & Izdržljivosti',
-        plannedType: 'benchmark',
-        plannedExerciseIds: benchmarkExerciseIds,
-        performedExercises: [
-          {
-            exerciseId: 'bench_wall_sit',
-            name: 'Wall Sit (Maksimalni izdržaj)',
-            status: 'completed',
-            plannedSets: 1,
-            actualCount: result.wallSitSeconds,
-            isTimed: true,
-            activityType: 'strength',
-            primaryCategory: 'knee_dominant',
-          },
-          {
-            exerciseId: 'bench_plank',
-            name: 'Plank na podlakticama (Maksimalni izdržaj)',
-            status: 'completed',
-            plannedSets: 1,
-            actualCount: result.plankSeconds,
-            isTimed: true,
-            activityType: 'strength',
-            primaryCategory: 'anti_extension',
-          },
-          {
-            exerciseId: 'bench_max_pushups',
-            name: 'Maksimalni čisti sklekovi (AMRAP)',
-            status: 'completed',
-            plannedSets: 1,
-            actualCount: result.maxPushups ?? 0,
-            activityType: 'strength',
-            primaryCategory: 'horizontal_push',
-          },
-          {
-            exerciseId: 'bench_upper_back_hold',
-            name: 'Prone W-Hold (Maksimalni izdržaj)',
-            status: 'completed',
-            plannedSets: 1,
-            actualCount: result.upperBackHoldSeconds ?? 0,
-            isTimed: true,
-            activityType: 'strength',
-            primaryCategory: 'shoulder_stability',
-          },
-        ],
-      };
-
-      const updatedLogs = saveWorkoutLog(newLog, profileId);
-      setWorkoutLogs(updatedLogs);
-
-      const completionOutcome = processWorkoutCompletion(
-        'benchmark',
-        newLog.workoutId,
-        'just_right',
-        newLog.painRating,
+    // Updating an existing benchmark for the same date MUST NOT re-run processWorkoutCompletion
+    // or grant duplicate XP / badges / progression.
+    if (isUpdatingExistingBenchmark) {
+      const reconciled = reconcileChallengesAndXp(
         benchOutcome.updatedProgression,
-        updatedLogs,
-        tataWorkoutMode,
-        benchmarkExerciseIds,
-        effectiveDate
-      );
-
-      const benchChallengeOutcome = reconcileChallengesAndXp(
-        completionOutcome.updatedProgression,
         updatedLogs,
         currentDateStr
       );
-      const finalBenchProgression = benchChallengeOutcome.updatedProgression;
-
-      setProgression(finalBenchProgression);
-      saveProgression(finalBenchProgression, profileId);
-      if (benchChallengeOutcome.newlyCompletedChallenges.length > 0) {
-        setCompletedChallengeNotice(benchChallengeOutcome.newlyCompletedChallenges[0]);
-      }
-
-      const allUnlockedIds = Array.from(
-        new Set([...benchOutcome.newlyUnlockedBadges, ...completionOutcome.newlyUnlockedBadges])
-      );
-      if (allUnlockedIds.length > 0) {
-        const allBadges = loadBadges(profileId);
-        const firstUnlocked = allBadges.find(b => b.id === allUnlockedIds[0]);
-        if (firstUnlocked) {
-          setUnlockedBadgeBanner(firstUnlocked);
-        }
+      const finalProg = reconciled.updatedProgression;
+      setProgression(finalProg);
+      saveProgression(finalProg, profileId);
+      if (reconciled.newlyCompletedChallenges.length > 0) {
+        setCompletedChallengeNotice(reconciled.newlyCompletedChallenges[0]);
       }
 
       postProfileData(profileId, {
-        progression: finalBenchProgression,
+        progression: finalProg,
         workoutLogs: updatedLogs,
-        todayState: nextTodayState,
+        todayState: todayStateRef.current,
       });
       if (firebaseUser) {
-        saveProfileToCloud(firebaseUser, finalBenchProgression, nextTodayState)
+        saveProfileToCloud(firebaseUser, finalProg, todayStateRef.current)
           .then(() =>
-            saveWorkoutLogToCloud(
-              firebaseUser,
-              newLog,
-              finalBenchProgression,
-              nextTodayState
-            )
+            saveWorkoutLogToCloud(firebaseUser, benchmarkLog, finalProg, todayStateRef.current)
           )
-          .catch(err => console.warn('Cloud benchmark sync warning:', err));
+          .catch(err => console.warn('Cloud benchmark update warning:', err));
       }
       setBenchmarkTargetDateKey(null);
       return;
     }
 
-    setProgression(benchOutcome.updatedProgression);
-    saveProgression(benchOutcome.updatedProgression, profileId);
+    // Creating a new benchmark log: retroactive entries NEVER clear or lock today's TodayState.
+    let nextTodayState = todayStateRef.current;
+    if (!isRetroactiveDate) {
+      nextTodayState = {
+        ...todayStateRef.current,
+        dateKey: currentDateStr,
+        workoutId: benchmarkLog.workoutId,
+        completedExerciseIds: [...benchmarkExerciseIds],
+        skippedExerciseIds: [],
+      };
+      todayStateRef.current = nextTodayState;
+      setTodayState(nextTodayState);
+      saveTodayState(nextTodayState, profileId);
+    }
 
-    if (benchOutcome.newlyUnlockedBadges.length > 0) {
+    const completionOutcome = processWorkoutCompletion(
+      'benchmark',
+      benchmarkLog.workoutId,
+      'just_right',
+      benchmarkLog.painRating,
+      benchOutcome.updatedProgression,
+      updatedLogs,
+      tataWorkoutMode,
+      benchmarkExerciseIds,
+      effectiveDate
+    );
+
+    const benchChallengeOutcome = reconcileChallengesAndXp(
+      completionOutcome.updatedProgression,
+      updatedLogs,
+      currentDateStr
+    );
+    const finalBenchProgression = benchChallengeOutcome.updatedProgression;
+
+    setProgression(finalBenchProgression);
+    saveProgression(finalBenchProgression, profileId);
+    if (benchChallengeOutcome.newlyCompletedChallenges.length > 0) {
+      setCompletedChallengeNotice(benchChallengeOutcome.newlyCompletedChallenges[0]);
+    }
+
+    const allUnlockedIds = Array.from(
+      new Set([...benchOutcome.newlyUnlockedBadges, ...completionOutcome.newlyUnlockedBadges])
+    );
+    if (allUnlockedIds.length > 0) {
       const allBadges = loadBadges(profileId);
-      const firstUnlocked = allBadges.find(b => b.id === benchOutcome.newlyUnlockedBadges[0]);
+      const firstUnlocked = allBadges.find(b => b.id === allUnlockedIds[0]);
       if (firstUnlocked) {
         setUnlockedBadgeBanner(firstUnlocked);
       }
     }
 
     postProfileData(profileId, {
-      progression: benchOutcome.updatedProgression,
-      workoutLogs,
-      todayState,
+      progression: finalBenchProgression,
+      workoutLogs: updatedLogs,
+      todayState: nextTodayState,
     });
-    scheduleCloudProfileSave(benchOutcome.updatedProgression, todayState, true);
+    if (firebaseUser) {
+      saveProfileToCloud(firebaseUser, finalBenchProgression, nextTodayState)
+        .then(() =>
+          saveWorkoutLogToCloud(
+            firebaseUser,
+            benchmarkLog,
+            finalBenchProgression,
+            nextTodayState
+          )
+        )
+        .catch(err => console.warn('Cloud benchmark sync warning:', err));
+    }
     setBenchmarkTargetDateKey(null);
   };
 
@@ -1556,6 +1534,7 @@ function TataFitDashboard({
     };
 
     const updatedLogs = saveWorkoutLog(newLog, profileId);
+    workoutLogsRef.current = updatedLogs;
     setWorkoutLogs(updatedLogs);
 
     const updatedProgression = processWorkoutSkip(displayedWorkout.type, progression);
@@ -1584,8 +1563,18 @@ function TataFitDashboard({
 
   // Save standalone Tata Mode micro-session directly into WorkoutLog v2 + cloud sync
   // and reconcile XP Engine Lite + Challenges WITHOUT shifting the A/B/C/D strength queue.
+  // Phase 5.6: Re-checks daily activity lock synchronously via workoutLogsRef to prevent
+  // stale-modal / race-condition / double-click duplicate saves.
   const handleSaveTataModeLog = (microLog: WorkoutLog) => {
+    const tataGuard = evaluateTataModeSaveGuard(workoutLogsRef.current, microLog);
+    if (!tataGuard.allowed) {
+      setIsTataModeModalOpen(false);
+      setDailyActionNotice(tataGuard.messageHr);
+      return;
+    }
+
     const updatedLogs = saveWorkoutLog(microLog, profileId);
+    workoutLogsRef.current = updatedLogs;
     setWorkoutLogs(updatedLogs);
 
     const xpReconciled = applyXpReconciliation(progression, updatedLogs, {
@@ -1718,6 +1707,26 @@ function TataFitDashboard({
           </div>
         )}
 
+        {/* Dismissible Daily Activity Lock Notice (e.g. stale modal save rejected) */}
+        {dailyActionNotice && (
+          <div
+            data-testid="daily-action-notice"
+            role="status"
+            className="bg-slate-900 border border-amber-500/40 rounded-2xl p-3.5 flex items-center justify-between gap-3"
+          >
+            <p className="text-xs font-semibold text-amber-200 leading-snug">
+              {dailyActionNotice}
+            </p>
+            <button
+              type="button"
+              onClick={() => setDailyActionNotice(null)}
+              className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200 shrink-0 cursor-pointer"
+            >
+              U redu
+            </button>
+          </div>
+        )}
+
         {/* Tab 1: Daily Workout (Focused & Clean) */}
         {activeTab === 'daily' && (() => {
           const yesterdayStr = getZagrebYesterdayDateString(currentDateStr);
@@ -1732,144 +1741,258 @@ function TataFitDashboard({
             !yesterdayHasActiveLog;
           const yesterdayDateLabel = `${yesterdayStr.slice(8, 10)}.${yesterdayStr.slice(5, 7)}.`;
 
+          const isShowingUnifiedCompletionOrRest =
+            (dailyCtaVisibility.showDailyCompletionCard || dailyCtaVisibility.showRestDayCard) &&
+            !showCompletedExerciseReview;
+
+          const isReviewingCompletedMainExercises =
+            dailyCtaVisibility.showDailyCompletionCard &&
+            showCompletedExerciseReview &&
+            !dailyActivityStatus.isPrimaryStandaloneTataMode;
+
           return (
             <div className="space-y-4">
-              <AdaptiveQueueCard
-                recommendation={dailyRecommendation}
-                activeWorkoutType={displayedWorkout.type}
-                isSwappedByUser={Boolean(customWorkoutSwap || customAiWorkout)}
-                isWorkoutAlreadyLogged={isCurrentWorkoutAlreadyLogged}
-                onSelectWorkoutType={handleApplyWorkoutSwap}
-                onResetToRecommended={handleResetWorkoutSwap}
-                onLogRestDay={() => handleLogRestDay()}
-              />
+              {isShowingUnifiedCompletionOrRest ? (
+                <DailyCompletionCard
+                  activityStatus={dailyActivityStatus}
+                  onReviewExercises={
+                    dailyCtaVisibility.showDailyCompletionCard &&
+                    !dailyActivityStatus.isPrimaryStandaloneTataMode
+                      ? () => setShowCompletedExerciseReview(true)
+                      : undefined
+                  }
+                  onEditPrimaryLog={
+                    dailyCtaVisibility.showDailyCompletionCard &&
+                    !dailyActivityStatus.isPrimaryStandaloneTataMode
+                      ? () => {
+                          if (dailyActivityStatus.isPrimaryBenchmark) {
+                            setBenchmarkTargetDateKey(currentDateStr);
+                            setIsBenchmarkModalOpen(true);
+                          } else {
+                            setCalendarCompletionTarget(null);
+                            setIsCompletionModalOpen(true);
+                          }
+                        }
+                      : undefined
+                  }
+                  canMoveTodayToYesterday={canMoveTodayToYesterday}
+                  yesterdayDateLabel={yesterdayDateLabel}
+                  onMoveTodayLogToYesterday={handleMoveTodayLogToYesterday}
+                />
+              ) : isReviewingCompletedMainExercises ? (
+                <DailyWorkoutCard
+                  workout={displayedWorkout}
+                  resolvedExercises={resolvedActiveExercises}
+                  completedExerciseIds={todayState.completedExerciseIds}
+                  exerciseReps={todayState.exerciseReps}
+                  exerciseSets={todayState.exerciseSets}
+                  onSelectExercise={ex => {
+                    setPreviewExercise(null);
+                    setSelectedActiveExerciseId(ex.id);
+                    setIsExerciseModalOpen(true);
+                  }}
+                  onToggleExercise={handleToggleExercise}
+                  onCompleteWorkout={() => {
+                    if (dailyActivityStatus.isPrimaryBenchmark) {
+                      setBenchmarkTargetDateKey(currentDateStr);
+                      setIsBenchmarkModalOpen(true);
+                    } else {
+                      setCalendarCompletionTarget(null);
+                      setIsCompletionModalOpen(true);
+                    }
+                  }}
+                  isDadMode={progression.preferences.dadMode}
+                  isWorkoutAlreadyLogged={true}
+                  todayLog={todayLog}
+                  onOpenTimer={secId => {
+                    setTimerSectionId(secId || null);
+                    setIsTimerModalOpen(true);
+                  }}
+                  onCompleteSection={handleCompleteSection}
+                  onSwapExercise={handleManualSwapExercise}
+                  onResetExercise={handleResetExercise}
+                  exerciseReplacements={exerciseReplacements}
+                  tataWorkoutMode={tataWorkoutMode}
+                  onChangeTataWorkoutMode={handleChangeTataMode}
+                  todayReadiness={todayReadiness}
+                  onToggleDadMode={handleToggleDadMode}
+                  customWorkoutSwap={customWorkoutSwap || (customAiWorkout ? customAiWorkout.type : null)}
+                  onResetWorkoutSwap={handleResetWorkoutSwap}
+                  isWarmupCompleted={Boolean(todayState.warmupCompleted)}
+                  onSetWarmupCompleted={handleSetWarmupCompleted}
+                  canMoveTodayToYesterday={canMoveTodayToYesterday}
+                  yesterdayDateLabel={yesterdayDateLabel}
+                  onMoveTodayLogToYesterday={handleMoveTodayLogToYesterday}
+                  ownedEquipment={ownedEquipment}
+                  skippedExerciseIds={todayState.skippedExerciseIds || []}
+                  onToggleSkipExercise={handleToggleSkipExercise}
+                  initialShowExerciseReview={true}
+                  onExitExerciseReview={() => setShowCompletedExerciseReview(false)}
+                />
+              ) : (
+                <>
+                  {dailyCtaVisibility.showAdaptiveQueue && (
+                    <AdaptiveQueueCard
+                      recommendation={dailyRecommendation}
+                      activeWorkoutType={displayedWorkout.type}
+                      isSwappedByUser={Boolean(customWorkoutSwap || customAiWorkout)}
+                      isWorkoutAlreadyLogged={isCurrentWorkoutAlreadyLogged}
+                      onSelectWorkoutType={handleApplyWorkoutSwap}
+                      onResetToRecommended={handleResetWorkoutSwap}
+                      onLogRestDay={() => handleLogRestDay()}
+                    />
+                  )}
 
-              {/* Tata Mode Quick Micro-Session Launcher (3–15 min) */}
-              <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="flex items-start sm:items-center gap-3 min-w-0">
-                  <div className="w-10 h-10 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center shrink-0">
-                    <Zap className="w-5 h-5" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="text-sm font-extrabold text-white">
-                        Tata Mode (3–15 min)
-                      </h3>
-                      {todayTataModeLogs.length > 0 && (
-                        <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                          Danas: {todayTataModeLogs.length}× ·{' '}
-                          {formatMicroCompletionStatusHr(
-                            deriveMicroCompletionStatus(todayTataModeLogs[0])
-                          )}
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-xs text-slate-400 mt-0.5">
-                      Kratki mikro-trening po tvojoj kućnoj opremi. Ne pomiče A/B/C/D redoslijed snage.
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setIsTataModeModalOpen(true)}
-                  className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors shrink-0 shadow-md shadow-emerald-500/15"
-                >
-                  <Zap className="w-3.5 h-3.5" />
-                  Pokreni Tata Mode
-                </button>
-              </div>
-
-              {/* Compact Active Challenges Strip (shown only when user has active challenges) */}
-              {activeChallenges.length > 0 && (
-                <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-3.5 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 text-xs font-extrabold text-white">
-                      <Target className="w-4 h-4 text-amber-400" />
-                      <span>Aktivni izazovi ({activeChallenges.length}/2)</span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('challenges')}
-                      className="text-xs font-bold text-amber-400 hover:text-amber-300 cursor-pointer"
+                  {/* Tata Mode Quick Micro-Session Launcher (3–15 min) — hidden & blocked once daily activity is locked */}
+                  {dailyCtaVisibility.showTataModeLauncher && (
+                    <div
+                      data-testid="tata-mode-launcher"
+                      className="bg-slate-900/90 border border-slate-800 rounded-2xl p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                     >
-                      Otvori sve
-                    </button>
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {activeChallenges.map(item => {
-                      const def = CHALLENGE_MAP[item.challengeId];
-                      const live = evaluateChallengeProgress(item, workoutLogs);
-                      const rem = getRemainingChallengeDays(item, currentDateStr);
-                      return (
-                        <div
-                          key={item.id}
-                          className="bg-slate-950/80 border border-slate-800 rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-xs"
-                        >
-                          <div className="min-w-0">
-                            <div className="font-bold text-white truncate">{def.title}</div>
-                            <div className="text-[11px] text-slate-400">
-                              {live.progress}/{live.target} {def.unitLabelHr} ·{' '}
-                              {rem <= 1 ? 'Zadnji dan' : `${rem} d`}
-                            </div>
-                          </div>
-                          <span className="font-mono font-bold text-amber-300 shrink-0">
-                            +{def.xpReward} XP
-                          </span>
+                      <div className="flex items-start sm:items-center gap-3 min-w-0">
+                        <div className="w-10 h-10 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center shrink-0">
+                          <Zap className="w-5 h-5" />
                         </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="text-sm font-extrabold text-white">
+                              Tata Mode (3–15 min)
+                            </h3>
+                            {todayTataModeLogs.length > 0 && (
+                              <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                                Danas: {todayTataModeLogs.length}× ·{' '}
+                                {formatMicroCompletionStatusHr(
+                                  deriveMicroCompletionStatus(todayTataModeLogs[0])
+                                )}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-slate-400 mt-0.5">
+                            Kratki mikro-trening po tvojoj kućnoj opremi. Ne pomiče A/B/C/D redoslijed snage.
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid="launch-tata-mode-btn"
+                        disabled={dailyActivityStatus.isDailyActivityLocked}
+                        onClick={() => {
+                          if (getDailyActivityStatus(workoutLogsRef.current, currentDateStr).isDailyActivityLocked) {
+                            return;
+                          }
+                          setIsTataModeModalOpen(true);
+                        }}
+                        className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors shrink-0 shadow-md shadow-emerald-500/15 cursor-pointer"
+                      >
+                        <Zap className="w-3.5 h-3.5" />
+                        Pokreni Tata Mode
+                      </button>
+                    </div>
+                  )}
 
-              <DailyWorkoutCard
-                workout={displayedWorkout}
-                resolvedExercises={resolvedActiveExercises}
-                completedExerciseIds={todayState.completedExerciseIds}
-                exerciseReps={todayState.exerciseReps}
-                exerciseSets={todayState.exerciseSets}
-                onSelectExercise={ex => {
-                  setPreviewExercise(null);
-                  setSelectedActiveExerciseId(ex.id);
-                  setIsExerciseModalOpen(true);
-                }}
-                onToggleExercise={handleToggleExercise}
-                onCompleteWorkout={() => {
-                  setCalendarCompletionTarget(null);
-                  setIsCompletionModalOpen(true);
-                }}
-                onSkipWorkout={handleSkipWorkout}
-                isDadMode={progression.preferences.dadMode}
-                isWorkoutAlreadyLogged={isCurrentWorkoutAlreadyLogged}
-                todayLog={todayLog}
-                onOpenTimer={secId => {
-                  setTimerSectionId(secId || null);
-                  setIsTimerModalOpen(true);
-                }}
-                onCompleteSection={handleCompleteSection}
-                onSwapExercise={handleManualSwapExercise}
-                onResetExercise={handleResetExercise}
-                exerciseReplacements={exerciseReplacements}
-                tataWorkoutMode={tataWorkoutMode}
-                onChangeTataWorkoutMode={handleChangeTataMode}
-                todayReadiness={todayReadiness}
-                onOpenBenchmarkModal={() => {
-                  setBenchmarkTargetDateKey(null);
-                  setIsBenchmarkModalOpen(true);
-                }}
-                onLogRestDay={() => handleLogRestDay()}
-                onToggleDadMode={handleToggleDadMode}
-                customWorkoutSwap={customWorkoutSwap || (customAiWorkout ? customAiWorkout.type : null)}
-                onResetWorkoutSwap={handleResetWorkoutSwap}
-                isWarmupCompleted={Boolean(todayState.warmupCompleted)}
-                onSetWarmupCompleted={handleSetWarmupCompleted}
-                canMoveTodayToYesterday={canMoveTodayToYesterday}
-                yesterdayDateLabel={yesterdayDateLabel}
-                onMoveTodayLogToYesterday={handleMoveTodayLogToYesterday}
-                ownedEquipment={ownedEquipment}
-                skippedExerciseIds={todayState.skippedExerciseIds || []}
-                onToggleSkipExercise={handleToggleSkipExercise}
-              />
+                  {/* Compact Active Challenges Strip (shown only when user has active challenges) */}
+                  {activeChallenges.length > 0 && (
+                    <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-3.5 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-xs font-extrabold text-white">
+                          <Target className="w-4 h-4 text-amber-400" />
+                          <span>Aktivni izazovi ({activeChallenges.length}/2)</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('challenges')}
+                          className="text-xs font-bold text-amber-400 hover:text-amber-300 cursor-pointer"
+                        >
+                          Otvori sve
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {activeChallenges.map(item => {
+                          const def = CHALLENGE_MAP[item.challengeId];
+                          const live = evaluateChallengeProgress(item, workoutLogs);
+                          const rem = getRemainingChallengeDays(item, currentDateStr);
+                          return (
+                            <div
+                              key={item.id}
+                              className="bg-slate-950/80 border border-slate-800 rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-bold text-white truncate">{def.title}</div>
+                                <div className="text-[11px] text-slate-400">
+                                  {live.progress}/{live.target} {def.unitLabelHr} ·{' '}
+                                  {rem <= 1 ? 'Zadnji dan' : `${rem} d`}
+                                </div>
+                              </div>
+                              <span className="font-mono font-bold text-amber-300 shrink-0">
+                                +{def.xpReward} XP
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  <DailyWorkoutCard
+                    workout={displayedWorkout}
+                    resolvedExercises={resolvedActiveExercises}
+                    completedExerciseIds={todayState.completedExerciseIds}
+                    exerciseReps={todayState.exerciseReps}
+                    exerciseSets={todayState.exerciseSets}
+                    onSelectExercise={ex => {
+                      setPreviewExercise(null);
+                      setSelectedActiveExerciseId(ex.id);
+                      setIsExerciseModalOpen(true);
+                    }}
+                    onToggleExercise={handleToggleExercise}
+                    onCompleteWorkout={() => {
+                      setCalendarCompletionTarget(null);
+                      setIsCompletionModalOpen(true);
+                    }}
+                    onSkipWorkout={handleSkipWorkout}
+                    isDadMode={progression.preferences.dadMode}
+                    isWorkoutAlreadyLogged={isCurrentWorkoutAlreadyLogged}
+                    todayLog={todayLog}
+                    onOpenTimer={secId => {
+                      setTimerSectionId(secId || null);
+                      setIsTimerModalOpen(true);
+                    }}
+                    onCompleteSection={handleCompleteSection}
+                    onSwapExercise={handleManualSwapExercise}
+                    onResetExercise={handleResetExercise}
+                    exerciseReplacements={exerciseReplacements}
+                    tataWorkoutMode={tataWorkoutMode}
+                    onChangeTataWorkoutMode={handleChangeTataMode}
+                    todayReadiness={todayReadiness}
+                    onOpenBenchmarkModal={
+                      dailyCtaVisibility.showBenchmarkStartCta
+                        ? () => {
+                            if (
+                              getDailyActivityStatus(workoutLogsRef.current, currentDateStr)
+                                .isDailyActivityLocked
+                            ) {
+                              return;
+                            }
+                            setBenchmarkTargetDateKey(null);
+                            setIsBenchmarkModalOpen(true);
+                          }
+                        : undefined
+                    }
+                    onLogRestDay={() => handleLogRestDay()}
+                    onToggleDadMode={handleToggleDadMode}
+                    customWorkoutSwap={customWorkoutSwap || (customAiWorkout ? customAiWorkout.type : null)}
+                    onResetWorkoutSwap={handleResetWorkoutSwap}
+                    isWarmupCompleted={Boolean(todayState.warmupCompleted)}
+                    onSetWarmupCompleted={handleSetWarmupCompleted}
+                    canMoveTodayToYesterday={canMoveTodayToYesterday}
+                    yesterdayDateLabel={yesterdayDateLabel}
+                    onMoveTodayLogToYesterday={handleMoveTodayLogToYesterday}
+                    ownedEquipment={ownedEquipment}
+                    skippedExerciseIds={todayState.skippedExerciseIds || []}
+                    onToggleSkipExercise={handleToggleSkipExercise}
+                  />
+                </>
+              )}
             </div>
           );
         })()}
@@ -2141,7 +2264,7 @@ function TataFitDashboard({
       />
 
       <TataModeModal
-        isOpen={isTataModeModalOpen}
+        isOpen={isTataModeModalOpen && !dailyActivityStatus.isDailyActivityLocked}
         onClose={() => setIsTataModeModalOpen(false)}
         dateKey={currentDateStr}
         workoutLogs={workoutLogs}

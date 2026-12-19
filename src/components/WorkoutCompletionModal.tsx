@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import confetti from 'canvas-confetti';
 import {
   Trophy,
@@ -163,6 +163,7 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
   const [challengeRepsStr, setChallengeRepsStr] = useState<string>('');
   const [volumeVsPlan, setVolumeVsPlan] = useState<'less' | 'as_planned' | 'exceeded'>('as_planned');
   const [soreAreas, setSoreAreas] = useState<string[]>([]);
+  const isSubmittingRef = useRef<boolean>(false);
 
   const effectiveType = existingLog?.type || workout.type;
   const isEditing = Boolean(existingLog && existingLog.status === 'completed');
@@ -195,7 +196,11 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
     !isEditing && resolvedTotalExercises > 0 && !hasIndividualTracking;
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      isSubmittingRef.current = false;
+      return;
+    }
+    isSubmittingRef.current = false;
 
     if (existingLog && existingLog.status === 'completed') {
       setDifficulty(existingLog.difficultyFeedback || 'just_right');
@@ -334,6 +339,8 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingRef.current) return;
+    isSubmittingRef.current = true;
     handleTriggerConfetti();
 
     const metrics: WorkoutMetrics = {};

@@ -133,6 +133,7 @@ export const TataModeModal: React.FC<TataModeModalProps> = ({
 
   // Reliable monotonic session elapsed timer (NEVER fabricates planned duration!)
   const sessionStartedAtMsRef = useRef<number | null>(null);
+  const isSubmittingRef = useRef<boolean>(false);
   const [liveElapsedSeconds, setLiveElapsedSeconds] = useState<number>(0);
 
   // Live safety/equipment feasibility preview for the currently selected category & duration
@@ -174,6 +175,7 @@ export const TataModeModal: React.FC<TataModeModalProps> = ({
       setDifficulty(null);
       setUserNotes('');
       sessionStartedAtMsRef.current = null;
+      isSubmittingRef.current = false;
       setLiveElapsedSeconds(0);
     }
   }, [isOpen, recommended.categoryId, todayReadiness?.level]);
@@ -245,6 +247,7 @@ export const TataModeModal: React.FC<TataModeModalProps> = ({
 
   const handleFinish = (finishMode: TataModeFinishMode) => {
     if (
+      isSubmittingRef.current ||
       !session ||
       session.activeExercises.length === 0 ||
       !feedbackValidation.canSubmit ||
@@ -253,6 +256,7 @@ export const TataModeModal: React.FC<TataModeModalProps> = ({
     ) {
       return;
     }
+    isSubmittingRef.current = true;
 
     const startedAtMs = sessionStartedAtMsRef.current;
     const endedAtMs = startedAtMs !== null ? getMonotonicNowMs() : null;

@@ -467,12 +467,68 @@ export function buildReliableWorkoutLog(params: BuildReliableWorkoutLogParams): 
 
   // If updating notes/metrics/pain on an already-completed historical or today log, preserve its recorded exercise execution intact
   if (isUpdatingExistingCompleted && existingCompletedLog) {
+    const canMergeSameTodayEdits =
+      !isRetroactiveDate &&
+      todayState.dateKey === dateKey &&
+      todayState.workoutId === existingCompletedLog.workoutId;
+
+    const mergedPerformedExercises =
+      canMergeSameTodayEdits && Array.isArray(existingCompletedLog.performedExercises)
+        ? existingCompletedLog.performedExercises.map(row => {
+            const explicitSets = sanitizePerformedSetRecords(
+              (exerciseSets ?? todayState.exerciseSets)?.[row.exerciseId]
+            );
+            const explicitFb = sanitizeExerciseExecutionFeedback(
+              (exerciseFeedback ?? todayState.exerciseFeedback)?.[row.exerciseId]
+            );
+            const nextSets = explicitSets && explicitSets.length > 0 ? explicitSets : row.sets;
+            const nextPainEvents =
+              explicitFb?.painEvents && explicitFb.painEvents.length > 0
+                ? explicitFb.painEvents
+                : row.painEvents;
+            const nextRpe = explicitFb?.rpe !== undefined ? explicitFb.rpe : row.rpe;
+            const nextQuality =
+              explicitFb?.executionQuality !== undefined
+                ? explicitFb.executionQuality
+                : row.executionQuality;
+
+            let nextPainRating = row.painRating;
+            let nextPainSource = row.painRatingSource;
+            if (explicitFb) {
+              if (explicitFb.painRating !== undefined) {
+                nextPainRating = Math.round(explicitFb.painRating);
+                nextPainSource = 'explicit_legacy';
+              } else {
+                const projected = projectPainEventsToLegacyPainRating(
+                  nextPainEvents,
+                  explicitFb.explicitPainFreeConfirmed
+                );
+                if (projected !== undefined) {
+                  nextPainRating = projected;
+                  nextPainSource = 'projected_from_pain_events';
+                }
+              }
+            }
+
+            return {
+              ...row,
+              ...(nextSets ? { sets: nextSets } : {}),
+              ...(nextPainEvents ? { painEvents: nextPainEvents } : {}),
+              ...(nextRpe !== undefined ? { rpe: nextRpe } : {}),
+              ...(nextQuality !== undefined ? { executionQuality: nextQuality } : {}),
+              ...(nextPainRating !== undefined ? { painRating: nextPainRating } : {}),
+              ...(nextPainSource !== undefined ? { painRatingSource: nextPainSource } : {}),
+            };
+          })
+        : existingCompletedLog.performedExercises;
+
     return {
       ...existingCompletedLog,
       durationMinutes,
       painRating,
       difficultyFeedback: difficulty,
       userNotes,
+      ...(mergedPerformedExercises ? { performedExercises: mergedPerformedExercises } : {}),
       ...(extras?.rpe !== undefined ? { rpe: extras.rpe } : {}),
       ...(extras?.challengeRepsCompleted !== undefined
         ? { challengeRepsCompleted: extras.challengeRepsCompleted }

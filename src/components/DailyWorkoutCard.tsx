@@ -81,6 +81,8 @@ interface DailyWorkoutCardProps {
   skippedExerciseIds?: string[];
   onToggleSkipExercise?: (exId: string) => void;
   resolvedExercises?: ResolvedWorkoutExercise[];
+  initialShowExerciseReview?: boolean;
+  onExitExerciseReview?: () => void;
 }
 
 export const DailyWorkoutCard: React.FC<DailyWorkoutCardProps> = ({
@@ -117,8 +119,10 @@ export const DailyWorkoutCard: React.FC<DailyWorkoutCardProps> = ({
   skippedExerciseIds = [],
   onToggleSkipExercise,
   resolvedExercises,
+  initialShowExerciseReview = false,
+  onExitExerciseReview,
 }) => {
-  const [showExerciseReview, setShowExerciseReview] = useState<boolean>(false);
+  const [showExerciseReview, setShowExerciseReview] = useState<boolean>(initialShowExerciseReview);
   const [showSkipConfirm, setShowSkipConfirm] = useState<boolean>(false);
   const [exerciseToSwap, setExerciseToSwap] = useState<ExerciseItem | null>(null);
   const [countdown, setCountdown] = useState(getTimeUntilZagrebMidnight());
@@ -242,26 +246,54 @@ export const DailyWorkoutCard: React.FC<DailyWorkoutCardProps> = ({
 
   const theme = getWorkoutTypeTheme(workout.type);
 
-  // COMPLETED DAY VIEW
+  // COMPLETED / SKIPPED LOGGED DAY VIEW
   if (isWorkoutAlreadyLogged && !showExerciseReview) {
+    const isSkippedLog = todayLog?.status === 'skipped';
     return (
-      <div className="bg-gradient-to-br from-emerald-950/75 via-slate-900 to-slate-950 border border-emerald-500/40 rounded-3xl p-6 shadow-2xl space-y-5">
+      <div
+        data-testid={isSkippedLog ? 'daily-skipped-card' : 'daily-logged-card'}
+        className={`bg-gradient-to-br ${
+          isSkippedLog
+            ? 'from-slate-900 via-slate-900 to-slate-950 border-slate-700/70'
+            : 'from-emerald-950/75 via-slate-900 to-slate-950 border-emerald-500/40'
+        } border rounded-3xl p-6 shadow-2xl space-y-5`}
+      >
         <div className="flex items-center gap-4">
-          <div className="w-14 h-14 rounded-2xl bg-emerald-500 text-slate-950 flex items-center justify-center font-black shadow-lg shadow-emerald-500/20 shrink-0">
-            <Trophy className="w-8 h-8" />
+          <div
+            className={`w-14 h-14 rounded-2xl flex items-center justify-center font-black shadow-lg shrink-0 ${
+              isSkippedLog
+                ? 'bg-slate-800 text-slate-300 border border-slate-700'
+                : 'bg-emerald-500 text-slate-950 shadow-emerald-500/20'
+            }`}
+          >
+            {isSkippedLog ? <XCircle className="w-7 h-7" /> : <Trophy className="w-8 h-8" />}
           </div>
           <div>
-            <span className="text-xs font-bold uppercase tracking-wider text-emerald-400 block">
-              Odrađeno za danas · {workout.typeLabel}
+            <span
+              className={`text-xs font-bold uppercase tracking-wider block ${
+                isSkippedLog ? 'text-slate-400' : 'text-emerald-400'
+              }`}
+            >
+              {isSkippedLog
+                ? `Preskočeno za danas · ${workout.typeLabel}`
+                : `Odrađeno za danas · ${workout.typeLabel}`}
             </span>
             <h2 className="text-xl sm:text-2xl font-black text-white mt-0.5">
-              Trening je završen! Oss! 🥋
+              {isSkippedLog ? 'Današnji trening je preskočen' : 'Današnja aktivnost je završena'}
             </h2>
           </div>
         </div>
 
         <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-          Sjajan posao! Odradio si <strong>"{todayLog?.title || workout.title}"</strong>. Odmori leđa i posveti se obitelji. Novi trening se otključava u ponoć.
+          {isSkippedLog ? (
+            <>
+              Današnji planirani trening <strong>"{todayLog?.title || workout.title}"</strong> označen je kao preskočen. Novi trening se otključava u ponoć.
+            </>
+          ) : (
+            <>
+              Sjajan posao! Odradio si <strong>"{todayLog?.title || workout.title}"</strong>. Odmori leđa i posveti se obitelji. Novi trening se otključava u ponoć.
+            </>
+          )}
         </p>
 
         {todayLog && (
@@ -352,6 +384,28 @@ export const DailyWorkoutCard: React.FC<DailyWorkoutCardProps> = ({
   // ACTIVE DAILY WORKOUT VIEW (CLEAN & FOCUSED)
   return (
     <div className="space-y-4">
+      {isWorkoutAlreadyLogged && showExerciseReview && (
+        <div className="flex items-center justify-between gap-2 bg-slate-900/90 border border-slate-800 rounded-2xl px-4 py-2.5">
+          <span className="text-xs font-bold text-slate-300">
+            Pregled zabilježenih vježbi
+          </span>
+          <button
+            type="button"
+            data-testid="exit-exercise-review-btn"
+            onClick={() => {
+              if (onExitExerciseReview) {
+                onExitExerciseReview();
+              } else {
+                setShowExerciseReview(false);
+              }
+            }}
+            className="text-xs font-bold text-emerald-400 hover:text-emerald-300 cursor-pointer"
+          >
+            Natrag na sažetak dana
+          </button>
+        </div>
+      )}
+
       {/* Benchmark Action Strip (only on Benchmark day) */}
       {!isWorkoutAlreadyLogged && workout.type === 'benchmark' && onOpenBenchmarkModal && (() => {
         const recordedBenchCount = [

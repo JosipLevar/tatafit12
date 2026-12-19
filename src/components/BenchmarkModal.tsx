@@ -29,6 +29,7 @@ export const BenchmarkModal: React.FC<BenchmarkModalProps> = ({
   );
   const [notes, setNotes] = useState<string>('Forma čista, bez nelagode u leđima ili desnom kuku.');
   const wasOpenRef = useRef<boolean>(false);
+  const isSubmittingRef = useRef<boolean>(false);
 
   const wallSitAuto = Boolean(todayExerciseReps?.bench_wall_sit && todayExerciseReps.bench_wall_sit > 0);
   const plankAuto = Boolean(todayExerciseReps?.bench_plank && todayExerciseReps.bench_plank > 0);
@@ -42,10 +43,12 @@ export const BenchmarkModal: React.FC<BenchmarkModalProps> = ({
   useEffect(() => {
     if (!isOpen) {
       wasOpenRef.current = false;
+      isSubmittingRef.current = false;
       return;
     }
     if (wasOpenRef.current) return;
     wasOpenRef.current = true;
+    isSubmittingRef.current = false;
 
     if (todayExerciseReps?.bench_wall_sit && todayExerciseReps.bench_wall_sit > 0) {
       setWallSitSec(todayExerciseReps.bench_wall_sit);
@@ -81,6 +84,8 @@ export const BenchmarkModal: React.FC<BenchmarkModalProps> = ({
   };
 
   const handleSave = () => {
+    if (isSubmittingRef.current) return;
+    isSubmittingRef.current = true;
     const effectiveDateKey = targetDateKey || getZagrebDateString();
     const result: BenchmarkResult = {
       id: `bench_${Date.now()}`,
