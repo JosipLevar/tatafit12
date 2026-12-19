@@ -26,6 +26,7 @@ import {
   sanitizeExerciseSetsMap,
   sanitizePerformedSetRecords,
 } from './workoutLogSanitizer';
+import { unlinkDeletedSetsFromFeedback } from './painTracking';
 import type { TodayState } from './storage';
 
 export { getFullBonusExerciseId };
@@ -1044,17 +1045,20 @@ export function mergeTodayStatesSafely(
 }
 
 /**
- * Pure TodayState updater for per-set records (Phase 5.3).
+ * Pure TodayState updater for per-set records (Phase 5.3 + Phase 5.5).
  * - Sanitizes `nextSets` via `sanitizePerformedSetRecords` (enforces 1..30 sets, strict load, no L+R/bilateral mixing).
  * - Deletes the exercise key when no valid sets remain.
  * - NEVER auto-marks the exercise completed or skipped in `completedExerciseIds` / `skippedExerciseIds`.
  * - NEVER mutates legacy `exerciseReps`.
+ * - Phase 5.5: If a previously saved set was deleted, preserves every pain event intact and unlinks
+ *   ONLY the now-deleted `setNumber` reference (never deletes or alters pain intensity/location).
  */
 export function applyExerciseSetsToTodayState(
   state: TodayState,
   exerciseId: string,
   nextSets: PerformedSetRecord[]
 ): TodayState {
+  const previousSets = state.exerciseSets?.[exerciseId];
   const cleanSets = sanitizePerformedSetRecords(nextSets);
   const nextExerciseSets: Record<string, PerformedSetRecord[]> = {
     ...(state.exerciseSets || {}),
@@ -1064,6 +1068,23 @@ export function applyExerciseSetsToTodayState(
     nextExerciseSets[exerciseId] = cleanSets;
   } else {
     delete nextExerciseSets[exerciseId];
+  }
+
+  const existingFeedback = state.exerciseFeedback?.[exerciseId];
+  const unlinkedFeedback = unlinkDeletedSetsFromFeedback(existingFeedback, previousSets, cleanSets);
+  if (unlinkedFeedback && unlinkedFeedback !== existingFeedback) {
+    const updatedFeedbackMap: Record<string, ExerciseExecutionFeedback> = {
+      ...(state.exerciseFeedback || {}),
+      [exerciseId]: {
+        ...unlinkedFeedback,
+        updatedAt: new Date().toISOString(),
+      },
+    };
+    return {
+      ...state,
+      exerciseSets: nextExerciseSets,
+      exerciseFeedback: updatedFeedbackMap,
+    };
   }
 
   return {

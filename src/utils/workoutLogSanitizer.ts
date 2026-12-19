@@ -114,7 +114,8 @@ export const ALLOWED_PAIN_RATING_SOURCES = new Set<PainRatingSource>([
 ]);
 
 export const MAX_SETS_PER_EXERCISE = 30;
-const MAX_PAIN_EVENTS_PER_EXERCISE = 20;
+export const MAX_PAIN_EVENTS_PER_EXERCISE = 20;
+export const MAX_PAIN_NOTE_LENGTH = 200;
 const MAX_TODAY_STATE_EXERCISE_ENTRIES = 60;
 
 function stripUndefinedDeep<T>(value: T): T {
@@ -376,13 +377,13 @@ export function sanitizeExercisePainEvent(raw: unknown): ExercisePainEvent | und
     Number.isFinite(obj.setNumber) &&
     Number.isInteger(obj.setNumber) &&
     obj.setNumber >= 1 &&
-    obj.setNumber <= 50
+    obj.setNumber <= MAX_SETS_PER_EXERCISE
       ? obj.setNumber
       : undefined;
 
   const note =
     typeof obj.note === 'string' && obj.note.trim().length > 0
-      ? obj.note.trim().slice(0, 200)
+      ? obj.note.trim().slice(0, MAX_PAIN_NOTE_LENGTH)
       : undefined;
 
   return stripUndefinedDeep({

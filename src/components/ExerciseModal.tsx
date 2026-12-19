@@ -43,6 +43,7 @@ import {
   shouldUsePerSetTracker,
 } from '../utils/workoutExecution';
 import { ExerciseSetTracker } from './ExerciseSetTracker';
+import { ExercisePainTracker } from './ExercisePainTracker';
 import {
   createInitialModalTimersState,
   createInitialRestTimerState,
@@ -91,6 +92,8 @@ export interface ExerciseModalProps {
   initialRestOpen?: boolean;
   /** Optional initial rest kind (defaults to 'between_sets'; used in UI tests). */
   initialRestKind?: RestTimerKind;
+  /** Optional initial structured pain form open state (defaults to false; used in UI tests). */
+  initialPainFormOpen?: boolean;
 }
 
 export const ExerciseModal: React.FC<ExerciseModalProps> = ({
@@ -113,6 +116,7 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
   onNavigateExercise,
   initialRestOpen = false,
   initialRestKind = 'between_sets',
+  initialPainFormOpen = false,
 }) => {
   const isMaxHoldStopwatch = Boolean(
     exercise?.isTimed &&
@@ -1324,15 +1328,19 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
                 <span className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
                   Procjena ove vježbe (opcionalno)
                 </span>
-                {(feedback?.rpe !== undefined ||
-                  feedback?.executionQuality !== undefined ||
-                  feedback?.painRating !== undefined) && (
+                {(feedback?.rpe !== undefined || feedback?.executionQuality !== undefined) && (
                   <button
                     type="button"
-                    onClick={() => onUpdateFeedback(exercise.id, {})}
+                    onClick={() =>
+                      onUpdateFeedback(exercise.id, {
+                        ...feedback,
+                        rpe: undefined,
+                        executionQuality: undefined,
+                      })
+                    }
                     className="text-[10px] font-semibold text-slate-400 hover:text-slate-200 cursor-pointer"
                   >
-                    Očisti
+                    Očisti RPE/kvalitetu
                   </button>
                 )}
               </div>
@@ -1412,44 +1420,14 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
                 </div>
               </div>
 
-              {/* Per-exercise pain confirmation */}
-              <div className="space-y-1">
-                <span className="text-[10px] font-semibold text-slate-400 block">
-                  Osjećaj zglobova / leđa tijekom vježbe
-                </span>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {(
-                    [
-                      { value: 1, label: 'Bez boli', activeClass: 'bg-emerald-500/20 border-emerald-400 text-emerald-300' },
-                      { value: 2, label: 'Blaga (2)', activeClass: 'bg-amber-500/20 border-amber-400 text-amber-300' },
-                      { value: 3, label: 'Nelagoda (3+)', activeClass: 'bg-rose-500/20 border-rose-400 text-rose-300' },
-                    ] as const
-                  ).map(opt => {
-                    const active = feedback?.painRating === opt.value;
-                    return (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        data-testid={`exercise-pain-${opt.value}`}
-                        aria-pressed={active}
-                        onClick={() =>
-                          onUpdateFeedback(exercise.id, {
-                            ...feedback,
-                            painRating: active ? undefined : opt.value,
-                          })
-                        }
-                        className={`py-1.5 px-2 rounded-lg border text-[11px] font-bold transition-colors cursor-pointer ${
-                          active
-                            ? opt.activeClass
-                            : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
+              {/* Phase 5.5: Structured per-exercise pain tracking & explicit 0/10 confirmation */}
+              <ExercisePainTracker
+                exerciseId={exercise.id}
+                feedback={feedback}
+                onUpdateFeedback={onUpdateFeedback}
+                sets={sets}
+                initialFormOpen={initialPainFormOpen}
+              />
             </div>
           )}
 
