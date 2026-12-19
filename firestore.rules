@@ -7,7 +7,9 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // =========================================================================
     // Reusable Global Primitives
+    // =========================================================================
     function incoming() {
       return request.resource.data;
     }
@@ -24,6 +26,33 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidDateKey(dk) {
+      return dk is string && dk.size() == 10 && dk.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isValidExerciseKey(k) {
+      return k is string && k.size() >= 1 && k.size() <= 120;
+    }
+
+    // Canonical workoutId: non-empty trimmed string (no leading/trailing whitespace) and never reserved sentinel '__unassigned__'.
+    function isValidCanonicalWorkoutId(wid) {
+      return wid is string
+        && wid.size() >= 1
+        && wid.size() <= 128
+        && wid == wid.trim()
+        && wid != '__unassigned__';
+    }
+
+    // Canonical session identity shared identically by client docId generation, stored fields, queries, and Security Rules.
+    function isValidSessionIdentity(data) {
+      return (data.workoutId == null && data.sessionKey == '__unassigned__')
+        || (isValidCanonicalWorkoutId(data.workoutId) && data.sessionKey == data.workoutId);
+    }
+
+    function pad2Str(n) {
+      return n < 10 ? ('0' + string(n)) : string(n);
+    }
+
     function isVerifiedOwner(userId) {
       return isSignedIn()
         && request.auth.uid == userId
@@ -35,6 +64,13 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/users/$(userId)).data.ownerId == request.auth.uid;
     }
 
+    // Atomicity Guarantee (Pillar 7): supports single-batch create of parent WorkoutLog + child subcollection docs.
+    function hasValidParentWorkoutLogAfter(userId, logId, dateKey) {
+      return existsAfter(/databases/$(database)/documents/users/$(userId)/workoutLogs/$(logId))
+        && getAfter(/databases/$(database)/documents/users/$(userId)/workoutLogs/$(logId)).data.ownerId == request.auth.uid
+        && getAfter(/databases/$(database)/documents/users/$(userId)/workoutLogs/$(logId)).data.dateKey == dateKey;
+    }
+
     // Pillar 5: Bounded string list guard
     function isBoundedStringList(arr, maxLen) {
       return arr is list
@@ -42,6 +78,64 @@ service cloud.firestore {
         && (arr.size() == 0 || arr[0] is string);
     }
 
+    // =========================================================================
+    // Subcollection DocId Format & Non-Hashed Field Binding Guards
+    //
+    // IMPORTANT BOUNDARY:
+    // Firestore Security Rules cannot compute SHA-256 and therefore DO NOT verify
+    // cryptographic correspondence between the 32-hex hash segments in today* docIds
+    // and `sessionKey` / `exerciseId`. Rules strictly enforce docId syntax, length,
+    // non-hashed bindings (`dateKey`, `setNumber`, `eventIndex`, `orderIndex`),
+    // ownership, allowed fields/ranges, and key immutability on update.
+    // SHA-256 derivation is verified directly in TypeScript tests.
+    // =========================================================================
+    function isValidTodaySetDocId(docId, dateKey, setNumber) {
+      return docId is string
+        && docId.size() == 85
+        && docId.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}__w[0-9a-f]{32}__e[0-9a-f]{32}__s(0[1-9]|[12][0-9]|30)$')
+        && docId[0:10] == dateKey
+        && docId[83:85] == pad2Str(setNumber);
+    }
+
+    function isValidTodayFeedbackDocId(docId, dateKey) {
+      return docId is string
+        && docId.size() == 80
+        && docId.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}__w[0-9a-f]{32}__e[0-9a-f]{32}$')
+        && docId[0:10] == dateKey;
+    }
+
+    function isValidTodayPainEventDocId(docId, dateKey, eventIndex) {
+      return docId is string
+        && docId.size() == 85
+        && docId.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}__w[0-9a-f]{32}__e[0-9a-f]{32}__p([01][0-9])$')
+        && docId[0:10] == dateKey
+        && docId[83:85] == pad2Str(eventIndex);
+    }
+
+    function isValidWorkoutPerformedExerciseDocId(docId, orderIndex) {
+      return docId is string
+        && docId.size() == 5
+        && docId.matches('^pe_([012][0-9])$')
+        && docId == 'pe_' + pad2Str(orderIndex);
+    }
+
+    function isValidWorkoutSetDocId(docId, orderIndex, setNumber) {
+      return docId is string
+        && docId.size() == 10
+        && docId.matches('^pe_([012][0-9])__s(0[1-9]|[12][0-9]|30)$')
+        && docId == 'pe_' + pad2Str(orderIndex) + '__s' + pad2Str(setNumber);
+    }
+
+    function isValidWorkoutPainEventDocId(docId, orderIndex, eventIndex) {
+      return docId is string
+        && docId.size() == 10
+        && docId.matches('^pe_([012][0-9])__p([01][0-9])$')
+        && docId == 'pe_' + pad2Str(orderIndex) + '__p' + pad2Str(eventIndex);
+    }
+
+    // =========================================================================
+    // Shared O(1) Leaf Validators
+    // =========================================================================
     function isValidPreferences(prefs) {
       return prefs is map
         && prefs.keys().hasAll(['dadMode', 'soundEnabled', 'backInjuryAwareness'])
@@ -126,7 +220,7 @@ service cloud.firestore {
         && (!('xpBaseline' in prog) || (prog.xpBaseline is number && prog.xpBaseline >= 0 && prog.xpBaseline <= 10000000))
         && (!('xpLedger' in prog) || (prog.xpLedger is map && prog.xpLedger.size() <= 1000))
         && (!('xpLegacyLogKeys' in prog) || isBoundedStringList(prog.xpLegacyLogKeys, 500))
-        && (!('xpLegacyCutoffDate' in prog) || (prog.xpLegacyCutoffDate is string && prog.xpLegacyCutoffDate.size() == 10 && prog.xpLegacyCutoffDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')))
+        && (!('xpLegacyCutoffDate' in prog) || isValidDateKey(prog.xpLegacyCutoffDate))
         && (!('xpMigratedAt' in prog) || (prog.xpMigratedAt is string && prog.xpMigratedAt.size() >= 10 && prog.xpMigratedAt.size() <= 40))
         && isBoundedStringList(prog.unlockedBadges, 100)
         && isValidPreferences(prog.preferences)
@@ -135,12 +229,8 @@ service cloud.firestore {
         && (!('challengeState' in prog) || isValidChallengeState(prog.challengeState))
         && (!('benchmarkHistory' in prog) || (prog.benchmarkHistory is list && prog.benchmarkHistory.size() <= 100 && (prog.benchmarkHistory.size() == 0 || prog.benchmarkHistory[0] is map)))
         && (!('readinessHistory' in prog) || (prog.readinessHistory is map && prog.readinessHistory.size() <= 1000))
-        && (!('lastCompletedDate' in prog) || prog.lastCompletedDate == null || (prog.lastCompletedDate is string && prog.lastCompletedDate.size() == 10))
-        && (!('lastSkippedDate' in prog) || prog.lastSkippedDate == null || (prog.lastSkippedDate is string && prog.lastSkippedDate.size() == 10));
-    }
-
-    function isValidExerciseKey(k) {
-      return k is string && k.size() >= 1 && k.size() <= 120;
+        && (!('lastCompletedDate' in prog) || prog.lastCompletedDate == null || isValidDateKey(prog.lastCompletedDate))
+        && (!('lastSkippedDate' in prog) || prog.lastSkippedDate == null || isValidDateKey(prog.lastSkippedDate));
     }
 
     function isValidPerformedSetLoad(load) {
@@ -151,73 +241,6 @@ service cloud.firestore {
         && load.type in ['bodyweight', 'band', 'weight_kg', 'assisted']
         && (!('valueKg' in load) || (load.valueKg is number && load.valueKg >= 0 && load.valueKg <= 500))
         && (!('label' in load) || (load.label is string && load.label.size() >= 1 && load.label.size() <= 60));
-    }
-
-    function isValidPerformedSetRecord(s) {
-      return s is map
-        && s.keys().hasAll(['setNumber', 'status'])
-        && s.keys().hasOnly([
-          'setNumber',
-          'status',
-          'reps',
-          'durationSeconds',
-          'leftReps',
-          'rightReps',
-          'leftDurationSeconds',
-          'rightDurationSeconds',
-          'rir',
-          'load',
-          'completedAt'
-        ])
-        && s.setNumber is int && s.setNumber >= 1 && s.setNumber <= 50
-        && s.status is string && s.status in ['pending', 'completed', 'partial', 'skipped']
-        && (!('reps' in s) || (s.reps is int && s.reps >= 0 && s.reps <= 10000))
-        && (!('durationSeconds' in s) || (s.durationSeconds is int && s.durationSeconds >= 0 && s.durationSeconds <= 86400))
-        && (!('leftReps' in s) || (s.leftReps is int && s.leftReps >= 0 && s.leftReps <= 10000))
-        && (!('rightReps' in s) || (s.rightReps is int && s.rightReps >= 0 && s.rightReps <= 10000))
-        && (!('leftDurationSeconds' in s) || (s.leftDurationSeconds is int && s.leftDurationSeconds >= 0 && s.leftDurationSeconds <= 86400))
-        && (!('rightDurationSeconds' in s) || (s.rightDurationSeconds is int && s.rightDurationSeconds >= 0 && s.rightDurationSeconds <= 86400))
-        && (!('rir' in s) || (s.rir is number && s.rir >= 0 && s.rir <= 10))
-        && (!('load' in s) || isValidPerformedSetLoad(s.load))
-        && (!('completedAt' in s) || (s.completedAt is string && s.completedAt.size() >= 10 && s.completedAt.size() <= 40));
-    }
-
-    function isValidPerformedSetChunk5(sets, start) {
-      return start >= sets.size()
-        || (
-          isValidPerformedSetRecord(sets[start])
-          && (start + 1 >= sets.size() || (
-            isValidPerformedSetRecord(sets[start + 1])
-            && (start + 2 >= sets.size() || (
-              isValidPerformedSetRecord(sets[start + 2])
-              && (start + 3 >= sets.size() || (
-                isValidPerformedSetRecord(sets[start + 3])
-                && (start + 4 >= sets.size() || isValidPerformedSetRecord(sets[start + 4]))
-              ))
-            ))
-          ))
-        );
-    }
-
-    function isValidPerformedSetList(sets) {
-      return sets is list
-        && sets.size() <= 30
-        && (sets.size() == 0 || (
-          isValidPerformedSetChunk5(sets, 0)
-          && (sets.size() <= 5 || (
-            isValidPerformedSetChunk5(sets, 5)
-            && (sets.size() <= 10 || (
-              isValidPerformedSetChunk5(sets, 10)
-              && (sets.size() <= 15 || (
-                isValidPerformedSetChunk5(sets, 15)
-                && (sets.size() <= 20 || (
-                  isValidPerformedSetChunk5(sets, 20)
-                  && (sets.size() <= 25 || isValidPerformedSetChunk5(sets, 25))
-                ))
-              ))
-            ))
-          ))
-        ));
     }
 
     function isValidBodyLocation(loc) {
@@ -241,180 +264,174 @@ service cloud.firestore {
         ];
     }
 
-    function isValidExercisePainEvent(e) {
-      return e is map
-        && e.keys().hasAll(['location', 'side', 'intensity', 'onset'])
-        && e.keys().hasOnly(['location', 'side', 'intensity', 'onset', 'setNumber', 'note'])
-        && isValidBodyLocation(e.location)
-        && e.side is string && e.side in ['left', 'right', 'bilateral', 'midline']
-        && e.intensity is number && e.intensity >= 0 && e.intensity <= 10
-        && e.onset is string && e.onset in ['before_exercise', 'during_exercise', 'after_exercise']
-        && (!('setNumber' in e) || (e.setNumber is int && e.setNumber >= 1 && e.setNumber <= 50))
-        && (!('note' in e) || (e.note is string && e.note.size() >= 1 && e.note.size() <= 200));
+    function isValidSetMetricFields(data) {
+      return data.setNumber is int && data.setNumber >= 1 && data.setNumber <= 30
+        && data.status is string && data.status in ['pending', 'completed', 'partial', 'skipped']
+        && (!('reps' in data) || (data.reps is int && data.reps >= 0 && data.reps <= 10000))
+        && (!('durationSeconds' in data) || (data.durationSeconds is int && data.durationSeconds >= 0 && data.durationSeconds <= 86400))
+        && (!('leftReps' in data) || (data.leftReps is int && data.leftReps >= 0 && data.leftReps <= 10000))
+        && (!('rightReps' in data) || (data.rightReps is int && data.rightReps >= 0 && data.rightReps <= 10000))
+        && (!('leftDurationSeconds' in data) || (data.leftDurationSeconds is int && data.leftDurationSeconds >= 0 && data.leftDurationSeconds <= 86400))
+        && (!('rightDurationSeconds' in data) || (data.rightDurationSeconds is int && data.rightDurationSeconds >= 0 && data.rightDurationSeconds <= 86400))
+        && (!('rir' in data) || (data.rir is number && data.rir >= 0 && data.rir <= 10))
+        && (!('load' in data) || isValidPerformedSetLoad(data.load))
+        && (!('completedAt' in data) || (data.completedAt is string && data.completedAt.size() >= 10 && data.completedAt.size() <= 40));
     }
 
-    function isValidExercisePainEventChunk5(events, start) {
-      return start >= events.size()
-        || (
-          isValidExercisePainEvent(events[start])
-          && (start + 1 >= events.size() || (
-            isValidExercisePainEvent(events[start + 1])
-            && (start + 2 >= events.size() || (
-              isValidExercisePainEvent(events[start + 2])
-              && (start + 3 >= events.size() || (
-                isValidExercisePainEvent(events[start + 3])
-                && (start + 4 >= events.size() || isValidExercisePainEvent(events[start + 4]))
-              ))
-            ))
-          ))
-        );
+    function isValidPainEventFields(data) {
+      return data.eventIndex is int && data.eventIndex >= 0 && data.eventIndex <= 19
+        && isValidBodyLocation(data.location)
+        && data.side is string && data.side in ['left', 'right', 'bilateral', 'midline']
+        && data.intensity is number && data.intensity >= 0 && data.intensity <= 10
+        && data.onset is string && data.onset in ['before_exercise', 'during_exercise', 'after_exercise']
+        && (!('setNumber' in data) || (data.setNumber is int && data.setNumber >= 1 && data.setNumber <= 50))
+        && (!('note' in data) || (data.note is string && data.note.size() >= 1 && data.note.size() <= 200));
     }
 
-    function isValidExercisePainEventList(events) {
-      return events is list
-        && events.size() <= 20
-        && (events.size() == 0 || (
-          isValidExercisePainEventChunk5(events, 0)
-          && (events.size() <= 5 || (
-            isValidExercisePainEventChunk5(events, 5)
-            && (events.size() <= 10 || (
-              isValidExercisePainEventChunk5(events, 10)
-              && (events.size() <= 15 || isValidExercisePainEventChunk5(events, 15))
-            ))
-          ))
-        ));
+    // =========================================================================
+    // Validation Blueprints: Normalized TodayState Subcollections (O(1))
+    // =========================================================================
+    function isValidTodaySetDoc(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'dateKey',
+          'workoutId',
+          'sessionKey',
+          'exerciseId',
+          'setNumber',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'dateKey',
+          'workoutId',
+          'sessionKey',
+          'exerciseId',
+          'setNumber',
+          'status',
+          'reps',
+          'durationSeconds',
+          'leftReps',
+          'rightReps',
+          'leftDurationSeconds',
+          'rightDurationSeconds',
+          'rir',
+          'load',
+          'completedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidDateKey(data.dateKey)
+        && isValidSessionIdentity(data)
+        && isValidExerciseKey(data.exerciseId)
+        && isValidSetMetricFields(data)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
-    function isValidExerciseFeedbackEntry(fb) {
-      return fb is map
-        && fb.keys().hasOnly([
+    function isValidTodayFeedbackDoc(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'dateKey',
+          'workoutId',
+          'sessionKey',
+          'exerciseId',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'dateKey',
+          'workoutId',
+          'sessionKey',
+          'exerciseId',
           'rpe',
           'executionQuality',
           'painRating',
-          'painEvents',
           'explicitPainFreeConfirmed',
+          'feedbackUpdatedAt',
+          'createdAt',
           'updatedAt'
         ])
-        && (!('rpe' in fb) || (fb.rpe is number && fb.rpe >= 1 && fb.rpe <= 10))
-        && (!('executionQuality' in fb) || (fb.executionQuality is string && fb.executionQuality in ['clean', 'solid', 'compromised']))
-        && (!('painRating' in fb) || (fb.painRating is int && fb.painRating >= 1 && fb.painRating <= 5))
-        && (!('painEvents' in fb) || isValidExercisePainEventList(fb.painEvents))
-        && (!('explicitPainFreeConfirmed' in fb) || fb.explicitPainFreeConfirmed is bool)
-        && (!('updatedAt' in fb) || (fb.updatedAt is string && fb.updatedAt.size() >= 10 && fb.updatedAt.size() <= 40));
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidDateKey(data.dateKey)
+        && isValidSessionIdentity(data)
+        && isValidExerciseKey(data.exerciseId)
+        && (!('rpe' in data) || (data.rpe is number && data.rpe >= 1 && data.rpe <= 10))
+        && (!('executionQuality' in data) || (data.executionQuality is string && data.executionQuality in ['clean', 'solid', 'compromised']))
+        && (!('painRating' in data) || (data.painRating is int && data.painRating >= 1 && data.painRating <= 5))
+        && (!('explicitPainFreeConfirmed' in data) || data.explicitPainFreeConfirmed is bool)
+        && (!('feedbackUpdatedAt' in data) || (data.feedbackUpdatedAt is string && data.feedbackUpdatedAt.size() >= 10 && data.feedbackUpdatedAt.size() <= 40))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
-    function isValidExerciseSetsEntry(m, k) {
-      return isValidExerciseKey(k) && isValidPerformedSetList(m[k]);
+    function isValidTodayPainEventDoc(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'dateKey',
+          'workoutId',
+          'sessionKey',
+          'exerciseId',
+          'eventIndex',
+          'location',
+          'side',
+          'intensity',
+          'onset',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'dateKey',
+          'workoutId',
+          'sessionKey',
+          'exerciseId',
+          'eventIndex',
+          'location',
+          'side',
+          'intensity',
+          'onset',
+          'setNumber',
+          'note',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidDateKey(data.dateKey)
+        && isValidSessionIdentity(data)
+        && isValidExerciseKey(data.exerciseId)
+        && isValidPainEventFields(data)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
-    function isValidExerciseSetsChunk5(m, keys, start) {
-      return start >= keys.size()
-        || (
-          isValidExerciseSetsEntry(m, keys[start])
-          && (start + 1 >= keys.size() || (
-            isValidExerciseSetsEntry(m, keys[start + 1])
-            && (start + 2 >= keys.size() || (
-              isValidExerciseSetsEntry(m, keys[start + 2])
-              && (start + 3 >= keys.size() || (
-                isValidExerciseSetsEntry(m, keys[start + 3])
-                && (start + 4 >= keys.size() || isValidExerciseSetsEntry(m, keys[start + 4]))
-              ))
-            ))
-          ))
-        );
-    }
-
-    function isValidExerciseSetsChunk10(m, keys, start) {
-      return start >= keys.size()
-        || (
-          isValidExerciseSetsChunk5(m, keys, start)
-          && (start + 5 >= keys.size() || isValidExerciseSetsChunk5(m, keys, start + 5))
-        );
-    }
-
-    function isValidExerciseSetsEntries(m, keys) {
-      return keys.size() == 0 || (
-        isValidExerciseSetsChunk10(m, keys, 0)
-        && (keys.size() <= 10 || (
-          isValidExerciseSetsChunk10(m, keys, 10)
-          && (keys.size() <= 20 || (
-            isValidExerciseSetsChunk10(m, keys, 20)
-            && (keys.size() <= 30 || (
-              isValidExerciseSetsChunk10(m, keys, 30)
-              && (keys.size() <= 40 || (
-                isValidExerciseSetsChunk10(m, keys, 40)
-                && (keys.size() <= 50 || isValidExerciseSetsChunk10(m, keys, 50))
-              ))
-            ))
-          ))
-        ))
-      );
-    }
-
-    function isValidExerciseSetsMap(m) {
-      return m is map
-        && m.size() <= 60
-        && isValidExerciseSetsEntries(m, m.keys());
-    }
-
-    function isValidExerciseFeedbackMapEntry(m, k) {
-      return isValidExerciseKey(k) && isValidExerciseFeedbackEntry(m[k]);
-    }
-
-    function isValidExerciseFeedbackChunk5(m, keys, start) {
-      return start >= keys.size()
-        || (
-          isValidExerciseFeedbackMapEntry(m, keys[start])
-          && (start + 1 >= keys.size() || (
-            isValidExerciseFeedbackMapEntry(m, keys[start + 1])
-            && (start + 2 >= keys.size() || (
-              isValidExerciseFeedbackMapEntry(m, keys[start + 2])
-              && (start + 3 >= keys.size() || (
-                isValidExerciseFeedbackMapEntry(m, keys[start + 3])
-                && (start + 4 >= keys.size() || isValidExerciseFeedbackMapEntry(m, keys[start + 4]))
-              ))
-            ))
-          ))
-        );
-    }
-
-    function isValidExerciseFeedbackChunk10(m, keys, start) {
-      return start >= keys.size()
-        || (
-          isValidExerciseFeedbackChunk5(m, keys, start)
-          && (start + 5 >= keys.size() || isValidExerciseFeedbackChunk5(m, keys, start + 5))
-        );
-    }
-
-    function isValidExerciseFeedbackEntries(m, keys) {
-      return keys.size() == 0 || (
-        isValidExerciseFeedbackChunk10(m, keys, 0)
-        && (keys.size() <= 10 || (
-          isValidExerciseFeedbackChunk10(m, keys, 10)
-          && (keys.size() <= 20 || (
-            isValidExerciseFeedbackChunk10(m, keys, 20)
-            && (keys.size() <= 30 || (
-              isValidExerciseFeedbackChunk10(m, keys, 30)
-              && (keys.size() <= 40 || (
-                isValidExerciseFeedbackChunk10(m, keys, 40)
-                && (keys.size() <= 50 || isValidExerciseFeedbackChunk10(m, keys, 50))
-              ))
-            ))
-          ))
-        ))
-      );
-    }
-
-    function isValidExerciseFeedbackMap(m) {
-      return m is map
-        && m.size() <= 60
-        && isValidExerciseFeedbackEntries(m, m.keys());
-    }
-
-    function isValidPerformedExerciseRecord(item) {
-      return item is map
-        && item.keys().hasAll(['exerciseId', 'name', 'status'])
-        && item.keys().hasOnly([
+    // =========================================================================
+    // Validation Blueprints: Normalized WorkoutLog Detail Subcollections (O(1))
+    // =========================================================================
+    function isValidWorkoutPerformedExerciseDoc(data, logId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'logId',
+          'dateKey',
+          'orderIndex',
+          'exerciseId',
+          'name',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'logId',
+          'dateKey',
+          'orderIndex',
           'exerciseId',
           'originalExerciseId',
           'name',
@@ -428,72 +445,132 @@ service cloud.firestore {
           'painRating',
           'painRatingSource',
           'laterality',
-          'sets',
-          'painEvents',
           'isTimed',
           'wasReplaced',
           'activityType',
-          'primaryCategory'
+          'primaryCategory',
+          'createdAt',
+          'updatedAt'
         ])
-        && item.exerciseId is string && item.exerciseId.size() <= 120
-        && (!('originalExerciseId' in item) || (item.originalExerciseId is string && item.originalExerciseId.size() <= 120))
-        && item.name is string && item.name.size() <= 140
-        && item.status is string && item.status in ['completed', 'skipped', 'replaced', 'unconfirmed']
-        && (!('plannedSets' in item) || (item.plannedSets is number && item.plannedSets >= 0 && item.plannedSets <= 50))
-        && (!('completedSets' in item) || (item.completedSets is number && item.completedSets >= 0 && item.completedSets <= 50))
-        && (!('plannedReps' in item) || (item.plannedReps is string && item.plannedReps.size() <= 80))
-        && (!('actualCount' in item) || (item.actualCount is number && item.actualCount >= 0 && item.actualCount <= 100000))
-        && (!('rpe' in item) || (item.rpe is number && item.rpe >= 1 && item.rpe <= 10))
-        && (!('executionQuality' in item) || (item.executionQuality is string && item.executionQuality in ['clean', 'solid', 'compromised']))
-        && (!('painRating' in item) || (item.painRating is number && item.painRating >= 1 && item.painRating <= 5))
-        && (!('painRatingSource' in item) || (item.painRatingSource is string && item.painRatingSource in ['explicit_legacy', 'projected_from_pain_events']))
-        && (!('laterality' in item) || (item.laterality is string && item.laterality in ['bilateral', 'unilateral']))
-        && (!('sets' in item) || isValidPerformedSetList(item.sets))
-        && (!('painEvents' in item) || isValidExercisePainEventList(item.painEvents))
-        && (!('isTimed' in item) || item.isTimed is bool)
-        && (!('wasReplaced' in item) || item.wasReplaced is bool)
-        && (!('activityType' in item) || (item.activityType is string && item.activityType.size() <= 24))
-        && (!('primaryCategory' in item) || (item.primaryCategory is string && item.primaryCategory.size() <= 40));
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidId(data.logId)
+        && data.logId == logId
+        && isValidDateKey(data.dateKey)
+        && data.orderIndex is int && data.orderIndex >= 0 && data.orderIndex <= 29
+        && isValidExerciseKey(data.exerciseId)
+        && (!('originalExerciseId' in data) || isValidExerciseKey(data.originalExerciseId))
+        && data.name is string && data.name.size() <= 140
+        && data.status is string && data.status in ['completed', 'skipped', 'replaced', 'unconfirmed']
+        && (!('plannedSets' in data) || (data.plannedSets is number && data.plannedSets >= 0 && data.plannedSets <= 50))
+        && (!('completedSets' in data) || (data.completedSets is number && data.completedSets >= 0 && data.completedSets <= 50))
+        && (!('plannedReps' in data) || (data.plannedReps is string && data.plannedReps.size() <= 80))
+        && (!('actualCount' in data) || (data.actualCount is number && data.actualCount >= 0 && data.actualCount <= 100000))
+        && (!('rpe' in data) || (data.rpe is number && data.rpe >= 1 && data.rpe <= 10))
+        && (!('executionQuality' in data) || (data.executionQuality is string && data.executionQuality in ['clean', 'solid', 'compromised']))
+        && (!('painRating' in data) || (data.painRating is number && data.painRating >= 1 && data.painRating <= 5))
+        && (!('painRatingSource' in data) || (data.painRatingSource is string && data.painRatingSource in ['explicit_legacy', 'projected_from_pain_events']))
+        && (!('laterality' in data) || (data.laterality is string && data.laterality in ['bilateral', 'unilateral']))
+        && (!('isTimed' in data) || data.isTimed is bool)
+        && (!('wasReplaced' in data) || data.wasReplaced is bool)
+        && (!('activityType' in data) || (data.activityType is string && data.activityType.size() <= 24))
+        && (!('primaryCategory' in data) || (data.primaryCategory is string && data.primaryCategory.size() <= 40))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
-    function isValidPerformedExerciseChunk5(items, start) {
-      return start >= items.size()
-        || (
-          isValidPerformedExerciseRecord(items[start])
-          && (start + 1 >= items.size() || (
-            isValidPerformedExerciseRecord(items[start + 1])
-            && (start + 2 >= items.size() || (
-              isValidPerformedExerciseRecord(items[start + 2])
-              && (start + 3 >= items.size() || (
-                isValidPerformedExerciseRecord(items[start + 3])
-                && (start + 4 >= items.size() || isValidPerformedExerciseRecord(items[start + 4]))
-              ))
-            ))
-          ))
-        );
+    function isValidWorkoutSetDoc(data, logId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'logId',
+          'dateKey',
+          'orderIndex',
+          'exerciseId',
+          'setNumber',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'logId',
+          'dateKey',
+          'orderIndex',
+          'exerciseId',
+          'setNumber',
+          'status',
+          'reps',
+          'durationSeconds',
+          'leftReps',
+          'rightReps',
+          'leftDurationSeconds',
+          'rightDurationSeconds',
+          'rir',
+          'load',
+          'completedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidId(data.logId)
+        && data.logId == logId
+        && isValidDateKey(data.dateKey)
+        && data.orderIndex is int && data.orderIndex >= 0 && data.orderIndex <= 29
+        && isValidExerciseKey(data.exerciseId)
+        && isValidSetMetricFields(data)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
-    function isValidPerformedExerciseList(items) {
-      return items is list
-        && items.size() <= 30
-        && (items.size() == 0 || (
-          isValidPerformedExerciseChunk5(items, 0)
-          && (items.size() <= 5 || (
-            isValidPerformedExerciseChunk5(items, 5)
-            && (items.size() <= 10 || (
-              isValidPerformedExerciseChunk5(items, 10)
-              && (items.size() <= 15 || (
-                isValidPerformedExerciseChunk5(items, 15)
-                && (items.size() <= 20 || (
-                  isValidPerformedExerciseChunk5(items, 20)
-                  && (items.size() <= 25 || isValidPerformedExerciseChunk5(items, 25))
-                ))
-              ))
-            ))
-          ))
-        ));
+    function isValidWorkoutPainEventDoc(data, logId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'logId',
+          'dateKey',
+          'orderIndex',
+          'exerciseId',
+          'eventIndex',
+          'location',
+          'side',
+          'intensity',
+          'onset',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'logId',
+          'dateKey',
+          'orderIndex',
+          'exerciseId',
+          'eventIndex',
+          'location',
+          'side',
+          'intensity',
+          'onset',
+          'setNumber',
+          'note',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidId(data.logId)
+        && data.logId == logId
+        && isValidDateKey(data.dateKey)
+        && data.orderIndex is int && data.orderIndex >= 0 && data.orderIndex <= 29
+        && isValidExerciseKey(data.exerciseId)
+        && isValidPainEventFields(data)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
+    // =========================================================================
+    // Validation Blueprint: Root UserProfile & TodayState (O(1))
+    // Inline `exerciseSets` and `exerciseFeedback` are forbidden on create and
+    // forbidden from being added or mutated on update (legacy read-only until stripped).
+    // =========================================================================
     function isValidTodayState(ts) {
       return ts is map
         && ts.keys().hasAll(['dateKey', 'completedExerciseIds', 'exerciseReps'])
@@ -511,23 +588,20 @@ service cloud.firestore {
           'customAiWorkout',
           'warmupCompleted'
         ])
-        && ts.dateKey is string
-        && ts.dateKey.size() == 10
-        && ts.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
-        && (!('workoutId' in ts) || ts.workoutId == null || (ts.workoutId is string && ts.workoutId.size() <= 128))
+        && isValidDateKey(ts.dateKey)
+        && (!('workoutId' in ts) || ts.workoutId == null || isValidCanonicalWorkoutId(ts.workoutId))
         && isBoundedStringList(ts.completedExerciseIds, 60)
         && (!('skippedExerciseIds' in ts) || isBoundedStringList(ts.skippedExerciseIds, 60))
         && ts.exerciseReps is map && ts.exerciseReps.size() <= 60
         && (!('exerciseReplacements' in ts) || (ts.exerciseReplacements is map && ts.exerciseReplacements.size() <= 30))
-        && (!('exerciseSets' in ts) || isValidExerciseSetsMap(ts.exerciseSets))
-        && (!('exerciseFeedback' in ts) || isValidExerciseFeedbackMap(ts.exerciseFeedback))
+        && (!('exerciseSets' in ts) || (ts.exerciseSets is map && ts.exerciseSets.size() <= 60))
+        && (!('exerciseFeedback' in ts) || (ts.exerciseFeedback is map && ts.exerciseFeedback.size() <= 60))
         && (!('sessionStartedAt' in ts) || ts.sessionStartedAt == null || (ts.sessionStartedAt is string && ts.sessionStartedAt.size() >= 10 && ts.sessionStartedAt.size() <= 40))
         && (!('customWorkoutSwap' in ts) || ts.customWorkoutSwap == null || (ts.customWorkoutSwap is string && ts.customWorkoutSwap.size() <= 40))
         && (!('customAiWorkout' in ts) || ts.customAiWorkout == null || (ts.customAiWorkout is map && ts.customAiWorkout.size() <= 20))
         && (!('warmupCompleted' in ts) || ts.warmupCompleted is bool);
     }
 
-    // Validation Blueprint: UserProfile (Pillar 2)
     function isValidUserProfile(data) {
       return data.keys().hasAll([
           'ownerId',
@@ -545,7 +619,6 @@ service cloud.firestore {
           'createdAt',
           'updatedAt'
         ])
-        && data.ownerId is string
         && isValidId(data.ownerId)
         && data.ownerId == request.auth.uid
         && data.displayName is string
@@ -613,7 +686,8 @@ service cloud.firestore {
         ];
     }
 
-    // Validation Blueprint: WorkoutLogDoc (Pillar 2)
+    // Validation Blueprint: WorkoutLogDoc (O(1))
+    // Inline `performedExercises` is forbidden on create and forbidden from being added/mutated on update.
     function isValidWorkoutLog(data) {
       return data.keys().hasAll([
           'ownerId',
@@ -657,18 +731,15 @@ service cloud.firestore {
           'replacedExercises',
           'skippedExerciseIds',
           'sessionConfirmedWithoutExerciseTracking',
+          'detailsMode',
+          'detailsStatus',
           'createdAt',
           'updatedAt'
         ])
-        && data.ownerId is string
         && isValidId(data.ownerId)
         && data.ownerId == request.auth.uid
-        && data.dateKey is string
-        && data.dateKey.size() == 10
-        && data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
-        && data.workoutId is string
-        && data.workoutId.size() >= 1
-        && data.workoutId.size() <= 128
+        && isValidDateKey(data.dateKey)
+        && isValidCanonicalWorkoutId(data.workoutId)
         && data.title is string
         && data.title.size() >= 1
         && data.title.size() <= 160
@@ -699,14 +770,18 @@ service cloud.firestore {
         && (!('plannedType' in data) || isValidWorkoutType(data.plannedType))
         && (!('plannedExerciseIds' in data) || isBoundedStringList(data.plannedExerciseIds, 60))
         && (!('skippedExerciseIds' in data) || isBoundedStringList(data.skippedExerciseIds, 60))
-        && (!('performedExercises' in data) || isValidPerformedExerciseList(data.performedExercises))
+        && (!('performedExercises' in data) || (data.performedExercises is list && data.performedExercises.size() <= 30))
         && (!('replacedExercises' in data) || (data.replacedExercises is list && data.replacedExercises.size() <= 20 && (data.replacedExercises.size() == 0 || data.replacedExercises[0] is map)))
         && (!('sessionConfirmedWithoutExerciseTracking' in data) || data.sessionConfirmedWithoutExerciseTracking is bool)
+        && (!('detailsMode' in data) || (data.detailsMode is string && data.detailsMode == 'normalized'))
+        && (!('detailsStatus' in data) || (data.detailsStatus is string && data.detailsStatus in ['writing', 'complete'] && 'detailsMode' in data && data.detailsMode == 'normalized'))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
+    // =========================================================================
     // Collection: /users/{userId}
+    // =========================================================================
     match /users/{userId} {
       allow get: if isVerifiedOwner(userId) && isValidId(userId);
       allow list: if false;
@@ -714,6 +789,8 @@ service cloud.firestore {
       allow create: if isVerifiedOwner(userId)
         && isValidId(userId)
         && isValidUserProfile(incoming())
+        && !('exerciseSets' in incoming().todayState)
+        && !('exerciseFeedback' in incoming().todayState)
         && incoming().ownerId == userId
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
@@ -724,6 +801,9 @@ service cloud.firestore {
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
+        // Forbid adding or mutating inline exerciseSets/exerciseFeedback; allow omission (migration) or untouched legacy equality.
+        && (!('exerciseSets' in incoming().todayState) || ('exerciseSets' in existing().todayState && incoming().todayState.exerciseSets == existing().todayState.exerciseSets))
+        && (!('exerciseFeedback' in incoming().todayState) || ('exerciseFeedback' in existing().todayState && incoming().todayState.exerciseFeedback == existing().todayState.exerciseFeedback))
         && (
           // Action 1: Update progression state only
           incoming().diff(existing()).affectedKeys().hasOnly(['progression', 'updatedAt']) ||
@@ -737,7 +817,165 @@ service cloud.firestore {
 
       allow delete: if false;
 
+      // =======================================================================
+      // Subcollection: /users/{userId}/todaySets/{docId}
+      // =======================================================================
+      match /todaySets/{docId} {
+        allow get: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(docId)
+          && hasValidParentProfile(userId);
+
+        // Pillar 8: Secure List Query without get()/exists()
+        allow list: if isVerifiedOwner(userId)
+          && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidTodaySetDoc(incoming())
+          && isValidTodaySetDocId(docId, incoming().dateKey, incoming().setNumber)
+          && incoming().ownerId == userId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasValidParentProfile(userId);
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidTodaySetDoc(incoming())
+          && isValidTodaySetDocId(docId, incoming().dateKey, incoming().setNumber)
+          && incoming().ownerId == existing().ownerId
+          && incoming().dateKey == existing().dateKey
+          && incoming().workoutId == existing().workoutId
+          && incoming().sessionKey == existing().sessionKey
+          && incoming().exerciseId == existing().exerciseId
+          && incoming().setNumber == existing().setNumber
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status',
+            'reps',
+            'durationSeconds',
+            'leftReps',
+            'rightReps',
+            'leftDurationSeconds',
+            'rightDurationSeconds',
+            'rir',
+            'load',
+            'completedAt',
+            'updatedAt'
+          ])
+          && hasValidParentProfile(userId);
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(docId)
+          && resource.data.ownerId == request.auth.uid
+          && hasValidParentProfile(userId);
+      }
+
+      // =======================================================================
+      // Subcollection: /users/{userId}/todayExerciseFeedback/{docId}
+      // =======================================================================
+      match /todayExerciseFeedback/{docId} {
+        allow get: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(docId)
+          && hasValidParentProfile(userId);
+
+        allow list: if isVerifiedOwner(userId)
+          && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidTodayFeedbackDoc(incoming())
+          && isValidTodayFeedbackDocId(docId, incoming().dateKey)
+          && incoming().ownerId == userId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasValidParentProfile(userId);
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidTodayFeedbackDoc(incoming())
+          && isValidTodayFeedbackDocId(docId, incoming().dateKey)
+          && incoming().ownerId == existing().ownerId
+          && incoming().dateKey == existing().dateKey
+          && incoming().workoutId == existing().workoutId
+          && incoming().sessionKey == existing().sessionKey
+          && incoming().exerciseId == existing().exerciseId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'rpe',
+            'executionQuality',
+            'painRating',
+            'explicitPainFreeConfirmed',
+            'feedbackUpdatedAt',
+            'updatedAt'
+          ])
+          && hasValidParentProfile(userId);
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(docId)
+          && resource.data.ownerId == request.auth.uid
+          && hasValidParentProfile(userId);
+      }
+
+      // =======================================================================
+      // Subcollection: /users/{userId}/todayPainEvents/{docId}
+      // =======================================================================
+      match /todayPainEvents/{docId} {
+        allow get: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(docId)
+          && hasValidParentProfile(userId);
+
+        allow list: if isVerifiedOwner(userId)
+          && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidTodayPainEventDoc(incoming())
+          && isValidTodayPainEventDocId(docId, incoming().dateKey, incoming().eventIndex)
+          && incoming().ownerId == userId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasValidParentProfile(userId);
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidTodayPainEventDoc(incoming())
+          && isValidTodayPainEventDocId(docId, incoming().dateKey, incoming().eventIndex)
+          && incoming().ownerId == existing().ownerId
+          && incoming().dateKey == existing().dateKey
+          && incoming().workoutId == existing().workoutId
+          && incoming().sessionKey == existing().sessionKey
+          && incoming().exerciseId == existing().exerciseId
+          && incoming().eventIndex == existing().eventIndex
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'location',
+            'side',
+            'intensity',
+            'onset',
+            'setNumber',
+            'note',
+            'updatedAt'
+          ])
+          && hasValidParentProfile(userId);
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(docId)
+          && resource.data.ownerId == request.auth.uid
+          && hasValidParentProfile(userId);
+      }
+
+      // =======================================================================
       // Subcollection: /users/{userId}/workoutLogs/{logId}
+      // =======================================================================
       match /workoutLogs/{logId} {
         allow get: if isVerifiedOwner(userId)
           && isValidId(userId)
@@ -746,18 +984,21 @@ service cloud.firestore {
 
         // Pillar 8: Secure List Query without get()/exists()
         allow list: if isVerifiedOwner(userId)
-          && existing().ownerId == request.auth.uid;
+          && resource.data.ownerId == request.auth.uid;
 
         allow create: if isVerifiedOwner(userId)
           && isValidId(userId)
           && isValidId(logId)
           && isValidWorkoutLog(incoming())
+          && !('performedExercises' in incoming())
           && incoming().ownerId == userId
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && hasValidParentProfile(userId);
 
-        // Pillar 6: Terminal State Locking ('rest_day' immutable; 'skipped' -> 'completed' allowed; 'completed' allows non-destructive notes/metrics edits while keeping status locked)
+        // Pillar 6: Terminal State Locking ('rest_day' immutable; 'skipped' -> 'completed' allowed;
+        // 'completed' allows non-destructive notes/metrics/detailsStatus edits while keeping status locked).
+        // Inline `performedExercises` cannot be added or mutated on update (omission allowed on migration, equality allowed on untouched legacy logs).
         allow update: if isVerifiedOwner(userId)
           && isValidId(userId)
           && isValidId(logId)
@@ -766,9 +1007,17 @@ service cloud.firestore {
           && incoming().dateKey == existing().dateKey
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
+          && (!('performedExercises' in incoming()) || ('performedExercises' in existing() && incoming().performedExercises == existing().performedExercises))
           && hasValidParentProfile(userId)
           && (
             (
+              // Action 1: Finalize two-phase normalized child write ('writing' -> 'complete')
+              existing().detailsMode == 'normalized'
+              && existing().detailsStatus == 'writing'
+              && incoming().detailsStatus == 'complete'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['detailsStatus', 'updatedAt'])
+            ) || (
+              // Action 2: Upgrade skipped log to completed
               existing().status == 'skipped'
               && incoming().status == 'completed'
               && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -795,9 +1044,12 @@ service cloud.firestore {
                 'replacedExercises',
                 'skippedExerciseIds',
                 'sessionConfirmedWithoutExerciseTracking',
+                'detailsMode',
+                'detailsStatus',
                 'updatedAt'
               ])
             ) || (
+              // Action 3: Non-destructive edits or migration of completed log
               existing().status == 'completed'
               && incoming().status == 'completed'
               && incoming().workoutId == existing().workoutId
@@ -816,6 +1068,8 @@ service cloud.firestore {
                 'performedExercises',
                 'skippedExerciseIds',
                 'sessionConfirmedWithoutExerciseTracking',
+                'detailsMode',
+                'detailsStatus',
                 'updatedAt'
               ])
             )
@@ -824,8 +1078,193 @@ service cloud.firestore {
         allow delete: if isVerifiedOwner(userId)
           && isValidId(userId)
           && isValidId(logId)
-          && existing().ownerId == request.auth.uid
+          && resource.data.ownerId == request.auth.uid
           && hasValidParentProfile(userId);
+
+        // =====================================================================
+        // Subcollection: /users/{userId}/workoutLogs/{logId}/performedExercises/{docId}
+        // =====================================================================
+        match /performedExercises/{docId} {
+          allow get: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && isValidId(docId)
+            && hasValidParentProfile(userId);
+
+          allow list: if isVerifiedOwner(userId)
+            && resource.data.ownerId == request.auth.uid;
+
+          allow create: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && isValidWorkoutPerformedExerciseDoc(incoming(), logId)
+            && isValidWorkoutPerformedExerciseDocId(docId, incoming().orderIndex)
+            && incoming().ownerId == userId
+            && incoming().createdAt == request.time
+            && incoming().updatedAt == request.time
+            && hasValidParentProfile(userId)
+            && hasValidParentWorkoutLogAfter(userId, logId, incoming().dateKey);
+
+          allow update: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && isValidWorkoutPerformedExerciseDoc(incoming(), logId)
+            && isValidWorkoutPerformedExerciseDocId(docId, incoming().orderIndex)
+            && incoming().ownerId == existing().ownerId
+            && incoming().logId == existing().logId
+            && incoming().dateKey == existing().dateKey
+            && incoming().orderIndex == existing().orderIndex
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'exerciseId',
+              'originalExerciseId',
+              'name',
+              'status',
+              'plannedSets',
+              'completedSets',
+              'plannedReps',
+              'actualCount',
+              'rpe',
+              'executionQuality',
+              'painRating',
+              'painRatingSource',
+              'laterality',
+              'isTimed',
+              'wasReplaced',
+              'activityType',
+              'primaryCategory',
+              'updatedAt'
+            ])
+            && hasValidParentProfile(userId)
+            && hasValidParentWorkoutLogAfter(userId, logId, incoming().dateKey);
+
+          // No exists(parentWorkoutLog) on delete so orphaned children can always be cleaned up.
+          allow delete: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && isValidId(docId)
+            && resource.data.ownerId == request.auth.uid
+            && hasValidParentProfile(userId);
+        }
+
+        // =====================================================================
+        // Subcollection: /users/{userId}/workoutLogs/{logId}/sets/{docId}
+        // =====================================================================
+        match /sets/{docId} {
+          allow get: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && isValidId(docId)
+            && hasValidParentProfile(userId);
+
+          allow list: if isVerifiedOwner(userId)
+            && resource.data.ownerId == request.auth.uid;
+
+          allow create: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && isValidWorkoutSetDoc(incoming(), logId)
+            && isValidWorkoutSetDocId(docId, incoming().orderIndex, incoming().setNumber)
+            && incoming().ownerId == userId
+            && incoming().createdAt == request.time
+            && incoming().updatedAt == request.time
+            && hasValidParentProfile(userId)
+            && hasValidParentWorkoutLogAfter(userId, logId, incoming().dateKey);
+
+          allow update: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && isValidWorkoutSetDoc(incoming(), logId)
+            && isValidWorkoutSetDocId(docId, incoming().orderIndex, incoming().setNumber)
+            && incoming().ownerId == existing().ownerId
+            && incoming().logId == existing().logId
+            && incoming().dateKey == existing().dateKey
+            && incoming().orderIndex == existing().orderIndex
+            && incoming().setNumber == existing().setNumber
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'exerciseId',
+              'status',
+              'reps',
+              'durationSeconds',
+              'leftReps',
+              'rightReps',
+              'leftDurationSeconds',
+              'rightDurationSeconds',
+              'rir',
+              'load',
+              'completedAt',
+              'updatedAt'
+            ])
+            && hasValidParentProfile(userId)
+            && hasValidParentWorkoutLogAfter(userId, logId, incoming().dateKey);
+
+          allow delete: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && isValidId(docId)
+            && resource.data.ownerId == request.auth.uid
+            && hasValidParentProfile(userId);
+        }
+
+        // =====================================================================
+        // Subcollection: /users/{userId}/workoutLogs/{logId}/painEvents/{docId}
+        // =====================================================================
+        match /painEvents/{docId} {
+          allow get: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && isValidId(docId)
+            && hasValidParentProfile(userId);
+
+          allow list: if isVerifiedOwner(userId)
+            && resource.data.ownerId == request.auth.uid;
+
+          allow create: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && isValidWorkoutPainEventDoc(incoming(), logId)
+            && isValidWorkoutPainEventDocId(docId, incoming().orderIndex, incoming().eventIndex)
+            && incoming().ownerId == userId
+            && incoming().createdAt == request.time
+            && incoming().updatedAt == request.time
+            && hasValidParentProfile(userId)
+            && hasValidParentWorkoutLogAfter(userId, logId, incoming().dateKey);
+
+          allow update: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && isValidWorkoutPainEventDoc(incoming(), logId)
+            && isValidWorkoutPainEventDocId(docId, incoming().orderIndex, incoming().eventIndex)
+            && incoming().ownerId == existing().ownerId
+            && incoming().logId == existing().logId
+            && incoming().dateKey == existing().dateKey
+            && incoming().orderIndex == existing().orderIndex
+            && incoming().eventIndex == existing().eventIndex
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'exerciseId',
+              'location',
+              'side',
+              'intensity',
+              'onset',
+              'setNumber',
+              'note',
+              'updatedAt'
+            ])
+            && hasValidParentProfile(userId)
+            && hasValidParentWorkoutLogAfter(userId, logId, incoming().dateKey);
+
+          allow delete: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && isValidId(docId)
+            && resource.data.ownerId == request.auth.uid
+            && hasValidParentProfile(userId);
+        }
       }
     }
   }

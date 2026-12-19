@@ -1,0 +1,804 @@
+/**
+ * Phase 5.1.3 (Architecture 3B – Revision 2.1) Real Firestore Security Rules Emulator Suite.
+ *
+ * Run in an environment with Java 21+ and Firebase CLI via:
+ *   npm run test:rules
+ *
+ * This suite uses `@firebase/rules-unit-testing` against the REAL Firestore Rules runtime
+ * (NOT a custom AST evaluator).
+ */
+import { after, before, beforeEach, describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  assertFails,
+  assertSucceeds,
+  initializeTestEnvironment,
+  RulesTestEnvironment,
+} from '@firebase/rules-unit-testing';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  DocumentData,
+  documentId,
+  getDocs,
+  limit,
+  orderBy,
+  Query,
+  query,
+  QueryDocumentSnapshot,
+  QuerySnapshot,
+  serverTimestamp,
+  setDoc,
+  startAfter,
+  Timestamp,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import {
+  makeTodayFeedbackDocId,
+  makeTodayPainEventDocId,
+  makeTodaySetDocId,
+  makeWorkoutPainEventDocId,
+  makeWorkoutPerformedExerciseDocId,
+  makeWorkoutSetDocId,
+  UNASSIGNED_SESSION_KEY,
+} from '../../src/utils/normalizedFirestoreCodec';
+
+const PROJECT_ID = 'tatafit-phase513-rules-test';
+const OWNER_UID = 'owner_joza_001';
+const OTHER_UID = 'other_user_999';
+const DATE_KEY = '2026-12-18';
+
+let testEnv: RulesTestEnvironment;
+
+function makeBaseProgression() {
+  return {
+    calisthenicsLevel: 2,
+    totalWorkoutsCompleted: 5,
+    currentStreak: 3,
+    bestStreak: 5,
+    xp: 500,
+    unlockedBadges: ['first_workout'],
+    preferences: {
+      dadMode: true,
+      soundEnabled: true,
+      backInjuryAwareness: true,
+      activeTataMode: 'standard',
+    },
+  };
+}
+
+function makeBaseTodayState(overrides: Record<string, unknown> = {}) {
+  return {
+    dateKey: DATE_KEY,
+    workoutId: 'workout_morning_a',
+    completedExerciseIds: ['legs_box_squat'],
+    skippedExerciseIds: [],
+    exerciseReps: { legs_box_squat: 10 },
+    exerciseReplacements: {},
+    customWorkoutSwap: null,
+    customAiWorkout: null,
+    warmupCompleted: true,
+    ...overrides,
+  };
+}
+
+function makeBaseProfileDoc(ownerId = OWNER_UID, todayOverrides: Record<string, unknown> = {}) {
+  return {
+    ownerId,
+    displayName: 'Joža',
+    progression: makeBaseProgression(),
+    todayState: makeBaseTodayState(todayOverrides),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+}
+
+function makeBaseWorkoutLogDoc(
+  ownerId = OWNER_UID,
+  overrides: Record<string, unknown> = {}
+) {
+  return {
+    ownerId,
+    dateKey: DATE_KEY,
+    workoutId: 'workout_morning_a',
+    title: 'Trening A – Snaga',
+    type: 'strength_a',
+    status: 'completed',
+    completedAt: '2026-12-18T09:00:00.000Z',
+    durationMinutes: 40,
+    painRating: 1,
+    difficultyFeedback: 'just_right',
+    userNotes: 'Odlično',
+    completedExerciseIds: ['legs_box_squat'],
+    detailsMode: 'normalized',
+    detailsStatus: 'complete',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+    ...overrides,
+  };
+}
+
+async function seedOwnerProfile(todayOverrides: Record<string, unknown> = {}) {
+  await testEnv.withSecurityRulesDisabled(async ctx => {
+    const adminDb = ctx.firestore();
+    const now = Timestamp.fromDate(new Date('2026-12-18T08:00:00.000Z'));
+    await setDoc(doc(adminDb, 'users', OWNER_UID), {
+      ownerId: OWNER_UID,
+      displayName: 'Joža',
+      progression: makeBaseProgression(),
+      todayState: makeBaseTodayState(todayOverrides),
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+}
+
+function ownerDb() {
+  return testEnv
+    .authenticatedContext(OWNER_UID, { email: 'joza@example.com', email_verified: true })
+    .firestore();
+}
+
+function unverifiedOwnerDb() {
+  return testEnv
+    .authenticatedContext(OWNER_UID, { email: 'joza@example.com', email_verified: false })
+    .firestore();
+}
+
+function otherUserDb() {
+  return testEnv
+    .authenticatedContext(OTHER_UID, { email: 'other@example.com', email_verified: true })
+    .firestore();
+}
+
+before(async () => {
+  const rules = fs.readFileSync(path.resolve('firestore.rules'), 'utf8');
+  testEnv = await initializeTestEnvironment({
+    projectId: PROJECT_ID,
+    firestore: {
+      rules,
+      host: '127.0.0.1',
+      port: 8080,
+    },
+  });
+});
+
+beforeEach(async () => {
+  await testEnv.clearFirestore();
+});
+
+after(async () => {
+  await testEnv.cleanup();
+});
+
+describe('Phase 5.1.3 Emulator – Kanonizacija workoutId/sessionKey i dva treninga istog dana', () => {
+  it('dozvoljava dva odvojena treninga istog dana s istom vježbom i null/__unassigned__ sesiju', async () => {
+    await seedOwnerProfile();
+    const db = ownerDb();
+
+    const docA = makeTodaySetDocId(DATE_KEY, 'workout_morning_a', 'legs_box_squat', 1);
+    const docB = makeTodaySetDocId(DATE_KEY, 'workout_evening_b', 'legs_box_squat', 1);
+    const docUnassigned = makeTodaySetDocId(DATE_KEY, UNASSIGNED_SESSION_KEY, 'legs_box_squat', 1);
+
+    await assertSucceeds(
+      setDoc(doc(db, 'users', OWNER_UID, 'todaySets', docA), {
+        ownerId: OWNER_UID,
+        dateKey: DATE_KEY,
+        workoutId: 'workout_morning_a',
+        sessionKey: 'workout_morning_a',
+        exerciseId: 'legs_box_squat',
+        setNumber: 1,
+        status: 'completed',
+        reps: 10,
+        rir: 2,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    await assertSucceeds(
+      setDoc(doc(db, 'users', OWNER_UID, 'todaySets', docB), {
+        ownerId: OWNER_UID,
+        dateKey: DATE_KEY,
+        workoutId: 'workout_evening_b',
+        sessionKey: 'workout_evening_b',
+        exerciseId: 'legs_box_squat',
+        setNumber: 1,
+        status: 'completed',
+        reps: 12,
+        rir: 1.5,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    await assertSucceeds(
+      setDoc(doc(db, 'users', OWNER_UID, 'todaySets', docUnassigned), {
+        ownerId: OWNER_UID,
+        dateKey: DATE_KEY,
+        workoutId: null,
+        sessionKey: UNASSIGNED_SESSION_KEY,
+        exerciseId: 'legs_box_squat',
+        setNumber: 1,
+        status: 'pending',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+  });
+
+  it('odbija ne-kanonski workoutId (razmaci, prazan string, __unassigned__ ili nepodudarni sessionKey)', async () => {
+    await seedOwnerProfile();
+    const db = ownerDb();
+    const validDocId = makeTodaySetDocId(DATE_KEY, 'workout_a', 'legs_box_squat', 1);
+
+    const invalidIdentities: Array<{ workoutId: unknown; sessionKey: string }> = [
+      { workoutId: ' workout_a ', sessionKey: 'workout_a' },
+      { workoutId: ' workout_a ', sessionKey: ' workout_a ' },
+      { workoutId: '', sessionKey: '' },
+      { workoutId: '   ', sessionKey: UNASSIGNED_SESSION_KEY },
+      { workoutId: UNASSIGNED_SESSION_KEY, sessionKey: UNASSIGNED_SESSION_KEY },
+      { workoutId: 'workout_a', sessionKey: 'workout_b' },
+      { workoutId: null, sessionKey: 'workout_a' },
+    ];
+
+    for (const pair of invalidIdentities) {
+      await assertFails(
+        setDoc(doc(db, 'users', OWNER_UID, 'todaySets', validDocId), {
+          ownerId: OWNER_UID,
+          dateKey: DATE_KEY,
+          workoutId: pair.workoutId,
+          sessionKey: pair.sessionKey,
+          exerciseId: 'legs_box_squat',
+          setNumber: 1,
+          status: 'completed',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        })
+      );
+    }
+
+    // Root todayState also rejects non-canonical workoutId with spaces
+    await assertFails(
+      updateDoc(doc(db, 'users', OWNER_UID), {
+        todayState: makeBaseTodayState({ workoutId: ' workout_a ' }),
+        updatedAt: serverTimestamp(),
+      })
+    );
+  });
+});
+
+describe('Phase 5.1.3 Emulator – allow list, sigurnost upita, negativni payloadi i nepromjenjivost', () => {
+  it('allow list zahtijeva verificiranog vlasnika s ownerId filterom; odbija bez filtera, drugog korisnika i neverificirani email', async () => {
+    await seedOwnerProfile();
+    const db = ownerDb();
+
+    const setDocId = makeTodaySetDocId(DATE_KEY, 'workout_morning_a', 'legs_box_squat', 1);
+    await assertSucceeds(
+      setDoc(doc(db, 'users', OWNER_UID, 'todaySets', setDocId), {
+        ownerId: OWNER_UID,
+        dateKey: DATE_KEY,
+        workoutId: 'workout_morning_a',
+        sessionKey: 'workout_morning_a',
+        exerciseId: 'legs_box_squat',
+        setNumber: 1,
+        status: 'completed',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Owner WITH where('ownerId', '==', OWNER_UID) -> ALLOWED
+    await assertSucceeds(
+      getDocs(
+        query(
+          collection(db, 'users', OWNER_UID, 'todaySets'),
+          where('ownerId', '==', OWNER_UID)
+        )
+      )
+    );
+
+    // Owner WITHOUT ownerId filter -> DENIED by resource.data.ownerId == request.auth.uid
+    await assertFails(getDocs(collection(db, 'users', OWNER_UID, 'todaySets')));
+
+    // Unverified owner -> DENIED
+    await assertFails(
+      getDocs(
+        query(
+          collection(unverifiedOwnerDb(), 'users', OWNER_UID, 'todaySets'),
+          where('ownerId', '==', OWNER_UID)
+        )
+      )
+    );
+
+    // Other verified user -> DENIED
+    await assertFails(
+      getDocs(
+        query(
+          collection(otherUserDb(), 'users', OWNER_UID, 'todaySets'),
+          where('ownerId', '==', OWNER_UID)
+        )
+      )
+    );
+  });
+
+  it('odbija neispravne enumove, raspone, ghost polja, neispravan docId format i izmjenu nepromjenjivih ključeva', async () => {
+    await seedOwnerProfile();
+    const db = ownerDb();
+
+    const setDocId = makeTodaySetDocId(DATE_KEY, 'workout_morning_a', 'legs_box_squat', 1);
+    const fbDocId = makeTodayFeedbackDocId(DATE_KEY, 'workout_morning_a', 'legs_box_squat');
+    const painDocId = makeTodayPainEventDocId(DATE_KEY, 'workout_morning_a', 'legs_box_squat', 0);
+
+    // Invalid SetStatus
+    await assertFails(
+      setDoc(doc(db, 'users', OWNER_UID, 'todaySets', setDocId), {
+        ownerId: OWNER_UID,
+        dateKey: DATE_KEY,
+        workoutId: 'workout_morning_a',
+        sessionKey: 'workout_morning_a',
+        exerciseId: 'legs_box_squat',
+        setNumber: 1,
+        status: 'invalid_status',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Out-of-range RIR
+    await assertFails(
+      setDoc(doc(db, 'users', OWNER_UID, 'todaySets', setDocId), {
+        ownerId: OWNER_UID,
+        dateKey: DATE_KEY,
+        workoutId: 'workout_morning_a',
+        sessionKey: 'workout_morning_a',
+        exerciseId: 'legs_box_squat',
+        setNumber: 1,
+        status: 'completed',
+        rir: 11,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Ghost field injection
+    await assertFails(
+      setDoc(doc(db, 'users', OWNER_UID, 'todaySets', setDocId), {
+        ownerId: OWNER_UID,
+        dateKey: DATE_KEY,
+        workoutId: 'workout_morning_a',
+        sessionKey: 'workout_morning_a',
+        exerciseId: 'legs_box_squat',
+        setNumber: 1,
+        status: 'completed',
+        isAdmin: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // docId slot mismatch (docId ends in __s01 while setNumber is 2)
+    await assertFails(
+      setDoc(doc(db, 'users', OWNER_UID, 'todaySets', setDocId), {
+        ownerId: OWNER_UID,
+        dateKey: DATE_KEY,
+        workoutId: 'workout_morning_a',
+        sessionKey: 'workout_morning_a',
+        exerciseId: 'legs_box_squat',
+        setNumber: 2,
+        status: 'completed',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Invalid pain event intensity (>10) and invalid body location
+    await assertFails(
+      setDoc(doc(db, 'users', OWNER_UID, 'todayPainEvents', painDocId), {
+        ownerId: OWNER_UID,
+        dateKey: DATE_KEY,
+        workoutId: 'workout_morning_a',
+        sessionKey: 'workout_morning_a',
+        exerciseId: 'legs_box_squat',
+        eventIndex: 0,
+        location: 'knee',
+        side: 'left',
+        intensity: 10.5,
+        onset: 'during_exercise',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      setDoc(doc(db, 'users', OWNER_UID, 'todayPainEvents', painDocId), {
+        ownerId: OWNER_UID,
+        dateKey: DATE_KEY,
+        workoutId: 'workout_morning_a',
+        sessionKey: 'workout_morning_a',
+        exerciseId: 'legs_box_squat',
+        eventIndex: 0,
+        location: 'not_a_body_part',
+        side: 'left',
+        intensity: 3,
+        onset: 'during_exercise',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Invalid feedback rpe / painRating
+    await assertFails(
+      setDoc(doc(db, 'users', OWNER_UID, 'todayExerciseFeedback', fbDocId), {
+        ownerId: OWNER_UID,
+        dateKey: DATE_KEY,
+        workoutId: 'workout_morning_a',
+        sessionKey: 'workout_morning_a',
+        exerciseId: 'legs_box_squat',
+        rpe: 0,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Valid create, then attempt immutable field mutation on update -> DENIED
+    await assertSucceeds(
+      setDoc(doc(db, 'users', OWNER_UID, 'todaySets', setDocId), {
+        ownerId: OWNER_UID,
+        dateKey: DATE_KEY,
+        workoutId: 'workout_morning_a',
+        sessionKey: 'workout_morning_a',
+        exerciseId: 'legs_box_squat',
+        setNumber: 1,
+        status: 'completed',
+        reps: 10,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    await assertFails(
+      updateDoc(doc(db, 'users', OWNER_UID, 'todaySets', setDocId), {
+        exerciseId: 'different_exercise',
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    await assertSucceeds(
+      updateDoc(doc(db, 'users', OWNER_UID, 'todaySets', setDocId), {
+        reps: 12,
+        rir: 1,
+        updatedAt: serverTimestamp(),
+      })
+    );
+  });
+});
+
+describe('Phase 5.1.3 Emulator – Inline bypass zabrana, legacy kompatibilnost i atomični WorkoutLog batch', () => {
+  it('zabranjuje inline exerciseSets/exerciseFeedback na create/mutate, ali dozvoljava čitanje/migraciju starih dokumenata', async () => {
+    const db = ownerDb();
+
+    // Create with inline exerciseSets -> DENIED
+    await assertFails(
+      setDoc(
+        doc(db, 'users', OWNER_UID),
+        makeBaseProfileDoc(OWNER_UID, {
+          exerciseSets: { legs_box_squat: [{ setNumber: 1, status: 'completed', reps: 10 }] },
+        })
+      )
+    );
+
+    // Seed legacy profile that ALREADY has inline exerciseSets/exerciseFeedback
+    await seedOwnerProfile({
+      exerciseSets: { legs_box_squat: [{ setNumber: 1, status: 'completed', reps: 10 }] },
+      exerciseFeedback: { legs_box_squat: { rpe: 8 } },
+    });
+
+    // Mutating inline exerciseSets on update -> DENIED
+    await assertFails(
+      updateDoc(doc(db, 'users', OWNER_UID), {
+        todayState: makeBaseTodayState({
+          exerciseSets: { legs_box_squat: [{ setNumber: 1, status: 'completed', reps: 99 }] },
+          exerciseFeedback: { legs_box_squat: { rpe: 8 } },
+        }),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Updating progression ONLY while leaving legacy inline maps untouched -> ALLOWED
+    await assertSucceeds(
+      updateDoc(doc(db, 'users', OWNER_UID), {
+        progression: { ...makeBaseProgression(), xp: 650 },
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Stripping legacy inline maps (omission during migration) -> ALLOWED
+    await assertSucceeds(
+      updateDoc(doc(db, 'users', OWNER_UID), {
+        todayState: makeBaseTodayState(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+  });
+
+  it('podržava atomični batch za WorkoutLog + djecu (existsAfter), odbija orphan i inline performedExercises, dozvoljava brisanje siročadi', async () => {
+    await seedOwnerProfile();
+    const db = ownerDb();
+    const logId = `${DATE_KEY}__workout_morning_a`;
+
+    // Inline performedExercises on WorkoutLog create -> DENIED
+    await assertFails(
+      setDoc(
+        doc(db, 'users', OWNER_UID, 'workoutLogs', logId),
+        makeBaseWorkoutLogDoc(OWNER_UID, {
+          performedExercises: [{ exerciseId: 'legs_box_squat', name: 'Box', status: 'completed' }],
+        })
+      )
+    );
+
+    // Orphan child write without parent WorkoutLog -> DENIED
+    await assertFails(
+      setDoc(
+        doc(db, 'users', OWNER_UID, 'workoutLogs', logId, 'performedExercises', makeWorkoutPerformedExerciseDocId(0)),
+        {
+          ownerId: OWNER_UID,
+          logId,
+          dateKey: DATE_KEY,
+          orderIndex: 0,
+          exerciseId: 'legs_box_squat',
+          name: 'Box Čučanj',
+          status: 'completed',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }
+      )
+    );
+
+    // Atomic single writeBatch creating parent WorkoutLog + performedExercises + sets + painEvents -> ALLOWED
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'users', OWNER_UID, 'workoutLogs', logId), makeBaseWorkoutLogDoc());
+    batch.set(
+      doc(db, 'users', OWNER_UID, 'workoutLogs', logId, 'performedExercises', makeWorkoutPerformedExerciseDocId(0)),
+      {
+        ownerId: OWNER_UID,
+        logId,
+        dateKey: DATE_KEY,
+        orderIndex: 0,
+        exerciseId: 'legs_box_squat',
+        name: 'Box Čučanj',
+        status: 'completed',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }
+    );
+    batch.set(
+      doc(db, 'users', OWNER_UID, 'workoutLogs', logId, 'sets', makeWorkoutSetDocId(0, 1)),
+      {
+        ownerId: OWNER_UID,
+        logId,
+        dateKey: DATE_KEY,
+        orderIndex: 0,
+        exerciseId: 'legs_box_squat',
+        setNumber: 1,
+        status: 'completed',
+        reps: 10,
+        rir: 2,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }
+    );
+    batch.set(
+      doc(db, 'users', OWNER_UID, 'workoutLogs', logId, 'painEvents', makeWorkoutPainEventDocId(0, 0)),
+      {
+        ownerId: OWNER_UID,
+        logId,
+        dateKey: DATE_KEY,
+        orderIndex: 0,
+        exerciseId: 'legs_box_squat',
+        eventIndex: 0,
+        location: 'knee',
+        side: 'left',
+        intensity: 2,
+        onset: 'during_exercise',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }
+    );
+    await assertSucceeds(batch.commit());
+
+    // Delete parent first (simulating crash), verify orphan child delete still ALLOWED
+    await assertSucceeds(deleteDoc(doc(db, 'users', OWNER_UID, 'workoutLogs', logId)));
+    await assertSucceeds(
+      deleteDoc(doc(db, 'users', OWNER_UID, 'workoutLogs', logId, 'painEvents', makeWorkoutPainEventDocId(0, 0)))
+    );
+    await assertSucceeds(
+      deleteDoc(doc(db, 'users', OWNER_UID, 'workoutLogs', logId, 'sets', makeWorkoutSetDocId(0, 1)))
+    );
+    await assertSucceeds(
+      deleteDoc(
+        doc(db, 'users', OWNER_UID, 'workoutLogs', logId, 'performedExercises', makeWorkoutPerformedExerciseDocId(0))
+      )
+    );
+  });
+});
+
+describe('Phase 5.1.3 Emulator – Paginirani stale cleanup i stress test (maksimalno opterećenje bez prekoračenja 1.000 izraza)', () => {
+  it('izvršava paginirano brisanje zastarjelih dana s nastavkom nakon prekida bez brisanja današnjeg dana', async () => {
+    await seedOwnerProfile();
+    const db = ownerDb();
+
+    // Seed 5 stale docs from 2026-12-16 and 2 active docs from 2026-12-18
+    const b = writeBatch(db);
+    for (let i = 1; i <= 5; i += 1) {
+      const id = makeTodaySetDocId('2026-12-16', 'workout_old', 'legs_box_squat', i);
+      b.set(doc(db, 'users', OWNER_UID, 'todaySets', id), {
+        ownerId: OWNER_UID,
+        dateKey: '2026-12-16',
+        workoutId: 'workout_old',
+        sessionKey: 'workout_old',
+        exerciseId: 'legs_box_squat',
+        setNumber: i,
+        status: 'completed',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    for (let i = 1; i <= 2; i += 1) {
+      const id = makeTodaySetDocId(DATE_KEY, 'workout_morning_a', 'legs_box_squat', i);
+      b.set(doc(db, 'users', OWNER_UID, 'todaySets', id), {
+        ownerId: OWNER_UID,
+        dateKey: DATE_KEY,
+        workoutId: 'workout_morning_a',
+        sessionKey: 'workout_morning_a',
+        exerciseId: 'legs_box_squat',
+        setNumber: i,
+        status: 'completed',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await assertSucceeds(b.commit());
+
+    // Page 1 (limit 2): delete first 2 stale docs and stop (simulating interruption)
+    const colRef = collection(db, 'users', OWNER_UID, 'todaySets');
+    const page1 = await assertSucceeds(
+      getDocs(
+        query(
+          colRef,
+          where('ownerId', '==', OWNER_UID),
+          where('dateKey', '<', DATE_KEY),
+          orderBy('dateKey', 'asc'),
+          orderBy(documentId(), 'asc'),
+          limit(2)
+        )
+      )
+    );
+    assert.equal(page1.docs.length, 2);
+    const del1 = writeBatch(db);
+    page1.docs.forEach(d => del1.delete(d.ref));
+    await assertSucceeds(del1.commit());
+
+    // Resume: paginate remaining stale docs using startAfter
+    let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
+    let remainingDeleted = 0;
+    while (true) {
+      const q: Query<DocumentData> = cursor
+        ? query(
+            colRef,
+            where('ownerId', '==', OWNER_UID),
+            where('dateKey', '<', DATE_KEY),
+            orderBy('dateKey', 'asc'),
+            orderBy(documentId(), 'asc'),
+            startAfter(cursor),
+            limit(2)
+          )
+        : query(
+            colRef,
+            where('ownerId', '==', OWNER_UID),
+            where('dateKey', '<', DATE_KEY),
+            orderBy('dateKey', 'asc'),
+            orderBy(documentId(), 'asc'),
+            limit(2)
+          );
+      const snap: QuerySnapshot<DocumentData> = await assertSucceeds(getDocs(q));
+      if (snap.empty) break;
+      const delBatch = writeBatch(db);
+      snap.docs.forEach(d => delBatch.delete(d.ref));
+      await assertSucceeds(delBatch.commit());
+      remainingDeleted += snap.docs.length;
+      if (snap.docs.length < 2) break;
+      cursor = snap.docs[snap.docs.length - 1];
+    }
+
+    assert.equal(remainingDeleted, 3);
+
+    // Today's 2 docs remain untouched
+    const todaySnap = await assertSucceeds(
+      getDocs(query(colRef, where('ownerId', '==', OWNER_UID)))
+    );
+    assert.equal(todaySnap.docs.length, 2);
+  });
+
+  it('O(1) stress test: upis 30 serija, 20 događaja boli i 30 performedExercises prolazi bez prekoračenja Firestore limita', async () => {
+    await seedOwnerProfile();
+    const db = ownerDb();
+
+    // 30 sets for one exercise in todaySets
+    const setsBatch = writeBatch(db);
+    for (let s = 1; s <= 30; s += 1) {
+      const id = makeTodaySetDocId(DATE_KEY, 'workout_stress', 'legs_box_squat', s);
+      setsBatch.set(doc(db, 'users', OWNER_UID, 'todaySets', id), {
+        ownerId: OWNER_UID,
+        dateKey: DATE_KEY,
+        workoutId: 'workout_stress',
+        sessionKey: 'workout_stress',
+        exerciseId: 'legs_box_squat',
+        setNumber: s,
+        status: 'completed',
+        reps: 10,
+        rir: 2,
+        load: { type: 'weight_kg', valueKg: 20, label: 'KB' },
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await assertSucceeds(setsBatch.commit());
+
+    // 20 pain events for one exercise in todayPainEvents
+    const painBatch = writeBatch(db);
+    for (let p = 0; p < 20; p += 1) {
+      const id = makeTodayPainEventDocId(DATE_KEY, 'workout_stress', 'legs_box_squat', p);
+      painBatch.set(doc(db, 'users', OWNER_UID, 'todayPainEvents', id), {
+        ownerId: OWNER_UID,
+        dateKey: DATE_KEY,
+        workoutId: 'workout_stress',
+        sessionKey: 'workout_stress',
+        exerciseId: 'legs_box_squat',
+        eventIndex: p,
+        location: 'knee',
+        side: 'left',
+        intensity: 3.5,
+        onset: 'during_exercise',
+        setNumber: (p % 30) + 1,
+        note: `Event ${p}`,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await assertSucceeds(painBatch.commit());
+
+    // 30 performedExercises under one WorkoutLog in a single atomic batch
+    const logId = `${DATE_KEY}__workout_stress`;
+    const logBatch = writeBatch(db);
+    logBatch.set(
+      doc(db, 'users', OWNER_UID, 'workoutLogs', logId),
+      makeBaseWorkoutLogDoc(OWNER_UID, { workoutId: 'workout_stress' })
+    );
+    for (let idx = 0; idx < 30; idx += 1) {
+      logBatch.set(
+        doc(db, 'users', OWNER_UID, 'workoutLogs', logId, 'performedExercises', makeWorkoutPerformedExerciseDocId(idx)),
+        {
+          ownerId: OWNER_UID,
+          logId,
+          dateKey: DATE_KEY,
+          orderIndex: idx,
+          exerciseId: `ex_${idx}`,
+          name: `Vježba ${idx}`,
+          status: 'completed',
+          plannedSets: 3,
+          completedSets: 3,
+          rpe: 8,
+          executionQuality: 'solid',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }
+      );
+    }
+    await assertSucceeds(logBatch.commit());
+  });
+});

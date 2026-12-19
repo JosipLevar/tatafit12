@@ -1,17 +1,23 @@
 import { User } from 'firebase/auth';
 import {
   collection,
-  deleteDoc,
   doc,
+  documentId,
+  DocumentSnapshot,
   getDoc,
   getDocs,
+  limit,
   onSnapshot,
+  orderBy,
   query,
+  QueryDocumentSnapshot,
   serverTimestamp,
   setDoc,
+  startAfter,
+  Unsubscribe,
   updateDoc,
   where,
-  Unsubscribe,
+  writeBatch,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import {
@@ -30,8 +36,6 @@ import {
   ALLOWED_WORKOUT_TYPES,
   deserializeWorkoutLogFromFirestore,
   makeSafeLogDocId,
-  sanitizeExerciseFeedbackMap,
-  sanitizeExerciseSetsMap,
   sanitizeWorkoutLogForFirestore,
 } from './workoutLogSanitizer';
 import {
@@ -47,12 +51,68 @@ import {
   reconcileChallengesAndXp,
 } from './challengeEngine';
 import type { ChallengeInstance } from '../types/workout';
+import {
+  buildNormalizedTodayStateBundle,
+  buildNormalizedWorkoutLogBundle,
+  chunkItems,
+  computeSafeDiffDeleteIds,
+  DEFAULT_SESSION_READ_MAX_PAGES,
+  DEFAULT_SESSION_READ_PAGE_SIZE,
+  DEFAULT_STALE_CLEANUP_MAX_PAGES,
+  DEFAULT_STALE_CLEANUP_PAGE_SIZE,
+  IncompleteSessionReadError,
+  makeTodayFeedbackDocId,
+  makeTodayPainEventDocId,
+  makeTodaySetDocId,
+  makeWorkoutPainEventDocId,
+  makeWorkoutPerformedExerciseDocId,
+  makeWorkoutSetDocId,
+  MAX_FIRESTORE_BATCH_OPS,
+  normalizeWorkoutId,
+  planWorkoutLogDeletionBatches,
+  readAllPagesWithCursor,
+  reassembleTodayStateFromSubcollections,
+  reassembleWorkoutLogFromSubcollections,
+  resolveSessionIdentity,
+  runPaginatedStaleCleanup,
+  sha256Hex,
+  sha256Hex128,
+  UNASSIGNED_SESSION_KEY,
+} from './normalizedFirestoreCodec';
 
 export {
+  buildNormalizedTodayStateBundle,
+  buildNormalizedWorkoutLogBundle,
+  computeSafeDiffDeleteIds,
   deserializeWorkoutLogFromFirestore,
+  IncompleteSessionReadError,
   makeSafeLogDocId,
+  makeTodayFeedbackDocId,
+  makeTodayPainEventDocId,
+  makeTodaySetDocId,
+  makeWorkoutPainEventDocId,
+  makeWorkoutPerformedExerciseDocId,
+  makeWorkoutSetDocId,
+  normalizeWorkoutId,
+  planWorkoutLogDeletionBatches,
+  readAllPagesWithCursor,
+  reassembleTodayStateFromSubcollections,
+  reassembleWorkoutLogFromSubcollections,
+  resolveSessionIdentity,
+  runPaginatedStaleCleanup,
   sanitizeWorkoutLogForFirestore,
+  sha256Hex,
+  sha256Hex128,
+  UNASSIGNED_SESSION_KEY,
 };
+
+type TodaySubcollectionName = 'todaySets' | 'todayExerciseFeedback' | 'todayPainEvents';
+type WorkoutLogDetailSubcollectionName = 'performedExercises' | 'sets' | 'painEvents';
+
+interface ExistingSubcollectionDoc {
+  id: string;
+  data: Record<string, unknown>;
+}
 
 function stripUndefinedDeep<T>(value: T): T {
   if (Array.isArray(value)) {
@@ -228,12 +288,15 @@ export function sanitizeProgressionForFirestore(prog: UserProgression): Record<s
   return sanitized;
 }
 
+/**
+ * Sanitizes root `/users/{userId}.todayState` payload for Architecture 3B:
+ * - Uses canonical `normalizeWorkoutId(ts.workoutId)`
+ * - Strictly omits `exerciseSets` and `exerciseFeedback` (persisted in normalized subcollections
+ *   `todaySets`, `todayExerciseFeedback`, `todayPainEvents`)
+ */
 export function sanitizeTodayStateForFirestore(ts: TodayState): Record<string, unknown> {
   const dateKey = /^\d{4}-\d{2}-\d{2}$/.test(ts.dateKey) ? ts.dateKey : getZagrebDateString();
-  const workoutId =
-    typeof ts.workoutId === 'string' && ts.workoutId.trim().length > 0
-      ? ts.workoutId.trim().slice(0, 128)
-      : null;
+  const workoutId = normalizeWorkoutId(ts.workoutId);
 
   const completedExerciseIds = Array.from(
     new Set((ts.completedExerciseIds || []).filter((id): id is string => typeof id === 'string' && id.length > 0))
@@ -281,8 +344,6 @@ export function sanitizeTodayStateForFirestore(ts: TodayState): Record<string, u
     });
   }
 
-  const exerciseSets = sanitizeExerciseSetsMap(ts.exerciseSets);
-  const exerciseFeedback = sanitizeExerciseFeedbackMap(ts.exerciseFeedback);
   const sessionStartedAt =
     typeof ts.sessionStartedAt === 'string' &&
     ts.sessionStartedAt.trim().length >= 10 &&
@@ -297,14 +358,231 @@ export function sanitizeTodayStateForFirestore(ts: TodayState): Record<string, u
     skippedExerciseIds,
     exerciseReps,
     exerciseReplacements,
-    ...(Object.keys(exerciseSets).length > 0 ? { exerciseSets } : {}),
-    ...(Object.keys(exerciseFeedback).length > 0 ? { exerciseFeedback } : {}),
     ...(sessionStartedAt !== null ? { sessionStartedAt } : {}),
     customWorkoutSwap,
     customAiWorkout,
     warmupCompleted: Boolean(ts.warmupCompleted),
   };
 }
+
+// ============================================================================
+// Firestore Cursor-Paginated Subcollection Helpers
+// ============================================================================
+
+async function fetchAllSessionSubcollectionDocs(
+  uid: string,
+  subcollectionName: TodaySubcollectionName,
+  dateKey: string,
+  sessionKey: string
+): Promise<{ docs: ExistingSubcollectionDoc[]; complete: true; pagesRead: number }> {
+  const colRef = collection(db, 'users', uid, subcollectionName);
+  return readAllPagesWithCursor<ExistingSubcollectionDoc, QueryDocumentSnapshot>(
+    async (cursor, pageSize) => {
+      const q = cursor
+        ? query(
+            colRef,
+            where('ownerId', '==', uid),
+            where('dateKey', '==', dateKey),
+            where('sessionKey', '==', sessionKey),
+            orderBy(documentId(), 'asc'),
+            startAfter(cursor),
+            limit(pageSize)
+          )
+        : query(
+            colRef,
+            where('ownerId', '==', uid),
+            where('dateKey', '==', dateKey),
+            where('sessionKey', '==', sessionKey),
+            orderBy(documentId(), 'asc'),
+            limit(pageSize)
+          );
+      const snap = await getDocs(q);
+      const docs = snap.docs.map(d => ({
+        id: d.id,
+        data: d.data() as Record<string, unknown>,
+      }));
+      const lastCursor = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
+      return { docs, lastCursor };
+    },
+    {
+      pageSize: DEFAULT_SESSION_READ_PAGE_SIZE,
+      maxPages: DEFAULT_SESSION_READ_MAX_PAGES,
+      collectionName: `users/${uid}/${subcollectionName}`,
+    }
+  );
+}
+
+async function fetchAllActiveTodaySessionSubcollections(
+  uid: string,
+  dateKey: string,
+  sessionKey: string
+): Promise<{
+  sets: { docs: ExistingSubcollectionDoc[]; complete: true; pagesRead: number };
+  feedback: { docs: ExistingSubcollectionDoc[]; complete: true; pagesRead: number };
+  painEvents: { docs: ExistingSubcollectionDoc[]; complete: true; pagesRead: number };
+}> {
+  const [sets, feedback, painEvents] = await Promise.all([
+    fetchAllSessionSubcollectionDocs(uid, 'todaySets', dateKey, sessionKey),
+    fetchAllSessionSubcollectionDocs(uid, 'todayExerciseFeedback', dateKey, sessionKey),
+    fetchAllSessionSubcollectionDocs(uid, 'todayPainEvents', dateKey, sessionKey),
+  ]);
+  return { sets, feedback, painEvents };
+}
+
+async function fetchAllWorkoutLogDetailSubcollectionDocs(
+  uid: string,
+  logId: string,
+  subcollectionName: WorkoutLogDetailSubcollectionName
+): Promise<{ docs: ExistingSubcollectionDoc[]; complete: true; pagesRead: number }> {
+  const colRef = collection(db, 'users', uid, 'workoutLogs', logId, subcollectionName);
+  return readAllPagesWithCursor<ExistingSubcollectionDoc, QueryDocumentSnapshot>(
+    async (cursor, pageSize) => {
+      const q = cursor
+        ? query(
+            colRef,
+            where('ownerId', '==', uid),
+            orderBy(documentId(), 'asc'),
+            startAfter(cursor),
+            limit(pageSize)
+          )
+        : query(
+            colRef,
+            where('ownerId', '==', uid),
+            orderBy(documentId(), 'asc'),
+            limit(pageSize)
+          );
+      const snap = await getDocs(q);
+      const docs = snap.docs.map(d => ({
+        id: d.id,
+        data: d.data() as Record<string, unknown>,
+      }));
+      const lastCursor = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
+      return { docs, lastCursor };
+    },
+    {
+      pageSize: DEFAULT_SESSION_READ_PAGE_SIZE,
+      maxPages: DEFAULT_SESSION_READ_MAX_PAGES,
+      collectionName: `users/${uid}/workoutLogs/${logId}/${subcollectionName}`,
+    }
+  );
+}
+
+async function fetchAllWorkoutLogDetailSubcollections(
+  uid: string,
+  logId: string
+): Promise<{
+  performedExercises: { docs: ExistingSubcollectionDoc[]; complete: true; pagesRead: number };
+  sets: { docs: ExistingSubcollectionDoc[]; complete: true; pagesRead: number };
+  painEvents: { docs: ExistingSubcollectionDoc[]; complete: true; pagesRead: number };
+}> {
+  const [performedExercises, sets, painEvents] = await Promise.all([
+    fetchAllWorkoutLogDetailSubcollectionDocs(uid, logId, 'performedExercises'),
+    fetchAllWorkoutLogDetailSubcollectionDocs(uid, logId, 'sets'),
+    fetchAllWorkoutLogDetailSubcollectionDocs(uid, logId, 'painEvents'),
+  ]);
+  return { performedExercises, sets, painEvents };
+}
+
+async function commitUpsertOpsInBatches(
+  ops: Array<{
+    ref: ReturnType<typeof doc>;
+    payload: Record<string, unknown>;
+  }>
+): Promise<void> {
+  for (const chunk of chunkItems(ops, MAX_FIRESTORE_BATCH_OPS)) {
+    const batch = writeBatch(db);
+    for (const op of chunk) {
+      batch.set(op.ref, op.payload);
+    }
+    await batch.commit();
+  }
+}
+
+async function commitDeleteRefsInBatches(refs: Array<ReturnType<typeof doc>>): Promise<void> {
+  for (const chunk of chunkItems(refs, MAX_FIRESTORE_BATCH_OPS)) {
+    const batch = writeBatch(db);
+    for (const ref of chunk) {
+      batch.delete(ref);
+    }
+    await batch.commit();
+  }
+}
+
+/**
+ * Resumable cursor-paginated stale cleanup across `todaySets`, `todayExerciseFeedback`,
+ * and `todayPainEvents` for strictly prior Zagreb calendar dates (`dateKey < currentZagrebDate`).
+ */
+export async function cleanupStaleTodaySubcollections(
+  user: User,
+  currentZagrebDate: string = getZagrebDateString()
+): Promise<{ deletedCount: number; pagesProcessed: number }> {
+  if (!user.emailVerified) {
+    return { deletedCount: 0, pagesProcessed: 0 };
+  }
+  const subcollections: TodaySubcollectionName[] = [
+    'todaySets',
+    'todayExerciseFeedback',
+    'todayPainEvents',
+  ];
+
+  let totalDeleted = 0;
+  let totalPages = 0;
+
+  for (const subName of subcollections) {
+    const colRef = collection(db, 'users', user.uid, subName);
+    const result = await runPaginatedStaleCleanup<
+      { id: string; dateKey: string; snap: QueryDocumentSnapshot },
+      QueryDocumentSnapshot
+    >({
+      currentZagrebDate,
+      pageSize: DEFAULT_STALE_CLEANUP_PAGE_SIZE,
+      maxPages: DEFAULT_STALE_CLEANUP_MAX_PAGES,
+      fetchStalePage: async (cursor, pageSize) => {
+        const q = cursor
+          ? query(
+              colRef,
+              where('ownerId', '==', user.uid),
+              where('dateKey', '<', currentZagrebDate),
+              orderBy('dateKey', 'asc'),
+              orderBy(documentId(), 'asc'),
+              startAfter(cursor),
+              limit(pageSize)
+            )
+          : query(
+              colRef,
+              where('ownerId', '==', user.uid),
+              where('dateKey', '<', currentZagrebDate),
+              orderBy('dateKey', 'asc'),
+              orderBy(documentId(), 'asc'),
+              limit(pageSize)
+            );
+        const snap = await getDocs(q);
+        const docs = snap.docs.map(d => ({
+          id: d.id,
+          dateKey: String((d.data() as Record<string, unknown>).dateKey || ''),
+          snap: d,
+        }));
+        const lastCursor = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
+        return { docs, lastCursor };
+      },
+      deletePageDocs: async staleDocs => {
+        const batch = writeBatch(db);
+        for (const item of staleDocs) {
+          batch.delete(item.snap.ref);
+        }
+        await batch.commit();
+      },
+    });
+    totalDeleted += result.deletedCount;
+    totalPages += result.pagesProcessed;
+  }
+
+  return { deletedCount: totalDeleted, pagesProcessed: totalPages };
+}
+
+// ============================================================================
+// Pure Merge Logic (Unchanged Contract)
+// ============================================================================
 
 function getPreviousDateKey(dateKey: string): string {
   const [y, m, d] = dateKey.split('-').map(Number);
@@ -486,6 +764,10 @@ export function mergeCloudAndLocalData(
   };
 }
 
+// ============================================================================
+// Cloud Persistence Operations (Architecture 3B)
+// ============================================================================
+
 export async function saveProfileToCloud(
   user: User,
   progression: UserProgression,
@@ -496,11 +778,14 @@ export async function saveProfileToCloud(
   const ref = doc(db, 'users', user.uid);
   const safeProg = sanitizeProgressionForFirestore(progression);
   const safeToday = sanitizeTodayStateForFirestore(todayState);
+  const bundle = buildNormalizedTodayStateBundle(todayState, user.uid);
   const displayName = (user.displayName || 'Joža').slice(0, 80);
 
   try {
     const snap = await getDoc(ref);
+
     if (!snap.exists()) {
+      // Master Gate: create parent user profile first (without inline exerciseSets/exerciseFeedback)
       await setDoc(ref, {
         ownerId: user.uid,
         displayName,
@@ -509,13 +794,136 @@ export async function saveProfileToCloud(
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-    } else {
-      await updateDoc(ref, {
-        progression: safeProg,
-        todayState: safeToday,
-        updatedAt: serverTimestamp(),
-      });
+
+      const initialOps: Array<{ ref: ReturnType<typeof doc>; payload: Record<string, unknown> }> = [
+        ...bundle.sets.map(item => ({
+          ref: doc(db, 'users', user.uid, 'todaySets', item.docId),
+          payload: { ...item.data, createdAt: serverTimestamp(), updatedAt: serverTimestamp() },
+        })),
+        ...bundle.feedback.map(item => ({
+          ref: doc(db, 'users', user.uid, 'todayExerciseFeedback', item.docId),
+          payload: { ...item.data, createdAt: serverTimestamp(), updatedAt: serverTimestamp() },
+        })),
+        ...bundle.painEvents.map(item => ({
+          ref: doc(db, 'users', user.uid, 'todayPainEvents', item.docId),
+          payload: { ...item.data, createdAt: serverTimestamp(), updatedAt: serverTimestamp() },
+        })),
+      ];
+      await commitUpsertOpsInBatches(initialOps);
+      return;
     }
+
+    // Existing profile:
+    // Step 1: Exhaustive cursor-paginated read of ALL 3 active session subcollections scoped strictly to
+    // (ownerId, dateKey, sessionKey). If ANY collection fails to complete reading, abort immediately:
+    // NO diff-delete, NO stripping of legacy inline fields.
+    const existingSub = await fetchAllActiveTodaySessionSubcollections(
+      user.uid,
+      bundle.dateKey,
+      bundle.sessionKey
+    );
+
+    const existingSetMap = new Map(existingSub.sets.docs.map(d => [d.id, d.data]));
+    const existingFeedbackMap = new Map(existingSub.feedback.docs.map(d => [d.id, d.data]));
+    const existingPainMap = new Map(existingSub.painEvents.docs.map(d => [d.id, d.data]));
+
+    // Step 2: Write-first upsert of normalized subcollection documents
+    const upsertOps: Array<{ ref: ReturnType<typeof doc>; payload: Record<string, unknown> }> = [
+      ...bundle.sets.map(item => {
+        const prev = existingSetMap.get(item.docId);
+        return {
+          ref: doc(db, 'users', user.uid, 'todaySets', item.docId),
+          payload: {
+            ...item.data,
+            createdAt: prev?.createdAt ?? serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+        };
+      }),
+      ...bundle.feedback.map(item => {
+        const prev = existingFeedbackMap.get(item.docId);
+        return {
+          ref: doc(db, 'users', user.uid, 'todayExerciseFeedback', item.docId),
+          payload: {
+            ...item.data,
+            createdAt: prev?.createdAt ?? serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+        };
+      }),
+      ...bundle.painEvents.map(item => {
+        const prev = existingPainMap.get(item.docId);
+        return {
+          ref: doc(db, 'users', user.uid, 'todayPainEvents', item.docId),
+          payload: {
+            ...item.data,
+            createdAt: prev?.createdAt ?? serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+        };
+      }),
+    ];
+    await commitUpsertOpsInBatches(upsertOps);
+
+    // Step 3: Targeted diff-delete ONLY within active (ownerId, dateKey, sessionKey),
+    // guarded strictly by `complete === true` from all 3 paginated reads.
+    const deleteSetIds = computeSafeDiffDeleteIds(
+      existingSub.sets.docs.map(d => d.id),
+      new Set(bundle.sets.map(s => s.docId)),
+      existingSub.sets.complete,
+      'todaySets'
+    );
+    const deleteFeedbackIds = computeSafeDiffDeleteIds(
+      existingSub.feedback.docs.map(d => d.id),
+      new Set(bundle.feedback.map(f => f.docId)),
+      existingSub.feedback.complete,
+      'todayExerciseFeedback'
+    );
+    const deletePainIds = computeSafeDiffDeleteIds(
+      existingSub.painEvents.docs.map(d => d.id),
+      new Set(bundle.painEvents.map(p => p.docId)),
+      existingSub.painEvents.complete,
+      'todayPainEvents'
+    );
+
+    const deleteRefs: Array<ReturnType<typeof doc>> = [
+      ...deleteSetIds.map(id => doc(db, 'users', user.uid, 'todaySets', id)),
+      ...deleteFeedbackIds.map(id => doc(db, 'users', user.uid, 'todayExerciseFeedback', id)),
+      ...deletePainIds.map(id => doc(db, 'users', user.uid, 'todayPainEvents', id)),
+    ];
+    await commitDeleteRefsInBatches(deleteRefs);
+
+    // Step 4: Safe handoff cleanup if today's session transitioned from unassigned ('__unassigned__')
+    // to a concrete workoutId (bound docs are already safely committed in Step 2).
+    const existingRootToday = (snap.data()?.todayState as Partial<TodayState> | undefined) || undefined;
+    if (
+      existingRootToday?.dateKey === bundle.dateKey &&
+      normalizeWorkoutId(existingRootToday.workoutId) === null &&
+      bundle.workoutId !== null
+    ) {
+      const unassignedSub = await fetchAllActiveTodaySessionSubcollections(
+        user.uid,
+        bundle.dateKey,
+        UNASSIGNED_SESSION_KEY
+      );
+      const handoffDeleteRefs: Array<ReturnType<typeof doc>> = [
+        ...unassignedSub.sets.docs.map(d => doc(db, 'users', user.uid, 'todaySets', d.id)),
+        ...unassignedSub.feedback.docs.map(d =>
+          doc(db, 'users', user.uid, 'todayExerciseFeedback', d.id)
+        ),
+        ...unassignedSub.painEvents.docs.map(d =>
+          doc(db, 'users', user.uid, 'todayPainEvents', d.id)
+        ),
+      ];
+      await commitDeleteRefsInBatches(handoffDeleteRefs);
+    }
+
+    // Step 5: Update root `/users/{userId}` LAST (strips legacy inline maps only after subcollections succeed)
+    await updateDoc(ref, {
+      progression: safeProg,
+      todayState: safeToday,
+      updatedAt: serverTimestamp(),
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, profilePath);
   }
@@ -541,56 +949,205 @@ export async function saveWorkoutLogToCloud(
     }
 
     const existingSnap = await getDoc(logRef);
-    const safeLog = sanitizeWorkoutLogForFirestore(log, user.uid);
+    const bundle = buildNormalizedWorkoutLogBundle(log, user.uid, logId);
 
     if (!existingSnap.exists()) {
+      // Single atomic writeBatch when parent + all children fit within Firestore's 500-op batch limit
+      if (bundle.totalChildCount <= 499) {
+        const batch = writeBatch(db);
+        batch.set(logRef, {
+          ...bundle.parentDoc,
+          detailsMode: 'normalized',
+          detailsStatus: 'complete',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        for (const item of bundle.performedExercises) {
+          batch.set(doc(db, 'users', user.uid, 'workoutLogs', logId, 'performedExercises', item.docId), {
+            ...item.data,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        for (const item of bundle.sets) {
+          batch.set(doc(db, 'users', user.uid, 'workoutLogs', logId, 'sets', item.docId), {
+            ...item.data,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        for (const item of bundle.painEvents) {
+          batch.set(doc(db, 'users', user.uid, 'workoutLogs', logId, 'painEvents', item.docId), {
+            ...item.data,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+        return;
+      }
+
+      // Two-phase write for very large logs (> 499 children): 'writing' -> chunked children -> 'complete'
       await setDoc(logRef, {
-        ...safeLog,
+        ...bundle.parentDoc,
+        detailsMode: 'normalized',
+        detailsStatus: 'writing',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-    } else {
-      const existingData = existingSnap.data();
-      // Pillar 6: Terminal state locking — allow 'skipped' -> 'completed' or non-destructive completed notes/metrics update
-      if (existingData?.status === 'skipped' && safeLog.status === 'completed') {
-        const { ownerId: _o, dateKey: _d, ...updatableFields } = safeLog;
-        await updateDoc(logRef, {
-          ...updatableFields,
-          updatedAt: serverTimestamp(),
-        });
-      } else if (existingData?.status === 'completed' && safeLog.status === 'completed') {
-        const patch: Record<string, unknown> = {
-          durationMinutes: safeLog.durationMinutes,
-          painRating: safeLog.painRating,
-          difficultyFeedback: safeLog.difficultyFeedback,
-          userNotes: safeLog.userNotes,
-          completedExerciseIds: safeLog.completedExerciseIds,
-          updatedAt: serverTimestamp(),
+
+      const childOps: Array<{ ref: ReturnType<typeof doc>; payload: Record<string, unknown> }> = [
+        ...bundle.performedExercises.map(item => ({
+          ref: doc(db, 'users', user.uid, 'workoutLogs', logId, 'performedExercises', item.docId),
+          payload: { ...item.data, createdAt: serverTimestamp(), updatedAt: serverTimestamp() },
+        })),
+        ...bundle.sets.map(item => ({
+          ref: doc(db, 'users', user.uid, 'workoutLogs', logId, 'sets', item.docId),
+          payload: { ...item.data, createdAt: serverTimestamp(), updatedAt: serverTimestamp() },
+        })),
+        ...bundle.painEvents.map(item => ({
+          ref: doc(db, 'users', user.uid, 'workoutLogs', logId, 'painEvents', item.docId),
+          payload: { ...item.data, createdAt: serverTimestamp(), updatedAt: serverTimestamp() },
+        })),
+      ];
+      await commitUpsertOpsInBatches(childOps);
+
+      await updateDoc(logRef, {
+        detailsStatus: 'complete',
+        updatedAt: serverTimestamp(),
+      });
+      return;
+    }
+
+    // Existing log update (Pillar 6: Terminal state locking)
+    const existingData = existingSnap.data();
+    const canUpgradeSkipped =
+      existingData?.status === 'skipped' && bundle.parentDoc.status === 'completed';
+    const canUpdateCompleted =
+      existingData?.status === 'completed' && bundle.parentDoc.status === 'completed';
+
+    if (!canUpgradeSkipped && !canUpdateCompleted) {
+      return;
+    }
+
+    // Exhaustive cursor-paginated read of existing child subcollections before upsert + diff-delete
+    const existingChildren = await fetchAllWorkoutLogDetailSubcollections(user.uid, logId);
+    const existingPeMap = new Map(existingChildren.performedExercises.docs.map(d => [d.id, d.data]));
+    const existingSetMap = new Map(existingChildren.sets.docs.map(d => [d.id, d.data]));
+    const existingPainMap = new Map(existingChildren.painEvents.docs.map(d => [d.id, d.data]));
+
+    // Write-first upsert of child detail documents
+    const childUpserts: Array<{ ref: ReturnType<typeof doc>; payload: Record<string, unknown> }> = [
+      ...bundle.performedExercises.map(item => {
+        const prev = existingPeMap.get(item.docId);
+        return {
+          ref: doc(db, 'users', user.uid, 'workoutLogs', logId, 'performedExercises', item.docId),
+          payload: {
+            ...item.data,
+            createdAt: prev?.createdAt ?? serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
         };
-        if (safeLog.challengeRepsCompleted !== undefined) {
-          patch.challengeRepsCompleted = safeLog.challengeRepsCompleted;
-        }
-        if (safeLog.modeUsed !== undefined) {
-          patch.modeUsed = safeLog.modeUsed;
-        }
-        if (safeLog.rpe !== undefined) {
-          patch.rpe = safeLog.rpe;
-        }
-        if (safeLog.metrics !== undefined) {
-          patch.metrics = safeLog.metrics;
-        }
-        if (safeLog.performedExercises !== undefined) {
-          patch.performedExercises = safeLog.performedExercises;
-        }
-        if (safeLog.skippedExerciseIds !== undefined) {
-          patch.skippedExerciseIds = safeLog.skippedExerciseIds;
-        }
-        if (safeLog.sessionConfirmedWithoutExerciseTracking !== undefined) {
-          patch.sessionConfirmedWithoutExerciseTracking =
-            safeLog.sessionConfirmedWithoutExerciseTracking;
-        }
-        await updateDoc(logRef, patch);
+      }),
+      ...bundle.sets.map(item => {
+        const prev = existingSetMap.get(item.docId);
+        return {
+          ref: doc(db, 'users', user.uid, 'workoutLogs', logId, 'sets', item.docId),
+          payload: {
+            ...item.data,
+            createdAt: prev?.createdAt ?? serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+        };
+      }),
+      ...bundle.painEvents.map(item => {
+        const prev = existingPainMap.get(item.docId);
+        return {
+          ref: doc(db, 'users', user.uid, 'workoutLogs', logId, 'painEvents', item.docId),
+          payload: {
+            ...item.data,
+            createdAt: prev?.createdAt ?? serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+        };
+      }),
+    ];
+    await commitUpsertOpsInBatches(childUpserts);
+
+    // Safe diff-delete of removed child slots
+    const deletePeIds = computeSafeDiffDeleteIds(
+      existingChildren.performedExercises.docs.map(d => d.id),
+      new Set(bundle.performedExercises.map(p => p.docId)),
+      existingChildren.performedExercises.complete,
+      'performedExercises'
+    );
+    const deleteSetIds = computeSafeDiffDeleteIds(
+      existingChildren.sets.docs.map(d => d.id),
+      new Set(bundle.sets.map(s => s.docId)),
+      existingChildren.sets.complete,
+      'sets'
+    );
+    const deletePainIds = computeSafeDiffDeleteIds(
+      existingChildren.painEvents.docs.map(d => d.id),
+      new Set(bundle.painEvents.map(p => p.docId)),
+      existingChildren.painEvents.complete,
+      'painEvents'
+    );
+
+    const childDeleteRefs: Array<ReturnType<typeof doc>> = [
+      ...deletePainIds.map(id => doc(db, 'users', user.uid, 'workoutLogs', logId, 'painEvents', id)),
+      ...deleteSetIds.map(id => doc(db, 'users', user.uid, 'workoutLogs', logId, 'sets', id)),
+      ...deletePeIds.map(id =>
+        doc(db, 'users', user.uid, 'workoutLogs', logId, 'performedExercises', id)
+      ),
+    ];
+    await commitDeleteRefsInBatches(childDeleteRefs);
+
+    // Update parent log document LAST (omits inline `performedExercises`, marks normalized/complete)
+    if (canUpgradeSkipped) {
+      const { ownerId: _o, dateKey: _d, ...updatableFields } = bundle.parentDoc;
+      await setDoc(logRef, {
+        ...updatableFields,
+        ownerId: existingData.ownerId,
+        dateKey: existingData.dateKey,
+        detailsMode: 'normalized',
+        detailsStatus: 'complete',
+        createdAt: existingData.createdAt,
+        updatedAt: serverTimestamp(),
+      });
+    } else if (canUpdateCompleted) {
+      const nextParent: Record<string, unknown> = {
+        ...existingData,
+        durationMinutes: bundle.parentDoc.durationMinutes,
+        painRating: bundle.parentDoc.painRating,
+        difficultyFeedback: bundle.parentDoc.difficultyFeedback,
+        userNotes: bundle.parentDoc.userNotes,
+        completedExerciseIds: bundle.parentDoc.completedExerciseIds,
+        detailsMode: 'normalized',
+        detailsStatus: 'complete',
+        updatedAt: serverTimestamp(),
+      };
+      delete nextParent.performedExercises;
+      if (bundle.parentDoc.challengeRepsCompleted !== undefined) {
+        nextParent.challengeRepsCompleted = bundle.parentDoc.challengeRepsCompleted;
       }
+      if (bundle.parentDoc.modeUsed !== undefined) {
+        nextParent.modeUsed = bundle.parentDoc.modeUsed;
+      }
+      if (bundle.parentDoc.rpe !== undefined) {
+        nextParent.rpe = bundle.parentDoc.rpe;
+      }
+      if (bundle.parentDoc.metrics !== undefined) {
+        nextParent.metrics = bundle.parentDoc.metrics;
+      }
+      if (bundle.parentDoc.skippedExerciseIds !== undefined) {
+        nextParent.skippedExerciseIds = bundle.parentDoc.skippedExerciseIds;
+      }
+      if (bundle.parentDoc.sessionConfirmedWithoutExerciseTracking !== undefined) {
+        nextParent.sessionConfirmedWithoutExerciseTracking =
+          bundle.parentDoc.sessionConfirmedWithoutExerciseTracking;
+      }
+      await setDoc(logRef, nextParent);
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, logPath);
@@ -606,10 +1163,64 @@ export async function deleteWorkoutLogFromCloud(
   const logPath = `users/${user.uid}/workoutLogs/${logId}`;
   const logRef = doc(db, 'users', user.uid, 'workoutLogs', logId);
   try {
-    await deleteDoc(logRef);
+    // Child-first deletion: exhaustively read all 3 child subcollections, then delete children before parent
+    const children = await fetchAllWorkoutLogDetailSubcollections(user.uid, logId);
+    const batches = planWorkoutLogDeletionBatches({
+      logId,
+      painEventDocIds: children.painEvents.docs.map(d => d.id),
+      setDocIds: children.sets.docs.map(d => d.id),
+      performedExerciseDocIds: children.performedExercises.docs.map(d => d.id),
+    });
+
+    for (const planBatch of batches) {
+      const batch = writeBatch(db);
+      for (const target of planBatch) {
+        if (target.kind === 'painEvent') {
+          batch.delete(doc(db, 'users', user.uid, 'workoutLogs', logId, 'painEvents', target.docId));
+        } else if (target.kind === 'set') {
+          batch.delete(doc(db, 'users', user.uid, 'workoutLogs', logId, 'sets', target.docId));
+        } else if (target.kind === 'performedExercise') {
+          batch.delete(
+            doc(db, 'users', user.uid, 'workoutLogs', logId, 'performedExercises', target.docId)
+          );
+        } else {
+          batch.delete(logRef);
+        }
+      }
+      await batch.commit();
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, logPath);
   }
+}
+
+async function hydrateNormalizedWorkoutLogDocs(
+  uid: string,
+  logSnapshots: Array<{ id: string; data: Record<string, unknown> }>
+): Promise<{ logs: WorkoutLog[]; stuckWritingLogIds: Set<string> }> {
+  const logs: WorkoutLog[] = [];
+  const stuckWritingLogIds = new Set<string>();
+
+  for (const snap of logSnapshots) {
+    const raw = snap.data;
+    if (raw.detailsMode === 'normalized') {
+      if (raw.detailsStatus === 'writing') {
+        stuckWritingLogIds.add(snap.id);
+      }
+      const sub = await fetchAllWorkoutLogDetailSubcollections(uid, snap.id);
+      logs.push(
+        reassembleWorkoutLogFromSubcollections(raw, {
+          performedExercises: sub.performedExercises.docs.map(d => d.data),
+          sets: sub.sets.docs.map(d => d.data),
+          painEvents: sub.painEvents.docs.map(d => d.data),
+        })
+      );
+    } else {
+      logs.push(deserializeWorkoutLogFromFirestore(raw));
+    }
+  }
+
+  return { logs, stuckWritingLogIds };
 }
 
 export async function syncAllWithCloud(
@@ -634,28 +1245,76 @@ export async function syncAllWithCloud(
   let cloudToday: Partial<TodayState> | null = null;
   let cloudLogs: WorkoutLog[] = [];
   const existingCloudLogIds = new Set<string>();
+  let stuckWritingLogIds = new Set<string>();
 
   try {
-    const profileSnap = await getDoc(userRef);
+    const profileSnap: DocumentSnapshot = await getDoc(userRef);
     if (profileSnap.exists()) {
       const data = profileSnap.data();
       cloudProgression = (data.progression as Partial<UserProgression>) || null;
-      cloudToday = (data.todayState as Partial<TodayState>) || null;
+      const rootToday = (data.todayState as Partial<TodayState>) || null;
+
+      if (rootToday && typeof rootToday.dateKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rootToday.dateKey)) {
+        const { sessionKey } = resolveSessionIdentity(rootToday.workoutId);
+        // Full cursor-paginated read of ALL 3 active session subcollections; any failure aborts entire sync
+        const sub = await fetchAllActiveTodaySessionSubcollections(
+          user.uid,
+          rootToday.dateKey,
+          sessionKey
+        );
+        cloudToday = reassembleTodayStateFromSubcollections(rootToday, {
+          sets: sub.sets.docs.map(d => d.data),
+          feedback: sub.feedback.docs.map(d => d.data),
+          painEvents: sub.painEvents.docs.map(d => d.data),
+        });
+      } else {
+        cloudToday = rootToday;
+      }
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, profilePath);
   }
 
   try {
-    const logsQuery = query(
-      collection(db, 'users', user.uid, 'workoutLogs'),
-      where('ownerId', '==', user.uid)
+    const logsCol = collection(db, 'users', user.uid, 'workoutLogs');
+    const allLogSnaps = await readAllPagesWithCursor<
+      { id: string; data: Record<string, unknown> },
+      QueryDocumentSnapshot
+    >(
+      async (cursor, pageSize) => {
+        const q = cursor
+          ? query(
+              logsCol,
+              where('ownerId', '==', user.uid),
+              orderBy(documentId(), 'asc'),
+              startAfter(cursor),
+              limit(pageSize)
+            )
+          : query(
+              logsCol,
+              where('ownerId', '==', user.uid),
+              orderBy(documentId(), 'asc'),
+              limit(pageSize)
+            );
+        const snap = await getDocs(q);
+        const docs = snap.docs.map(d => ({
+          id: d.id,
+          data: d.data() as Record<string, unknown>,
+        }));
+        const lastCursor = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
+        return { docs, lastCursor };
+      },
+      {
+        pageSize: DEFAULT_SESSION_READ_PAGE_SIZE,
+        maxPages: DEFAULT_SESSION_READ_MAX_PAGES,
+        collectionName: logsPath,
+      }
     );
-    const logsSnap = await getDocs(logsQuery);
-    logsSnap.forEach(docSnap => {
-      existingCloudLogIds.add(docSnap.id);
-      cloudLogs.push(deserializeWorkoutLogFromFirestore(docSnap.data()));
-    });
+
+    allLogSnaps.docs.forEach(d => existingCloudLogIds.add(d.id));
+    const hydrated = await hydrateNormalizedWorkoutLogDocs(user.uid, allLogSnaps.docs);
+    cloudLogs = hydrated.logs;
+    stuckWritingLogIds = hydrated.stuckWritingLogIds;
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, logsPath);
   }
@@ -669,15 +1328,22 @@ export async function syncAllWithCloud(
     cloudToday
   );
 
-  // Ensure parent profile exists and is synced first (Master Gate!)
+  // Ensure parent profile exists and active session subcollections are synced first (Master Gate!)
   await saveProfileToCloud(user, merged.progression, merged.todayState);
 
-  // Push any merged logs not yet stored in cloud
+  // Push any merged logs not yet stored in cloud OR stuck in incomplete 'writing' phase
   for (const log of merged.workoutLogs) {
     const docId = makeSafeLogDocId(log);
-    if (!existingCloudLogIds.has(docId)) {
+    if (!existingCloudLogIds.has(docId) || stuckWritingLogIds.has(docId)) {
       await saveWorkoutLogToCloud(user, log, merged.progression, merged.todayState);
     }
+  }
+
+  // Resumable cursor-paginated cleanup of prior-day today* subcollection docs
+  try {
+    await cleanupStaleTodaySubcollections(user, getZagrebDateString());
+  } catch (cleanupErr) {
+    console.warn('Stale today* subcollection cleanup deferred to next sync:', cleanupErr);
   }
 
   return merged;
@@ -694,20 +1360,53 @@ export function subscribeToCloudData(
 
   const profilePath = `users/${user.uid}`;
   const logsPath = `users/${user.uid}/workoutLogs`;
+  let active = true;
+  let profileSeq = 0;
+  let logsSeq = 0;
 
   const unsubProfile = onSnapshot(
     doc(db, 'users', user.uid),
     snapshot => {
-      if (snapshot.exists()) {
-        const data = snapshot.data();
-        onProfileUpdate(
-          (data.progression as Partial<UserProgression>) || {},
-          (data.todayState as Partial<TodayState>) || {}
-        );
+      if (!snapshot.exists()) return;
+      const currentSeq = ++profileSeq;
+      const data = snapshot.data();
+      const progression = (data.progression as Partial<UserProgression>) || {};
+      const rootToday = (data.todayState as Partial<TodayState>) || {};
+
+      if (
+        typeof rootToday.dateKey === 'string' &&
+        /^\d{4}-\d{2}-\d{2}$/.test(rootToday.dateKey)
+      ) {
+        const { sessionKey } = resolveSessionIdentity(rootToday.workoutId);
+        void fetchAllActiveTodaySessionSubcollections(user.uid, rootToday.dateKey, sessionKey)
+          .then(sub => {
+            if (!active || currentSeq !== profileSeq) return;
+            const hydratedToday =
+              reassembleTodayStateFromSubcollections(rootToday, {
+                sets: sub.sets.docs.map(d => d.data),
+                feedback: sub.feedback.docs.map(d => d.data),
+                painEvents: sub.painEvents.docs.map(d => d.data),
+              }) || rootToday;
+            onProfileUpdate(progression, hydratedToday);
+          })
+          .catch(error => {
+            // Operational Rule #1: Never overwrite local TodayState with partial subcollection data
+            try {
+              handleFirestoreError(error, OperationType.LIST, `${profilePath}/todaySets`);
+            } catch {
+              // Logged structured error; aborted cleanly without emitting partial update
+            }
+          });
+      } else {
+        onProfileUpdate(progression, rootToday);
       }
     },
     error => {
-      handleFirestoreError(error, OperationType.GET, profilePath);
+      try {
+        handleFirestoreError(error, OperationType.GET, profilePath);
+      } catch {
+        // Logged structured error
+      }
     }
   );
 
@@ -719,19 +1418,38 @@ export function subscribeToCloudData(
   const unsubLogs = onSnapshot(
     logsQuery,
     snapshot => {
-      const logs: WorkoutLog[] = [];
-      snapshot.forEach(docSnap => {
-        logs.push(deserializeWorkoutLogFromFirestore(docSnap.data()));
-      });
-      logs.sort((a, b) => b.dateKey.localeCompare(a.dateKey));
-      onLogsUpdate(logs);
+      const currentSeq = ++logsSeq;
+      const rawDocs = snapshot.docs.map(docSnap => ({
+        id: docSnap.id,
+        data: docSnap.data() as Record<string, unknown>,
+      }));
+
+      void hydrateNormalizedWorkoutLogDocs(user.uid, rawDocs)
+        .then(({ logs }) => {
+          if (!active || currentSeq !== logsSeq) return;
+          logs.sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+          onLogsUpdate(logs);
+        })
+        .catch(error => {
+          // Operational Rule #1: Abort without emitting partial workout logs on read failure
+          try {
+            handleFirestoreError(error, OperationType.LIST, logsPath);
+          } catch {
+            // Logged structured error
+          }
+        });
     },
     error => {
-      handleFirestoreError(error, OperationType.LIST, logsPath);
+      try {
+        handleFirestoreError(error, OperationType.LIST, logsPath);
+      } catch {
+        // Logged structured error
+      }
     }
   );
 
   return () => {
+    active = false;
     unsubProfile();
     unsubLogs();
   };

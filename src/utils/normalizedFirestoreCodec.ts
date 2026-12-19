@@ -1,0 +1,1144 @@
+import {
+  ActivityType,
+  BalanceCategory,
+  BodyLocationId,
+  BodySide,
+  ExerciseExecutionFeedback,
+  ExercisePainEvent,
+  LateralityMode,
+  PainOnset,
+  PainRatingSource,
+  PerformedExerciseRecord,
+  PerformedExerciseStatus,
+  PerformedSetLoad,
+  PerformedSetRecord,
+  SetStatus,
+  WorkoutLog,
+} from '../types/workout';
+import { getZagrebDateString } from './dateUtils';
+import { TodayState } from './storage';
+import {
+  ALLOWED_BODY_LOCATIONS,
+  ALLOWED_BODY_SIDES,
+  ALLOWED_LATERALITY_MODES,
+  ALLOWED_PAIN_ONSETS,
+  ALLOWED_PAIN_RATING_SOURCES,
+  deserializeWorkoutLogFromFirestore,
+  makeSafeLogDocId,
+  sanitizeExerciseFeedbackMap,
+  sanitizeExercisePainEvent,
+  sanitizeExerciseSetsMap,
+  sanitizePerformedSetLoad,
+  sanitizePerformedSetRecord,
+  sanitizeWorkoutLogForFirestore,
+} from './workoutLogSanitizer';
+
+/**
+ * Canonical sentinel used for `sessionKey` when `TodayState.workoutId` is `null` / unassigned.
+ * Never permitted as an actual string `workoutId` in Firestore Security Rules.
+ */
+export const UNASSIGNED_SESSION_KEY = '__unassigned__';
+
+/**
+ * Client-side daily exercise cap for TodayState subcollection writes.
+ * Explicitly enforced on the client only (Firestore Security Rules cannot count
+ * total documents in a subcollection).
+ */
+export const MAX_TODAY_EXERCISES_CLIENT_CAP = 60;
+export const MAX_SETS_PER_EXERCISE_SUBCOLLECTION = 30;
+export const MAX_PAIN_EVENTS_PER_EXERCISE_SUBCOLLECTION = 20;
+export const MAX_PERFORMED_EXERCISES_PER_LOG_SUBCOLLECTION = 30;
+export const DEFAULT_SESSION_READ_PAGE_SIZE = 300;
+export const DEFAULT_SESSION_READ_MAX_PAGES = 20;
+export const DEFAULT_STALE_CLEANUP_PAGE_SIZE = 200;
+export const DEFAULT_STALE_CLEANUP_MAX_PAGES = 100;
+export const MAX_FIRESTORE_BATCH_OPS = 450;
+
+export class IncompleteSessionReadError extends Error {
+  readonly collectionName: string;
+  readonly pagesRead: number;
+
+  constructor(collectionName: string, pagesRead: number, message?: string) {
+    super(
+      message ||
+        `Incomplete paginated read for ${collectionName} after ${pagesRead} pages; aborting sync without diff-delete.`
+    );
+    this.name = 'IncompleteSessionReadError';
+    this.collectionName = collectionName;
+    this.pagesRead = pagesRead;
+  }
+}
+
+// ============================================================================
+// Pure-TS Synchronous FIPS 180-4 SHA-256 (Browser + Node, no WebCrypto async)
+// ============================================================================
+
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+function rotr32(value: number, bits: number): number {
+  return (value >>> bits) | (value << (32 - bits));
+}
+
+function encodeUtf8(input: string): Uint8Array {
+  return new TextEncoder().encode(input);
+}
+
+/**
+ * Pure-TS FIPS 180-4 SHA-256 returning full 64 lowercase hex characters (256 bits).
+ */
+export function sha256Hex(input: string): string {
+  const bytes = encodeUtf8(input);
+  const bitLenHi = Math.floor((bytes.length * 8) / 0x100000000);
+  const bitLenLo = (bytes.length * 8) >>> 0;
+
+  const paddedLen = Math.ceil((bytes.length + 9) / 64) * 64;
+  const padded = new Uint8Array(paddedLen);
+  padded.set(bytes, 0);
+  padded[bytes.length] = 0x80;
+
+  const view = new DataView(padded.buffer);
+  view.setUint32(paddedLen - 8, bitLenHi, false);
+  view.setUint32(paddedLen - 4, bitLenLo, false);
+
+  let h0 = 0x6a09e667;
+  let h1 = 0xbb67ae85;
+  let h2 = 0x3c6ef372;
+  let h3 = 0xa54ff53a;
+  let h4 = 0x510e527f;
+  let h5 = 0x9b05688c;
+  let h6 = 0x1f83d9ab;
+  let h7 = 0x5be0cd19;
+
+  const w = new Uint32Array(64);
+
+  for (let offset = 0; offset < paddedLen; offset += 64) {
+    for (let i = 0; i < 16; i += 1) {
+      w[i] = view.getUint32(offset + i * 4, false);
+    }
+    for (let i = 16; i < 64; i += 1) {
+      const s0 = rotr32(w[i - 15], 7) ^ rotr32(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+      const s1 = rotr32(w[i - 2], 17) ^ rotr32(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+
+    let a = h0;
+    let b = h1;
+    let c = h2;
+    let d = h3;
+    let e = h4;
+    let f = h5;
+    let g = h6;
+    let h = h7;
+
+    for (let i = 0; i < 64; i += 1) {
+      const S1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
+      const S0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (S0 + maj) >>> 0;
+
+      h = g;
+      g = f;
+      f = e;
+      e = (d + temp1) >>> 0;
+      d = c;
+      c = b;
+      b = a;
+      a = (temp1 + temp2) >>> 0;
+    }
+
+    h0 = (h0 + a) >>> 0;
+    h1 = (h1 + b) >>> 0;
+    h2 = (h2 + c) >>> 0;
+    h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0;
+    h5 = (h5 + f) >>> 0;
+    h6 = (h6 + g) >>> 0;
+    h7 = (h7 + h) >>> 0;
+  }
+
+  return [h0, h1, h2, h3, h4, h5, h6, h7]
+    .map(n => n.toString(16).padStart(8, '0'))
+    .join('');
+}
+
+/**
+ * Deterministic SHA-256 truncated to 128 bits (32 lowercase hex characters).
+ * Note: Truncated SHA-256 makes collisions practically negligible for application keys,
+ * though it is not a mathematical absolute guarantee; client tests verify hash derivation
+ * directly (Firestore Security Rules check docId format and non-hashed field bindings only).
+ */
+export function sha256Hex128(input: string): string {
+  return sha256Hex(input).slice(0, 32);
+}
+
+// ============================================================================
+// Canonical workoutId / sessionKey & Deterministic Subcollection Doc IDs
+// ============================================================================
+
+/**
+ * Single canonical normalizer for `workoutId`:
+ * - Strips leading/trailing whitespace
+ * - Maps empty/whitespace-only strings and reserved sentinel `'__unassigned__'` to `null`
+ * - Bounds length to 128 characters
+ */
+export function normalizeWorkoutId(workoutId?: string | null): string | null {
+  if (typeof workoutId !== 'string') return null;
+  const trimmed = workoutId.trim();
+  if (trimmed.length === 0 || trimmed === UNASSIGNED_SESSION_KEY) {
+    return null;
+  }
+  return trimmed.slice(0, 128);
+}
+
+/**
+ * Resolves the single canonical `{ workoutId, sessionKey }` pair used consistently
+ * across docId generation, Firestore document fields, queries, and Security Rules.
+ */
+export function resolveSessionIdentity(workoutId?: string | null): {
+  workoutId: string | null;
+  sessionKey: string;
+} {
+  const canonicalWorkoutId = normalizeWorkoutId(workoutId);
+  return {
+    workoutId: canonicalWorkoutId,
+    sessionKey: canonicalWorkoutId ?? UNASSIGNED_SESSION_KEY,
+  };
+}
+
+export function pad2(n: number): string {
+  return String(Math.trunc(n)).padStart(2, '0');
+}
+
+function assertValidDateKey(dateKey: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) {
+    throw new Error(`Invalid dateKey for normalized docId: "${dateKey}"`);
+  }
+  return dateKey;
+}
+
+export function makeTodaySetDocId(
+  dateKey: string,
+  sessionKey: string,
+  exerciseId: string,
+  setNumber: number
+): string {
+  const safeDate = assertValidDateKey(dateKey);
+  if (!Number.isInteger(setNumber) || setNumber < 1 || setNumber > MAX_SETS_PER_EXERCISE_SUBCOLLECTION) {
+    throw new Error(`Invalid setNumber (${setNumber}) for todaySets docId (expected 1..30)`);
+  }
+  return `${safeDate}__w${sha256Hex128(sessionKey)}__e${sha256Hex128(exerciseId)}__s${pad2(setNumber)}`;
+}
+
+export function makeTodayFeedbackDocId(
+  dateKey: string,
+  sessionKey: string,
+  exerciseId: string
+): string {
+  const safeDate = assertValidDateKey(dateKey);
+  return `${safeDate}__w${sha256Hex128(sessionKey)}__e${sha256Hex128(exerciseId)}`;
+}
+
+export function makeTodayPainEventDocId(
+  dateKey: string,
+  sessionKey: string,
+  exerciseId: string,
+  eventIndex: number
+): string {
+  const safeDate = assertValidDateKey(dateKey);
+  if (
+    !Number.isInteger(eventIndex) ||
+    eventIndex < 0 ||
+    eventIndex >= MAX_PAIN_EVENTS_PER_EXERCISE_SUBCOLLECTION
+  ) {
+    throw new Error(`Invalid eventIndex (${eventIndex}) for todayPainEvents docId (expected 0..19)`);
+  }
+  return `${safeDate}__w${sha256Hex128(sessionKey)}__e${sha256Hex128(exerciseId)}__p${pad2(eventIndex)}`;
+}
+
+export function makeWorkoutPerformedExerciseDocId(orderIndex: number): string {
+  if (
+    !Number.isInteger(orderIndex) ||
+    orderIndex < 0 ||
+    orderIndex >= MAX_PERFORMED_EXERCISES_PER_LOG_SUBCOLLECTION
+  ) {
+    throw new Error(`Invalid orderIndex (${orderIndex}) for performedExercises docId (expected 0..29)`);
+  }
+  return `pe_${pad2(orderIndex)}`;
+}
+
+export function makeWorkoutSetDocId(orderIndex: number, setNumber: number): string {
+  if (
+    !Number.isInteger(orderIndex) ||
+    orderIndex < 0 ||
+    orderIndex >= MAX_PERFORMED_EXERCISES_PER_LOG_SUBCOLLECTION
+  ) {
+    throw new Error(`Invalid orderIndex (${orderIndex}) for workout sets docId (expected 0..29)`);
+  }
+  if (!Number.isInteger(setNumber) || setNumber < 1 || setNumber > MAX_SETS_PER_EXERCISE_SUBCOLLECTION) {
+    throw new Error(`Invalid setNumber (${setNumber}) for workout sets docId (expected 1..30)`);
+  }
+  return `pe_${pad2(orderIndex)}__s${pad2(setNumber)}`;
+}
+
+export function makeWorkoutPainEventDocId(orderIndex: number, eventIndex: number): string {
+  if (
+    !Number.isInteger(orderIndex) ||
+    orderIndex < 0 ||
+    orderIndex >= MAX_PERFORMED_EXERCISES_PER_LOG_SUBCOLLECTION
+  ) {
+    throw new Error(`Invalid orderIndex (${orderIndex}) for workout painEvents docId (expected 0..29)`);
+  }
+  if (
+    !Number.isInteger(eventIndex) ||
+    eventIndex < 0 ||
+    eventIndex >= MAX_PAIN_EVENTS_PER_EXERCISE_SUBCOLLECTION
+  ) {
+    throw new Error(`Invalid eventIndex (${eventIndex}) for workout painEvents docId (expected 0..19)`);
+  }
+  return `pe_${pad2(orderIndex)}__p${pad2(eventIndex)}`;
+}
+
+// ============================================================================
+// Normalized Document Payload Interfaces
+// ============================================================================
+
+export interface TodaySetDocData {
+  ownerId: string;
+  dateKey: string;
+  workoutId: string | null;
+  sessionKey: string;
+  exerciseId: string;
+  setNumber: number;
+  status: SetStatus;
+  reps?: number;
+  durationSeconds?: number;
+  leftReps?: number;
+  rightReps?: number;
+  leftDurationSeconds?: number;
+  rightDurationSeconds?: number;
+  rir?: number;
+  load?: PerformedSetLoad;
+  completedAt?: string;
+}
+
+export interface TodayExerciseFeedbackDocData {
+  ownerId: string;
+  dateKey: string;
+  workoutId: string | null;
+  sessionKey: string;
+  exerciseId: string;
+  rpe?: number;
+  executionQuality?: 'clean' | 'solid' | 'compromised';
+  painRating?: number;
+  explicitPainFreeConfirmed?: boolean;
+  feedbackUpdatedAt?: string;
+}
+
+export interface TodayPainEventDocData {
+  ownerId: string;
+  dateKey: string;
+  workoutId: string | null;
+  sessionKey: string;
+  exerciseId: string;
+  eventIndex: number;
+  location: BodyLocationId;
+  side: BodySide;
+  intensity: number;
+  onset: PainOnset;
+  setNumber?: number;
+  note?: string;
+}
+
+export interface NormalizedTodayStateBundle {
+  dateKey: string;
+  workoutId: string | null;
+  sessionKey: string;
+  sets: Array<{ docId: string; data: TodaySetDocData }>;
+  feedback: Array<{ docId: string; data: TodayExerciseFeedbackDocData }>;
+  painEvents: Array<{ docId: string; data: TodayPainEventDocData }>;
+}
+
+export interface WorkoutPerformedExerciseDocData {
+  ownerId: string;
+  logId: string;
+  dateKey: string;
+  orderIndex: number;
+  exerciseId: string;
+  originalExerciseId?: string;
+  name: string;
+  status: PerformedExerciseStatus;
+  plannedSets?: number;
+  completedSets?: number;
+  plannedReps?: string;
+  actualCount?: number;
+  rpe?: number;
+  executionQuality?: 'clean' | 'solid' | 'compromised';
+  painRating?: number;
+  painRatingSource?: PainRatingSource;
+  laterality?: LateralityMode;
+  isTimed?: boolean;
+  wasReplaced?: boolean;
+  activityType?: ActivityType;
+  primaryCategory?: BalanceCategory;
+}
+
+export interface WorkoutSetDocData {
+  ownerId: string;
+  logId: string;
+  dateKey: string;
+  orderIndex: number;
+  exerciseId: string;
+  setNumber: number;
+  status: SetStatus;
+  reps?: number;
+  durationSeconds?: number;
+  leftReps?: number;
+  rightReps?: number;
+  leftDurationSeconds?: number;
+  rightDurationSeconds?: number;
+  rir?: number;
+  load?: PerformedSetLoad;
+  completedAt?: string;
+}
+
+export interface WorkoutPainEventDocData {
+  ownerId: string;
+  logId: string;
+  dateKey: string;
+  orderIndex: number;
+  exerciseId: string;
+  eventIndex: number;
+  location: BodyLocationId;
+  side: BodySide;
+  intensity: number;
+  onset: PainOnset;
+  setNumber?: number;
+  note?: string;
+}
+
+export interface NormalizedWorkoutLogBundle {
+  logId: string;
+  dateKey: string;
+  parentDoc: Record<string, unknown>;
+  performedExercises: Array<{ docId: string; data: WorkoutPerformedExerciseDocData }>;
+  sets: Array<{ docId: string; data: WorkoutSetDocData }>;
+  painEvents: Array<{ docId: string; data: WorkoutPainEventDocData }>;
+  totalChildCount: number;
+}
+
+// ============================================================================
+// TodayState Normalization & Reassembly
+// ============================================================================
+
+export function buildNormalizedTodayStateBundle(
+  ts: TodayState,
+  ownerId: string
+): NormalizedTodayStateBundle {
+  const dateKey = /^\d{4}-\d{2}-\d{2}$/.test(ts.dateKey) ? ts.dateKey : getZagrebDateString();
+  const { workoutId, sessionKey } = resolveSessionIdentity(ts.workoutId);
+
+  const cleanSetsMap = sanitizeExerciseSetsMap(ts.exerciseSets);
+  const cleanFeedbackMap = sanitizeExerciseFeedbackMap(ts.exerciseFeedback);
+
+  const sets: Array<{ docId: string; data: TodaySetDocData }> = [];
+  const feedback: Array<{ docId: string; data: TodayExerciseFeedbackDocData }> = [];
+  const painEvents: Array<{ docId: string; data: TodayPainEventDocData }> = [];
+
+  // Client-side cap of 60 unique exercise keys across sets + feedback
+  const allowedExerciseIds = new Set<string>();
+  for (const exId of Object.keys(cleanSetsMap)) {
+    if (allowedExerciseIds.size >= MAX_TODAY_EXERCISES_CLIENT_CAP) break;
+    allowedExerciseIds.add(exId);
+  }
+  for (const exId of Object.keys(cleanFeedbackMap)) {
+    if (allowedExerciseIds.size >= MAX_TODAY_EXERCISES_CLIENT_CAP) break;
+    allowedExerciseIds.add(exId);
+  }
+
+  for (const [exerciseId, rawSets] of Object.entries(cleanSetsMap)) {
+    if (!allowedExerciseIds.has(exerciseId)) continue;
+    for (const s of rawSets) {
+      if (s.setNumber < 1 || s.setNumber > MAX_SETS_PER_EXERCISE_SUBCOLLECTION) continue;
+      const docId = makeTodaySetDocId(dateKey, sessionKey, exerciseId, s.setNumber);
+      const data: TodaySetDocData = {
+        ownerId,
+        dateKey,
+        workoutId,
+        sessionKey,
+        exerciseId,
+        setNumber: s.setNumber,
+        status: s.status,
+        ...(s.reps !== undefined ? { reps: s.reps } : {}),
+        ...(s.durationSeconds !== undefined ? { durationSeconds: s.durationSeconds } : {}),
+        ...(s.leftReps !== undefined ? { leftReps: s.leftReps } : {}),
+        ...(s.rightReps !== undefined ? { rightReps: s.rightReps } : {}),
+        ...(s.leftDurationSeconds !== undefined ? { leftDurationSeconds: s.leftDurationSeconds } : {}),
+        ...(s.rightDurationSeconds !== undefined ? { rightDurationSeconds: s.rightDurationSeconds } : {}),
+        ...(s.rir !== undefined ? { rir: s.rir } : {}),
+        ...(s.load !== undefined ? { load: s.load } : {}),
+        ...(s.completedAt !== undefined ? { completedAt: s.completedAt } : {}),
+      };
+      sets.push({ docId, data });
+    }
+  }
+
+  for (const [exerciseId, fb] of Object.entries(cleanFeedbackMap)) {
+    if (!allowedExerciseIds.has(exerciseId)) continue;
+
+    const hasScalarFields =
+      fb.rpe !== undefined ||
+      fb.executionQuality !== undefined ||
+      fb.painRating !== undefined ||
+      fb.explicitPainFreeConfirmed !== undefined ||
+      fb.updatedAt !== undefined;
+
+    if (hasScalarFields) {
+      const fbDocId = makeTodayFeedbackDocId(dateKey, sessionKey, exerciseId);
+      const fbData: TodayExerciseFeedbackDocData = {
+        ownerId,
+        dateKey,
+        workoutId,
+        sessionKey,
+        exerciseId,
+        ...(fb.rpe !== undefined ? { rpe: fb.rpe } : {}),
+        ...(fb.executionQuality !== undefined ? { executionQuality: fb.executionQuality } : {}),
+        ...(fb.painRating !== undefined ? { painRating: fb.painRating } : {}),
+        ...(fb.explicitPainFreeConfirmed !== undefined
+          ? { explicitPainFreeConfirmed: fb.explicitPainFreeConfirmed }
+          : {}),
+        ...(fb.updatedAt !== undefined ? { feedbackUpdatedAt: fb.updatedAt } : {}),
+      };
+      feedback.push({ docId: fbDocId, data: fbData });
+    }
+
+    if (Array.isArray(fb.painEvents) && fb.painEvents.length > 0) {
+      const boundedEvents = fb.painEvents.slice(0, MAX_PAIN_EVENTS_PER_EXERCISE_SUBCOLLECTION);
+      for (let eventIndex = 0; eventIndex < boundedEvents.length; eventIndex += 1) {
+        const ev = boundedEvents[eventIndex];
+        const painDocId = makeTodayPainEventDocId(dateKey, sessionKey, exerciseId, eventIndex);
+        const painData: TodayPainEventDocData = {
+          ownerId,
+          dateKey,
+          workoutId,
+          sessionKey,
+          exerciseId,
+          eventIndex,
+          location: ev.location,
+          side: ev.side,
+          intensity: ev.intensity,
+          onset: ev.onset,
+          ...(ev.setNumber !== undefined ? { setNumber: ev.setNumber } : {}),
+          ...(ev.note !== undefined ? { note: ev.note } : {}),
+        };
+        painEvents.push({ docId: painDocId, data: painData });
+      }
+    }
+  }
+
+  return {
+    dateKey,
+    workoutId,
+    sessionKey,
+    sets,
+    feedback,
+    painEvents,
+  };
+}
+
+export function reassembleTodayStateFromSubcollections(
+  rootTodayState: Partial<TodayState> | null | undefined,
+  subcollections: {
+    sets: Array<Record<string, unknown>>;
+    feedback: Array<Record<string, unknown>>;
+    painEvents: Array<Record<string, unknown>>;
+  }
+): Partial<TodayState> | null {
+  if (!rootTodayState) return null;
+
+  const normalizedSetsByEx = new Map<string, PerformedSetRecord[]>();
+  for (const raw of subcollections.sets) {
+    const exerciseId = typeof raw.exerciseId === 'string' ? raw.exerciseId.trim() : '';
+    if (!exerciseId) continue;
+    const clean = sanitizePerformedSetRecord(raw);
+    if (!clean) continue;
+    const list = normalizedSetsByEx.get(exerciseId) || [];
+    list.push(clean);
+    normalizedSetsByEx.set(exerciseId, list);
+  }
+
+  const normalizedSetsMap: Record<string, PerformedSetRecord[]> = {};
+  for (const [exerciseId, list] of normalizedSetsByEx.entries()) {
+    const dedup = new Map<number, PerformedSetRecord>();
+    for (const s of list) {
+      dedup.set(s.setNumber, s);
+    }
+    normalizedSetsMap[exerciseId] = Array.from(dedup.values())
+      .sort((a, b) => a.setNumber - b.setNumber)
+      .slice(0, MAX_SETS_PER_EXERCISE_SUBCOLLECTION);
+  }
+
+  const normalizedFeedbackMap: Record<string, ExerciseExecutionFeedback> = {};
+  for (const raw of subcollections.feedback) {
+    const exerciseId = typeof raw.exerciseId === 'string' ? raw.exerciseId.trim() : '';
+    if (!exerciseId) continue;
+    const entry: ExerciseExecutionFeedback = {};
+    if (typeof raw.rpe === 'number' && Number.isFinite(raw.rpe) && raw.rpe >= 1 && raw.rpe <= 10) {
+      entry.rpe = raw.rpe;
+    }
+    if (
+      raw.executionQuality === 'clean' ||
+      raw.executionQuality === 'solid' ||
+      raw.executionQuality === 'compromised'
+    ) {
+      entry.executionQuality = raw.executionQuality;
+    }
+    if (
+      typeof raw.painRating === 'number' &&
+      Number.isInteger(raw.painRating) &&
+      raw.painRating >= 1 &&
+      raw.painRating <= 5
+    ) {
+      entry.painRating = raw.painRating;
+    }
+    if (raw.explicitPainFreeConfirmed === true) {
+      entry.explicitPainFreeConfirmed = true;
+    }
+    if (
+      typeof raw.feedbackUpdatedAt === 'string' &&
+      raw.feedbackUpdatedAt.trim().length >= 10 &&
+      raw.feedbackUpdatedAt.trim().length <= 40
+    ) {
+      entry.updatedAt = raw.feedbackUpdatedAt.trim();
+    }
+    if (Object.keys(entry).length > 0) {
+      normalizedFeedbackMap[exerciseId] = entry;
+    }
+  }
+
+  const painByEx = new Map<string, Array<{ eventIndex: number; event: ExercisePainEvent }>>();
+  for (const raw of subcollections.painEvents) {
+    const exerciseId = typeof raw.exerciseId === 'string' ? raw.exerciseId.trim() : '';
+    if (!exerciseId) continue;
+    const cleanEv = sanitizeExercisePainEvent(raw);
+    if (!cleanEv) continue;
+    const eventIndex =
+      typeof raw.eventIndex === 'number' && Number.isInteger(raw.eventIndex) ? raw.eventIndex : 0;
+    const list = painByEx.get(exerciseId) || [];
+    list.push({ eventIndex, event: cleanEv });
+    painByEx.set(exerciseId, list);
+  }
+
+  for (const [exerciseId, rows] of painByEx.entries()) {
+    rows.sort((a, b) => a.eventIndex - b.eventIndex);
+    const events = rows
+      .map(r => r.event)
+      .slice(0, MAX_PAIN_EVENTS_PER_EXERCISE_SUBCOLLECTION);
+    if (events.length > 0) {
+      normalizedFeedbackMap[exerciseId] = {
+        ...(normalizedFeedbackMap[exerciseId] || {}),
+        painEvents: events,
+      };
+    }
+  }
+
+  const hasNormalizedSets = Object.keys(normalizedSetsMap).length > 0;
+  const hasNormalizedFeedback = Object.keys(normalizedFeedbackMap).length > 0;
+
+  // Backward compatibility: fall back to legacy inline maps if subcollections are empty
+  const legacySets = sanitizeExerciseSetsMap(rootTodayState.exerciseSets);
+  const legacyFeedback = sanitizeExerciseFeedbackMap(rootTodayState.exerciseFeedback);
+
+  const finalSets = hasNormalizedSets ? normalizedSetsMap : legacySets;
+  const finalFeedback = hasNormalizedFeedback ? normalizedFeedbackMap : legacyFeedback;
+
+  const { workoutId: canonicalWorkoutId } = resolveSessionIdentity(rootTodayState.workoutId);
+
+  return {
+    ...rootTodayState,
+    workoutId: canonicalWorkoutId,
+    ...(Object.keys(finalSets).length > 0 ? { exerciseSets: finalSets } : { exerciseSets: {} }),
+    ...(Object.keys(finalFeedback).length > 0
+      ? { exerciseFeedback: finalFeedback }
+      : { exerciseFeedback: {} }),
+  };
+}
+
+// ============================================================================
+// WorkoutLog Normalization & Reassembly
+// ============================================================================
+
+export function buildNormalizedWorkoutLogBundle(
+  log: WorkoutLog,
+  ownerId: string,
+  explicitLogId?: string
+): NormalizedWorkoutLogBundle {
+  const logId = explicitLogId || makeSafeLogDocId(log);
+  const fullSanitized = sanitizeWorkoutLogForFirestore(log, ownerId);
+  const dateKey = String(fullSanitized.dateKey || getZagrebDateString());
+
+  // Normalize workoutId canonically on parent document
+  const canonicalWorkoutId =
+    normalizeWorkoutId(String(fullSanitized.workoutId || '')) || `workout_${dateKey}`;
+
+  const rawPerformed = Array.isArray(fullSanitized.performedExercises)
+    ? (fullSanitized.performedExercises as PerformedExerciseRecord[])
+    : [];
+
+  // Parent document strictly omits inline `performedExercises`
+  const { performedExercises: _omittedInline, ...parentBase } = fullSanitized;
+  const parentDoc: Record<string, unknown> = {
+    ...parentBase,
+    workoutId: canonicalWorkoutId,
+    detailsMode: 'normalized',
+    detailsStatus: 'complete',
+  };
+
+  const performedExercises: Array<{ docId: string; data: WorkoutPerformedExerciseDocData }> = [];
+  const sets: Array<{ docId: string; data: WorkoutSetDocData }> = [];
+  const painEvents: Array<{ docId: string; data: WorkoutPainEventDocData }> = [];
+
+  const boundedPerformed = rawPerformed.slice(0, MAX_PERFORMED_EXERCISES_PER_LOG_SUBCOLLECTION);
+  for (let orderIndex = 0; orderIndex < boundedPerformed.length; orderIndex += 1) {
+    const item = boundedPerformed[orderIndex];
+    const peDocId = makeWorkoutPerformedExerciseDocId(orderIndex);
+
+    const peData: WorkoutPerformedExerciseDocData = {
+      ownerId,
+      logId,
+      dateKey,
+      orderIndex,
+      exerciseId: String(item.exerciseId || '').slice(0, 120),
+      name: String(item.name || '').slice(0, 140),
+      status: item.status,
+      ...(item.originalExerciseId ? { originalExerciseId: item.originalExerciseId } : {}),
+      ...(item.plannedSets !== undefined ? { plannedSets: item.plannedSets } : {}),
+      ...(item.completedSets !== undefined ? { completedSets: item.completedSets } : {}),
+      ...(item.plannedReps !== undefined ? { plannedReps: item.plannedReps } : {}),
+      ...(item.actualCount !== undefined ? { actualCount: item.actualCount } : {}),
+      ...(item.rpe !== undefined ? { rpe: item.rpe } : {}),
+      ...(item.executionQuality !== undefined ? { executionQuality: item.executionQuality } : {}),
+      ...(item.painRating !== undefined ? { painRating: item.painRating } : {}),
+      ...(item.painRatingSource !== undefined ? { painRatingSource: item.painRatingSource } : {}),
+      ...(item.laterality !== undefined ? { laterality: item.laterality } : {}),
+      ...(item.isTimed !== undefined ? { isTimed: item.isTimed } : {}),
+      ...(item.wasReplaced !== undefined ? { wasReplaced: item.wasReplaced } : {}),
+      ...(item.activityType !== undefined ? { activityType: item.activityType } : {}),
+      ...(item.primaryCategory !== undefined ? { primaryCategory: item.primaryCategory } : {}),
+    };
+    performedExercises.push({ docId: peDocId, data: peData });
+
+    if (Array.isArray(item.sets) && item.sets.length > 0) {
+      const boundedSets = item.sets.slice(0, MAX_SETS_PER_EXERCISE_SUBCOLLECTION);
+      for (const s of boundedSets) {
+        if (s.setNumber < 1 || s.setNumber > MAX_SETS_PER_EXERCISE_SUBCOLLECTION) continue;
+        const setDocId = makeWorkoutSetDocId(orderIndex, s.setNumber);
+        const setData: WorkoutSetDocData = {
+          ownerId,
+          logId,
+          dateKey,
+          orderIndex,
+          exerciseId: peData.exerciseId,
+          setNumber: s.setNumber,
+          status: s.status,
+          ...(s.reps !== undefined ? { reps: s.reps } : {}),
+          ...(s.durationSeconds !== undefined ? { durationSeconds: s.durationSeconds } : {}),
+          ...(s.leftReps !== undefined ? { leftReps: s.leftReps } : {}),
+          ...(s.rightReps !== undefined ? { rightReps: s.rightReps } : {}),
+          ...(s.leftDurationSeconds !== undefined ? { leftDurationSeconds: s.leftDurationSeconds } : {}),
+          ...(s.rightDurationSeconds !== undefined ? { rightDurationSeconds: s.rightDurationSeconds } : {}),
+          ...(s.rir !== undefined ? { rir: s.rir } : {}),
+          ...(s.load !== undefined ? { load: s.load } : {}),
+          ...(s.completedAt !== undefined ? { completedAt: s.completedAt } : {}),
+        };
+        sets.push({ docId: setDocId, data: setData });
+      }
+    }
+
+    if (Array.isArray(item.painEvents) && item.painEvents.length > 0) {
+      const boundedPain = item.painEvents.slice(0, MAX_PAIN_EVENTS_PER_EXERCISE_SUBCOLLECTION);
+      for (let eventIndex = 0; eventIndex < boundedPain.length; eventIndex += 1) {
+        const ev = boundedPain[eventIndex];
+        const painDocId = makeWorkoutPainEventDocId(orderIndex, eventIndex);
+        const painData: WorkoutPainEventDocData = {
+          ownerId,
+          logId,
+          dateKey,
+          orderIndex,
+          exerciseId: peData.exerciseId,
+          eventIndex,
+          location: ev.location,
+          side: ev.side,
+          intensity: ev.intensity,
+          onset: ev.onset,
+          ...(ev.setNumber !== undefined ? { setNumber: ev.setNumber } : {}),
+          ...(ev.note !== undefined ? { note: ev.note } : {}),
+        };
+        painEvents.push({ docId: painDocId, data: painData });
+      }
+    }
+  }
+
+  return {
+    logId,
+    dateKey,
+    parentDoc,
+    performedExercises,
+    sets,
+    painEvents,
+    totalChildCount: performedExercises.length + sets.length + painEvents.length,
+  };
+}
+
+export function reassembleWorkoutLogFromSubcollections(
+  parentRawData: Record<string, unknown>,
+  subcollections?: {
+    performedExercises: Array<Record<string, unknown>>;
+    sets: Array<Record<string, unknown>>;
+    painEvents: Array<Record<string, unknown>>;
+  }
+): WorkoutLog {
+  const baseLog = deserializeWorkoutLogFromFirestore(parentRawData);
+  const isNormalized = parentRawData.detailsMode === 'normalized';
+  const hasSubDocs =
+    subcollections !== undefined && subcollections.performedExercises.length > 0;
+
+  if (!isNormalized && !hasSubDocs) {
+    // Legacy log with inline performedExercises (or v1 log without performedExercises)
+    return baseLog;
+  }
+
+  if (!subcollections || subcollections.performedExercises.length === 0) {
+    // Normalized log with zero performedExercises (e.g. sessionConfirmedWithoutExerciseTracking or rest_day)
+    return baseLog;
+  }
+
+  const setsByOrder = new Map<number, PerformedSetRecord[]>();
+  for (const raw of subcollections.sets) {
+    const orderIndex =
+      typeof raw.orderIndex === 'number' && Number.isInteger(raw.orderIndex) ? raw.orderIndex : -1;
+    if (orderIndex < 0) continue;
+    const cleanSet = sanitizePerformedSetRecord(raw);
+    if (!cleanSet) continue;
+    const arr = setsByOrder.get(orderIndex) || [];
+    arr.push(cleanSet);
+    setsByOrder.set(orderIndex, arr);
+  }
+
+  const painByOrder = new Map<number, Array<{ eventIndex: number; event: ExercisePainEvent }>>();
+  for (const raw of subcollections.painEvents) {
+    const orderIndex =
+      typeof raw.orderIndex === 'number' && Number.isInteger(raw.orderIndex) ? raw.orderIndex : -1;
+    if (orderIndex < 0) continue;
+    const cleanEv = sanitizeExercisePainEvent(raw);
+    if (!cleanEv) continue;
+    const eventIndex =
+      typeof raw.eventIndex === 'number' && Number.isInteger(raw.eventIndex) ? raw.eventIndex : 0;
+    const arr = painByOrder.get(orderIndex) || [];
+    arr.push({ eventIndex, event: cleanEv });
+    painByOrder.set(orderIndex, arr);
+  }
+
+  const sortedPeRows = [...subcollections.performedExercises].sort((a, b) => {
+    const oa = typeof a.orderIndex === 'number' ? a.orderIndex : 0;
+    const ob = typeof b.orderIndex === 'number' ? b.orderIndex : 0;
+    return oa - ob;
+  });
+
+  const performedExercises: PerformedExerciseRecord[] = sortedPeRows.map(raw => {
+    const orderIndex =
+      typeof raw.orderIndex === 'number' && Number.isInteger(raw.orderIndex) ? raw.orderIndex : 0;
+    const rawStatus = raw.status as PerformedExerciseStatus;
+    const safeStatus: PerformedExerciseStatus =
+      rawStatus === 'completed' ||
+      rawStatus === 'skipped' ||
+      rawStatus === 'replaced' ||
+      rawStatus === 'unconfirmed'
+        ? rawStatus
+        : 'unconfirmed';
+    const safeQuality =
+      raw.executionQuality === 'clean' ||
+      raw.executionQuality === 'solid' ||
+      raw.executionQuality === 'compromised'
+        ? raw.executionQuality
+        : undefined;
+    const safeLaterality =
+      typeof raw.laterality === 'string' &&
+      ALLOWED_LATERALITY_MODES.has(raw.laterality as LateralityMode)
+        ? (raw.laterality as LateralityMode)
+        : undefined;
+    const safePainRatingSource =
+      typeof raw.painRatingSource === 'string' &&
+      ALLOWED_PAIN_RATING_SOURCES.has(raw.painRatingSource as PainRatingSource)
+        ? (raw.painRatingSource as PainRatingSource)
+        : undefined;
+
+    const rawSets = setsByOrder.get(orderIndex);
+    let cleanSets: PerformedSetRecord[] | undefined;
+    if (rawSets && rawSets.length > 0) {
+      const dedup = new Map<number, PerformedSetRecord>();
+      for (const s of rawSets) dedup.set(s.setNumber, s);
+      cleanSets = Array.from(dedup.values())
+        .sort((a, b) => a.setNumber - b.setNumber)
+        .slice(0, MAX_SETS_PER_EXERCISE_SUBCOLLECTION);
+    }
+
+    const rawPain = painByOrder.get(orderIndex);
+    let cleanPain: ExercisePainEvent[] | undefined;
+    if (rawPain && rawPain.length > 0) {
+      rawPain.sort((a, b) => a.eventIndex - b.eventIndex);
+      cleanPain = rawPain
+        .map(r => r.event)
+        .slice(0, MAX_PAIN_EVENTS_PER_EXERCISE_SUBCOLLECTION);
+    }
+
+    return {
+      exerciseId: String(raw.exerciseId || ''),
+      name: String(raw.name || ''),
+      status: safeStatus,
+      ...(typeof raw.originalExerciseId === 'string' && raw.originalExerciseId.length > 0
+        ? { originalExerciseId: raw.originalExerciseId }
+        : {}),
+      ...(typeof raw.plannedSets === 'number' && !Number.isNaN(raw.plannedSets)
+        ? { plannedSets: raw.plannedSets }
+        : {}),
+      ...(typeof raw.completedSets === 'number' && !Number.isNaN(raw.completedSets)
+        ? { completedSets: raw.completedSets }
+        : {}),
+      ...(typeof raw.plannedReps === 'string' ? { plannedReps: raw.plannedReps } : {}),
+      ...(typeof raw.actualCount === 'number' && !Number.isNaN(raw.actualCount)
+        ? { actualCount: raw.actualCount }
+        : {}),
+      ...(typeof raw.rpe === 'number' && !Number.isNaN(raw.rpe) ? { rpe: raw.rpe } : {}),
+      ...(safeQuality ? { executionQuality: safeQuality } : {}),
+      ...(typeof raw.painRating === 'number' && !Number.isNaN(raw.painRating)
+        ? { painRating: raw.painRating }
+        : {}),
+      ...(safePainRatingSource ? { painRatingSource: safePainRatingSource } : {}),
+      ...(safeLaterality ? { laterality: safeLaterality } : {}),
+      ...(cleanSets ? { sets: cleanSets } : {}),
+      ...(cleanPain ? { painEvents: cleanPain } : {}),
+      ...(typeof raw.isTimed === 'boolean' ? { isTimed: raw.isTimed } : {}),
+      ...(typeof raw.wasReplaced === 'boolean' ? { wasReplaced: raw.wasReplaced } : {}),
+      ...(typeof raw.activityType === 'string'
+        ? { activityType: raw.activityType as ActivityType }
+        : {}),
+      ...(typeof raw.primaryCategory === 'string'
+        ? { primaryCategory: raw.primaryCategory as BalanceCategory }
+        : {}),
+    };
+  });
+
+  return {
+    ...baseLog,
+    performedExercises,
+  };
+}
+
+// ============================================================================
+// Cursor-Paginated Session Read, Safe Diff-Delete & Resumable Stale Cleanup
+// ============================================================================
+
+export interface PaginatedReadResult<TDoc> {
+  docs: TDoc[];
+  complete: true;
+  pagesRead: number;
+}
+
+/**
+ * Exhaustive cursor-paginated reader for active session subcollections (`todaySets`,
+ * `todayExerciseFeedback`, `todayPainEvents`) and workout log detail subcollections.
+ *
+ * Guarantees:
+ * - Never returns a partial result set.
+ * - Propagates any page-read failure immediately so callers abort sync without diff-delete.
+ * - Throws `IncompleteSessionReadError` if `maxPages` is reached while pages are still full.
+ */
+export async function readAllPagesWithCursor<TDoc, TCursor>(
+  fetchPage: (
+    cursor: TCursor | null,
+    pageSize: number
+  ) => Promise<{ docs: TDoc[]; lastCursor: TCursor | null }>,
+  options?: {
+    pageSize?: number;
+    maxPages?: number;
+    collectionName?: string;
+  }
+): Promise<PaginatedReadResult<TDoc>> {
+  const pageSize = options?.pageSize ?? DEFAULT_SESSION_READ_PAGE_SIZE;
+  const maxPages = options?.maxPages ?? DEFAULT_SESSION_READ_MAX_PAGES;
+  const collectionName = options?.collectionName ?? 'subcollection';
+
+  const allDocs: TDoc[] = [];
+  let cursor: TCursor | null = null;
+  let pagesRead = 0;
+
+  while (true) {
+    const page = await fetchPage(cursor, pageSize);
+    pagesRead += 1;
+    allDocs.push(...page.docs);
+
+    if (page.docs.length < pageSize) {
+      return {
+        docs: allDocs,
+        complete: true,
+        pagesRead,
+      };
+    }
+
+    if (pagesRead >= maxPages || page.lastCursor === null) {
+      throw new IncompleteSessionReadError(collectionName, pagesRead);
+    }
+
+    cursor = page.lastCursor;
+  }
+}
+
+/**
+ * Computes diff-delete IDs ONLY when paginated read is explicitly confirmed complete.
+ */
+export function computeSafeDiffDeleteIds(
+  existingDocIds: string[],
+  desiredDocIds: Set<string>,
+  readComplete: boolean,
+  collectionName = 'subcollection'
+): string[] {
+  if (!readComplete) {
+    throw new IncompleteSessionReadError(
+      collectionName,
+      0,
+      `Refusing to compute diff-delete for ${collectionName} with incomplete read.`
+    );
+  }
+  return existingDocIds.filter(id => !desiredDocIds.has(id));
+}
+
+export interface StaleCleanupResult {
+  deletedCount: number;
+  pagesProcessed: number;
+  completedAllPages: boolean;
+}
+
+/**
+ * Resumable cursor-paginated stale cleanup for `todaySets`, `todayExerciseFeedback`,
+ * and `todayPainEvents` where `dateKey < currentZagrebDate`.
+ *
+ * Commits each page's deletions immediately so interruption leaves already-deleted pages
+ * clean and allows the next sync cycle to resume idempotently.
+ */
+export async function runPaginatedStaleCleanup<TDoc extends { id: string; dateKey: string }, TCursor>(params: {
+  currentZagrebDate: string;
+  fetchStalePage: (
+    cursor: TCursor | null,
+    pageSize: number
+  ) => Promise<{ docs: TDoc[]; lastCursor: TCursor | null }>;
+  deletePageDocs: (docs: TDoc[]) => Promise<void>;
+  pageSize?: number;
+  maxPages?: number;
+}): Promise<StaleCleanupResult> {
+  const pageSize = params.pageSize ?? DEFAULT_STALE_CLEANUP_PAGE_SIZE;
+  const maxPages = params.maxPages ?? DEFAULT_STALE_CLEANUP_MAX_PAGES;
+
+  let cursor: TCursor | null = null;
+  let deletedCount = 0;
+  let pagesProcessed = 0;
+
+  while (pagesProcessed < maxPages) {
+    const page = await params.fetchStalePage(cursor, pageSize);
+    if (page.docs.length === 0) {
+      return { deletedCount, pagesProcessed, completedAllPages: true };
+    }
+
+    // Defensive dateKey guard: never delete today's or future documents
+    const strictlyStale = page.docs.filter(
+      d => typeof d.dateKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d.dateKey) && d.dateKey < params.currentZagrebDate
+    );
+
+    if (strictlyStale.length > 0) {
+      await params.deletePageDocs(strictlyStale);
+      deletedCount += strictlyStale.length;
+    }
+
+    pagesProcessed += 1;
+
+    if (page.docs.length < pageSize || page.lastCursor === null) {
+      return { deletedCount, pagesProcessed, completedAllPages: true };
+    }
+
+    cursor = page.lastCursor;
+  }
+
+  return { deletedCount, pagesProcessed, completedAllPages: false };
+}
+
+export type DeleteTarget =
+  | { kind: 'painEvent'; docId: string }
+  | { kind: 'set'; docId: string }
+  | { kind: 'performedExercise'; docId: string }
+  | { kind: 'parentLog'; docId: string };
+
+/**
+ * Plans child-first deletion batches for a `WorkoutLog` and its 3 child subcollections:
+ * - Order is always: `painEvents` -> `sets` -> `performedExercises` -> `parentLog` (LAST).
+ * - If total operations <= 500, returns a single atomic batch.
+ * - If total operations > 500, chunks child deletions into batches of <= 450 ops and places
+ *   `parentLog` strictly in the final batch so parent is never deleted before its children.
+ */
+export function planWorkoutLogDeletionBatches(params: {
+  logId: string;
+  painEventDocIds: string[];
+  setDocIds: string[];
+  performedExerciseDocIds: string[];
+  chunkSize?: number;
+}): DeleteTarget[][] {
+  const chunkSize = params.chunkSize ?? MAX_FIRESTORE_BATCH_OPS;
+  const children: DeleteTarget[] = [
+    ...params.painEventDocIds.map((docId): DeleteTarget => ({ kind: 'painEvent', docId })),
+    ...params.setDocIds.map((docId): DeleteTarget => ({ kind: 'set', docId })),
+    ...params.performedExerciseDocIds.map((docId): DeleteTarget => ({ kind: 'performedExercise', docId })),
+  ];
+  const parent: DeleteTarget = { kind: 'parentLog', docId: params.logId };
+
+  if (children.length + 1 <= 500) {
+    return [[...children, parent]];
+  }
+
+  const batches: DeleteTarget[][] = [];
+  for (let i = 0; i < children.length; i += chunkSize) {
+    batches.push(children.slice(i, i + chunkSize));
+  }
+  const lastBatch = batches[batches.length - 1];
+  if (lastBatch && lastBatch.length + 1 <= 500) {
+    lastBatch.push(parent);
+  } else {
+    batches.push([parent]);
+  }
+  return batches;
+}
+
+export function chunkItems<T>(items: T[], size = MAX_FIRESTORE_BATCH_OPS): T[][] {
+  if (items.length === 0) return [];
+  const chunks: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    chunks.push(items.slice(i, i + size));
+  }
+  return chunks;
+}
+
+// Re-export sanitizer helpers used in tests
+export {
+  ALLOWED_BODY_LOCATIONS,
+  ALLOWED_BODY_SIDES,
+  ALLOWED_PAIN_ONSETS,
+  sanitizePerformedSetLoad,
+};

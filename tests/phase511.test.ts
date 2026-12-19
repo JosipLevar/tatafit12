@@ -28,7 +28,11 @@ import {
   sanitizePerformedSetRecords,
   sanitizeWorkoutLogForFirestore,
 } from '../src/utils/workoutLogSanitizer';
-import { sanitizeTodayStateForFirestore } from '../src/utils/cloudSync';
+import {
+  buildNormalizedTodayStateBundle,
+  reassembleTodayStateFromSubcollections,
+  sanitizeTodayStateForFirestore,
+} from '../src/utils/cloudSync';
 import {
   getLegacyExerciseFeedbackStorageKey,
   loadTodayState,
@@ -231,12 +235,16 @@ describe('Phase 5.1.1 – Fix 1: Integracija exerciseFeedback u TodayState i mig
       const reloaded = loadTodayState(dateKey, 'joza');
       assert.deepEqual(reloaded.exerciseFeedback?.legs_box_squat, fullFeedback);
 
-      // Cloud payload preserves all fields cleanly
+      // Cloud payload strips inline maps from root todayState and stores all feedback fields in normalized subcollections
       const cloudPayload = sanitizeTodayStateForFirestore(reloaded);
-      assert.deepEqual(
-        (cloudPayload.exerciseFeedback as Record<string, ExerciseExecutionFeedback>).legs_box_squat,
-        fullFeedback
-      );
+      assert.equal('exerciseFeedback' in cloudPayload, false);
+      const bundle = buildNormalizedTodayStateBundle(reloaded, 'uid_test_user');
+      const reassembled = reassembleTodayStateFromSubcollections(cloudPayload as Partial<TodayState>, {
+        sets: bundle.sets.map(s => s.data as unknown as Record<string, unknown>),
+        feedback: bundle.feedback.map(f => f.data as unknown as Record<string, unknown>),
+        painEvents: bundle.painEvents.map(p => p.data as unknown as Record<string, unknown>),
+      });
+      assert.deepEqual(reassembled?.exerciseFeedback?.legs_box_squat, fullFeedback);
 
       // Clearing feedback removes the entry cleanly
       const cleared = applyExerciseFeedbackToTodayState(reloaded, 'legs_box_squat', {});
@@ -446,27 +454,36 @@ describe('Phase 5.1.1 – Fix 2: Projekcija boli prema vremenu nastanka (onset)'
   });
 });
 
-describe('Phase 5.1.1 – Fix 3: Ojačana Firestore validacija i paritet sa sanitizerima', () => {
-  it('firestore.rules sadrži strukturne validatore za exerciseSets, exerciseFeedback, painEvents i performedExercises uz očuvanu kompatibilnost', () => {
+describe('Phase 5.1.1 – Fix 3: Ojačana Firestore validacija (Architecture 3B) i paritet sa sanitizerima', () => {
+  it('firestore.rules sadrži O(1) validatore za normalizirane subcollections uz očuvanu kompatibilnost i bez map.keys() indeksiranja', () => {
     const rules = fs.readFileSync(path.resolve('firestore.rules'), 'utf8');
 
-    // Structural validator functions present
+    // Architecture 3B O(1) subcollection validator functions present (no map.keys() indexing)
     assert.equal(rules.includes('function isValidPerformedSetLoad(load)'), true);
-    assert.equal(rules.includes('function isValidPerformedSetRecord(s)'), true);
-    assert.equal(rules.includes('function isValidPerformedSetList(sets)'), true);
     assert.equal(rules.includes('function isValidBodyLocation(loc)'), true);
-    assert.equal(rules.includes('function isValidExercisePainEvent(e)'), true);
-    assert.equal(rules.includes('function isValidExercisePainEventList(events)'), true);
-    assert.equal(rules.includes('function isValidExerciseFeedbackEntry(fb)'), true);
-    assert.equal(rules.includes('function isValidExerciseSetsMap(m)'), true);
-    assert.equal(rules.includes('function isValidExerciseFeedbackMap(m)'), true);
-    assert.equal(rules.includes('function isValidPerformedExerciseRecord(item)'), true);
-    assert.equal(rules.includes('function isValidPerformedExerciseList(items)'), true);
+    assert.equal(rules.includes('function isValidSetMetricFields(data)'), true);
+    assert.equal(rules.includes('function isValidPainEventFields(data)'), true);
+    assert.equal(rules.includes('function isValidTodaySetDoc(data)'), true);
+    assert.equal(rules.includes('function isValidTodayFeedbackDoc(data)'), true);
+    assert.equal(rules.includes('function isValidTodayPainEventDoc(data)'), true);
+    assert.equal(rules.includes('function isValidWorkoutPerformedExerciseDoc(data, logId)'), true);
+    assert.equal(rules.includes('function isValidWorkoutSetDoc(data, logId)'), true);
+    assert.equal(rules.includes('function isValidWorkoutPainEventDoc(data, logId)'), true);
+    assert.equal(rules.includes('function isValidCanonicalWorkoutId(wid)'), true);
+    assert.equal(rules.includes('function isValidSessionIdentity(data)'), true);
 
-    // Wired into TodayState & WorkoutLog with optional guards (backward compatibility with old documents)
-    assert.equal(rules.includes("(!('exerciseSets' in ts) || isValidExerciseSetsMap(ts.exerciseSets))"), true);
-    assert.equal(rules.includes("(!('exerciseFeedback' in ts) || isValidExerciseFeedbackMap(ts.exerciseFeedback))"), true);
-    assert.equal(rules.includes("(!('performedExercises' in data) || isValidPerformedExerciseList(data.performedExercises))"), true);
+    // No positional indexing of map.keys() anywhere in firestore.rules
+    assert.equal(rules.includes('keys['), false);
+    assert.equal(rules.includes('isValidExerciseSetsEntries'), false);
+    assert.equal(rules.includes('isValidExerciseFeedbackEntries'), false);
+
+    // All 6 normalized subcollection match blocks exist
+    assert.equal(rules.includes('match /todaySets/{docId}'), true);
+    assert.equal(rules.includes('match /todayExerciseFeedback/{docId}'), true);
+    assert.equal(rules.includes('match /todayPainEvents/{docId}'), true);
+    assert.equal(rules.includes('match /performedExercises/{docId}'), true);
+    assert.equal(rules.includes('match /sets/{docId}'), true);
+    assert.equal(rules.includes('match /painEvents/{docId}'), true);
 
     // Every allowlisted enum value in sanitizer is mirrored in firestore.rules
     for (const loc of ALLOWED_BODY_LOCATIONS) {
@@ -485,11 +502,11 @@ describe('Phase 5.1.1 – Fix 3: Ojačana Firestore validacija i paritet sa sani
       assert.equal(rules.includes(`'${loadType}'`), true, `Missing LoadType in firestore.rules: ${loadType}`);
     }
 
-    // Critical structural limits enforced in rules
-    assert.equal(rules.includes('sets.size() <= 30'), true);
-    assert.equal(rules.includes('events.size() <= 20'), true);
-    assert.equal(rules.includes('m.size() <= 60'), true);
-    assert.equal(rules.includes('e.intensity >= 0 && e.intensity <= 10'), true);
+    // Critical structural limits enforced in O(1) rules
+    assert.equal(rules.includes('data.setNumber >= 1 && data.setNumber <= 30'), true);
+    assert.equal(rules.includes('data.eventIndex >= 0 && data.eventIndex <= 19'), true);
+    assert.equal(rules.includes('data.orderIndex >= 0 && data.orderIndex <= 29'), true);
+    assert.equal(rules.includes('data.intensity >= 0 && data.intensity <= 10'), true);
   });
 
   it('sanitizeri osiguravaju 100% paritet s Firestore ograničenjima (granice serija, boli, rasponi i stari dokumenti)', () => {

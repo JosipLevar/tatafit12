@@ -683,9 +683,10 @@ describe('Phase 5.1 – Očuvanje serija (zatvaranje/otvaranje), multi-device me
     assert.equal(scopedState.exerciseFeedback?.stale_other_ex, undefined);
 
     const firestorePayload = sanitizeTodayStateForFirestore(scopedState);
-    assert.ok(firestorePayload.exerciseSets);
-    assert.ok(firestorePayload.exerciseFeedback);
+    assert.equal('exerciseSets' in firestorePayload, false);
+    assert.equal('exerciseFeedback' in firestorePayload, false);
     assert.equal(firestorePayload.sessionStartedAt, '2026-12-18T08:30:00.000Z');
+    assert.equal(firestorePayload.workoutId, workout.id);
 
     // Switching to another workout clears sets, feedback, and sessionStartedAt
     const otherWorkout = makeSampleWorkout({ id: 'workout_strength_b_2026-12-18', type: 'strength_b' });
