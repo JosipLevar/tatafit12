@@ -296,6 +296,51 @@ export interface TodayState {
   warmupCompleted?: boolean;
 }
 
+export function getLegacyExerciseFeedbackStorageKey(
+  profileId: ProfileId,
+  dateKey: string
+): string {
+  return `tatafit_${profileId}_ex_feedback_${dateKey}`;
+}
+
+function loadLegacyExerciseFeedbackForMigration(
+  profileId: ProfileId,
+  dateKey: string
+): Record<string, ExerciseExecutionFeedback> {
+  try {
+    const raw = localStorage.getItem(getLegacyExerciseFeedbackStorageKey(profileId, dateKey));
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return sanitizeExerciseFeedbackMap(parsed);
+  } catch {
+    return {};
+  }
+}
+
+function mergeMigratedExerciseFeedback(
+  legacyFeedback: Record<string, ExerciseExecutionFeedback>,
+  existingTodayFeedback: Record<string, ExerciseExecutionFeedback>
+): Record<string, ExerciseExecutionFeedback> {
+  const merged: Record<string, ExerciseExecutionFeedback> = { ...legacyFeedback };
+  for (const [exId, existing] of Object.entries(existingTodayFeedback)) {
+    const legacy = merged[exId];
+    if (!legacy) {
+      merged[exId] = existing;
+    } else {
+      merged[exId] = {
+        ...legacy,
+        ...existing,
+        ...(existing.painEvents !== undefined
+          ? { painEvents: existing.painEvents }
+          : legacy.painEvents !== undefined
+            ? { painEvents: legacy.painEvents }
+            : {}),
+      };
+    }
+  }
+  return merged;
+}
+
 export function loadTodayState(
   dateKey: string = getZagrebDateString(),
   profileId: ProfileId = 'joza'
@@ -316,35 +361,61 @@ export function loadTodayState(
   };
   try {
     const keys = getProfileKeys(profileId);
+    const legacyFeedback = loadLegacyExerciseFeedbackForMigration(profileId, dateKey);
+    const hasLegacyFeedback = Object.keys(legacyFeedback).length > 0;
+
     const raw = localStorage.getItem(keys.DAY_EXERCISES_STATE);
-    if (!raw) {
-      return emptyState;
+    let baseState: TodayState = emptyState;
+    if (raw) {
+      const parsed: TodayState = JSON.parse(raw);
+      if (parsed.dateKey === dateKey) {
+        const sessionStartedAt =
+          typeof parsed.sessionStartedAt === 'string' &&
+          parsed.sessionStartedAt.trim().length >= 10 &&
+          parsed.sessionStartedAt.trim().length <= 40
+            ? parsed.sessionStartedAt.trim()
+            : null;
+        baseState = {
+          ...emptyState,
+          ...parsed,
+          workoutId: parsed.workoutId ?? null,
+          completedExerciseIds: Array.isArray(parsed.completedExerciseIds)
+            ? parsed.completedExerciseIds
+            : [],
+          skippedExerciseIds: Array.isArray(parsed.skippedExerciseIds)
+            ? parsed.skippedExerciseIds
+            : [],
+          exerciseReps: parsed.exerciseReps || {},
+          exerciseReplacements: parsed.exerciseReplacements || {},
+          exerciseSets: sanitizeExerciseSetsMap(parsed.exerciseSets),
+          exerciseFeedback: sanitizeExerciseFeedbackMap(parsed.exerciseFeedback),
+          sessionStartedAt,
+          customWorkoutSwap: parsed.customWorkoutSwap || null,
+          customAiWorkout: parsed.customAiWorkout || null,
+          warmupCompleted: Boolean(parsed.warmupCompleted),
+        };
+      }
     }
-    const parsed: TodayState = JSON.parse(raw);
-    if (parsed.dateKey !== dateKey) {
-      return emptyState;
+
+    if (hasLegacyFeedback) {
+      const migratedFeedback = mergeMigratedExerciseFeedback(
+        legacyFeedback,
+        baseState.exerciseFeedback || {}
+      );
+      const migratedState: TodayState = {
+        ...baseState,
+        exerciseFeedback: migratedFeedback,
+      };
+      try {
+        localStorage.setItem(keys.DAY_EXERCISES_STATE, JSON.stringify(migratedState));
+        localStorage.removeItem(getLegacyExerciseFeedbackStorageKey(profileId, dateKey));
+      } catch {
+        // Ignore storage write errors during best-effort migration
+      }
+      return migratedState;
     }
-    const sessionStartedAt =
-      typeof parsed.sessionStartedAt === 'string' &&
-      parsed.sessionStartedAt.trim().length >= 10 &&
-      parsed.sessionStartedAt.trim().length <= 40
-        ? parsed.sessionStartedAt.trim()
-        : null;
-    return {
-      ...emptyState,
-      ...parsed,
-      workoutId: parsed.workoutId ?? null,
-      completedExerciseIds: Array.isArray(parsed.completedExerciseIds) ? parsed.completedExerciseIds : [],
-      skippedExerciseIds: Array.isArray(parsed.skippedExerciseIds) ? parsed.skippedExerciseIds : [],
-      exerciseReps: parsed.exerciseReps || {},
-      exerciseReplacements: parsed.exerciseReplacements || {},
-      exerciseSets: sanitizeExerciseSetsMap(parsed.exerciseSets),
-      exerciseFeedback: sanitizeExerciseFeedbackMap(parsed.exerciseFeedback),
-      sessionStartedAt,
-      customWorkoutSwap: parsed.customWorkoutSwap || null,
-      customAiWorkout: parsed.customAiWorkout || null,
-      warmupCompleted: Boolean(parsed.warmupCompleted),
-    };
+
+    return baseState;
   } catch {
     return emptyState;
   }

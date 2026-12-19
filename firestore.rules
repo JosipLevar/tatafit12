@@ -139,6 +139,222 @@ service cloud.firestore {
         && (!('lastSkippedDate' in prog) || prog.lastSkippedDate == null || (prog.lastSkippedDate is string && prog.lastSkippedDate.size() == 10));
     }
 
+    function isValidExerciseKey(k) {
+      return k is string && k.size() >= 1 && k.size() <= 120;
+    }
+
+    function isValidPerformedSetLoad(load) {
+      return load is map
+        && load.keys().hasAll(['type'])
+        && load.keys().hasOnly(['type', 'valueKg', 'label'])
+        && load.type is string
+        && load.type in ['bodyweight', 'band', 'weight_kg', 'assisted']
+        && (!('valueKg' in load) || (load.valueKg is number && load.valueKg >= 0 && load.valueKg <= 500))
+        && (!('label' in load) || (load.label is string && load.label.size() >= 1 && load.label.size() <= 60));
+    }
+
+    function isValidPerformedSetRecord(s) {
+      return s is map
+        && s.keys().hasAll(['setNumber', 'status'])
+        && s.keys().hasOnly([
+          'setNumber',
+          'status',
+          'reps',
+          'durationSeconds',
+          'leftReps',
+          'rightReps',
+          'leftDurationSeconds',
+          'rightDurationSeconds',
+          'rir',
+          'load',
+          'completedAt'
+        ])
+        && s.setNumber is int && s.setNumber >= 1 && s.setNumber <= 50
+        && s.status is string && s.status in ['pending', 'completed', 'partial', 'skipped']
+        && (!('reps' in s) || (s.reps is int && s.reps >= 0 && s.reps <= 10000))
+        && (!('durationSeconds' in s) || (s.durationSeconds is int && s.durationSeconds >= 0 && s.durationSeconds <= 86400))
+        && (!('leftReps' in s) || (s.leftReps is int && s.leftReps >= 0 && s.leftReps <= 10000))
+        && (!('rightReps' in s) || (s.rightReps is int && s.rightReps >= 0 && s.rightReps <= 10000))
+        && (!('leftDurationSeconds' in s) || (s.leftDurationSeconds is int && s.leftDurationSeconds >= 0 && s.leftDurationSeconds <= 86400))
+        && (!('rightDurationSeconds' in s) || (s.rightDurationSeconds is int && s.rightDurationSeconds >= 0 && s.rightDurationSeconds <= 86400))
+        && (!('rir' in s) || (s.rir is number && s.rir >= 0 && s.rir <= 10))
+        && (!('load' in s) || isValidPerformedSetLoad(s.load))
+        && (!('completedAt' in s) || (s.completedAt is string && s.completedAt.size() >= 10 && s.completedAt.size() <= 40));
+    }
+
+    function isValidPerformedSetList(sets) {
+      return sets is list
+        && sets.size() <= 30
+        && (
+          sets.size() == 0
+          || (
+            isValidPerformedSetRecord(sets[0])
+            && (sets.size() <= 1 || isValidPerformedSetRecord(sets[1]))
+            && (sets.size() <= 2 || isValidPerformedSetRecord(sets[sets.size() - 1]))
+          )
+        );
+    }
+
+    function isValidBodyLocation(loc) {
+      return loc is string
+        && loc in [
+          'neck_cervical',
+          'upper_back_thoracic',
+          'lower_back_lumbar',
+          'si_joint_pelvis',
+          'hip',
+          'groin_adductor',
+          'glute_piriformis',
+          'knee',
+          'hamstring',
+          'quad',
+          'calf_achilles',
+          'ankle_foot',
+          'shoulder',
+          'elbow',
+          'wrist_hand'
+        ];
+    }
+
+    function isValidExercisePainEvent(e) {
+      return e is map
+        && e.keys().hasAll(['location', 'side', 'intensity', 'onset'])
+        && e.keys().hasOnly(['location', 'side', 'intensity', 'onset', 'setNumber', 'note'])
+        && isValidBodyLocation(e.location)
+        && e.side is string && e.side in ['left', 'right', 'bilateral', 'midline']
+        && e.intensity is number && e.intensity >= 0 && e.intensity <= 10
+        && e.onset is string && e.onset in ['before_exercise', 'during_exercise', 'after_exercise']
+        && (!('setNumber' in e) || (e.setNumber is int && e.setNumber >= 1 && e.setNumber <= 50))
+        && (!('note' in e) || (e.note is string && e.note.size() >= 1 && e.note.size() <= 200));
+    }
+
+    function isValidExercisePainEventList(events) {
+      return events is list
+        && events.size() <= 20
+        && (
+          events.size() == 0
+          || (
+            isValidExercisePainEvent(events[0])
+            && (events.size() <= 1 || isValidExercisePainEvent(events[1]))
+            && (events.size() <= 2 || isValidExercisePainEvent(events[events.size() - 1]))
+          )
+        );
+    }
+
+    function isValidExerciseFeedbackEntry(fb) {
+      return fb is map
+        && fb.keys().hasOnly([
+          'rpe',
+          'executionQuality',
+          'painRating',
+          'painEvents',
+          'explicitPainFreeConfirmed',
+          'updatedAt'
+        ])
+        && (!('rpe' in fb) || (fb.rpe is number && fb.rpe >= 1 && fb.rpe <= 10))
+        && (!('executionQuality' in fb) || (fb.executionQuality is string && fb.executionQuality in ['clean', 'solid', 'compromised']))
+        && (!('painRating' in fb) || (fb.painRating is int && fb.painRating >= 1 && fb.painRating <= 5))
+        && (!('painEvents' in fb) || isValidExercisePainEventList(fb.painEvents))
+        && (!('explicitPainFreeConfirmed' in fb) || fb.explicitPainFreeConfirmed is bool)
+        && (!('updatedAt' in fb) || (fb.updatedAt is string && fb.updatedAt.size() >= 10 && fb.updatedAt.size() <= 40));
+    }
+
+    function isValidExerciseSetsEntry(m, k) {
+      return isValidExerciseKey(k) && isValidPerformedSetList(m[k]);
+    }
+
+    function isValidExerciseSetsEntries(m, keys) {
+      return keys.size() == 0
+        || (
+          isValidExerciseSetsEntry(m, keys[0])
+          && (keys.size() <= 1 || isValidExerciseSetsEntry(m, keys[1]))
+          && (keys.size() <= 2 || isValidExerciseSetsEntry(m, keys[keys.size() - 1]))
+        );
+    }
+
+    function isValidExerciseSetsMap(m) {
+      return m is map
+        && m.size() <= 60
+        && isValidExerciseSetsEntries(m, m.keys());
+    }
+
+    function isValidExerciseFeedbackMapEntry(m, k) {
+      return isValidExerciseKey(k) && isValidExerciseFeedbackEntry(m[k]);
+    }
+
+    function isValidExerciseFeedbackEntries(m, keys) {
+      return keys.size() == 0
+        || (
+          isValidExerciseFeedbackMapEntry(m, keys[0])
+          && (keys.size() <= 1 || isValidExerciseFeedbackMapEntry(m, keys[1]))
+          && (keys.size() <= 2 || isValidExerciseFeedbackMapEntry(m, keys[keys.size() - 1]))
+        );
+    }
+
+    function isValidExerciseFeedbackMap(m) {
+      return m is map
+        && m.size() <= 60
+        && isValidExerciseFeedbackEntries(m, m.keys());
+    }
+
+    function isValidPerformedExerciseRecord(item) {
+      return item is map
+        && item.keys().hasAll(['exerciseId', 'name', 'status'])
+        && item.keys().hasOnly([
+          'exerciseId',
+          'originalExerciseId',
+          'name',
+          'status',
+          'plannedSets',
+          'completedSets',
+          'plannedReps',
+          'actualCount',
+          'rpe',
+          'executionQuality',
+          'painRating',
+          'painRatingSource',
+          'laterality',
+          'sets',
+          'painEvents',
+          'isTimed',
+          'wasReplaced',
+          'activityType',
+          'primaryCategory'
+        ])
+        && item.exerciseId is string && item.exerciseId.size() <= 120
+        && (!('originalExerciseId' in item) || (item.originalExerciseId is string && item.originalExerciseId.size() <= 120))
+        && item.name is string && item.name.size() <= 140
+        && item.status is string && item.status in ['completed', 'skipped', 'replaced', 'unconfirmed']
+        && (!('plannedSets' in item) || (item.plannedSets is number && item.plannedSets >= 0 && item.plannedSets <= 50))
+        && (!('completedSets' in item) || (item.completedSets is number && item.completedSets >= 0 && item.completedSets <= 50))
+        && (!('plannedReps' in item) || (item.plannedReps is string && item.plannedReps.size() <= 80))
+        && (!('actualCount' in item) || (item.actualCount is number && item.actualCount >= 0 && item.actualCount <= 100000))
+        && (!('rpe' in item) || (item.rpe is number && item.rpe >= 1 && item.rpe <= 10))
+        && (!('executionQuality' in item) || (item.executionQuality is string && item.executionQuality in ['clean', 'solid', 'compromised']))
+        && (!('painRating' in item) || (item.painRating is number && item.painRating >= 1 && item.painRating <= 5))
+        && (!('painRatingSource' in item) || (item.painRatingSource is string && item.painRatingSource in ['explicit_legacy', 'projected_from_pain_events']))
+        && (!('laterality' in item) || (item.laterality is string && item.laterality in ['bilateral', 'unilateral']))
+        && (!('sets' in item) || isValidPerformedSetList(item.sets))
+        && (!('painEvents' in item) || isValidExercisePainEventList(item.painEvents))
+        && (!('isTimed' in item) || item.isTimed is bool)
+        && (!('wasReplaced' in item) || item.wasReplaced is bool)
+        && (!('activityType' in item) || (item.activityType is string && item.activityType.size() <= 24))
+        && (!('primaryCategory' in item) || (item.primaryCategory is string && item.primaryCategory.size() <= 40));
+    }
+
+    function isValidPerformedExerciseList(items) {
+      return items is list
+        && items.size() <= 30
+        && (
+          items.size() == 0
+          || (
+            isValidPerformedExerciseRecord(items[0])
+            && (items.size() <= 1 || isValidPerformedExerciseRecord(items[1]))
+            && (items.size() <= 2 || isValidPerformedExerciseRecord(items[items.size() - 1]))
+          )
+        );
+    }
+
     function isValidTodayState(ts) {
       return ts is map
         && ts.keys().hasAll(['dateKey', 'completedExerciseIds', 'exerciseReps'])
@@ -164,8 +380,8 @@ service cloud.firestore {
         && (!('skippedExerciseIds' in ts) || isBoundedStringList(ts.skippedExerciseIds, 60))
         && ts.exerciseReps is map && ts.exerciseReps.size() <= 60
         && (!('exerciseReplacements' in ts) || (ts.exerciseReplacements is map && ts.exerciseReplacements.size() <= 30))
-        && (!('exerciseSets' in ts) || (ts.exerciseSets is map && ts.exerciseSets.size() <= 60))
-        && (!('exerciseFeedback' in ts) || (ts.exerciseFeedback is map && ts.exerciseFeedback.size() <= 60))
+        && (!('exerciseSets' in ts) || isValidExerciseSetsMap(ts.exerciseSets))
+        && (!('exerciseFeedback' in ts) || isValidExerciseFeedbackMap(ts.exerciseFeedback))
         && (!('sessionStartedAt' in ts) || ts.sessionStartedAt == null || (ts.sessionStartedAt is string && ts.sessionStartedAt.size() >= 10 && ts.sessionStartedAt.size() <= 40))
         && (!('customWorkoutSwap' in ts) || ts.customWorkoutSwap == null || (ts.customWorkoutSwap is string && ts.customWorkoutSwap.size() <= 40))
         && (!('customAiWorkout' in ts) || ts.customAiWorkout == null || (ts.customAiWorkout is map && ts.customAiWorkout.size() <= 20))
@@ -344,7 +560,7 @@ service cloud.firestore {
         && (!('plannedType' in data) || isValidWorkoutType(data.plannedType))
         && (!('plannedExerciseIds' in data) || isBoundedStringList(data.plannedExerciseIds, 60))
         && (!('skippedExerciseIds' in data) || isBoundedStringList(data.skippedExerciseIds, 60))
-        && (!('performedExercises' in data) || (data.performedExercises is list && data.performedExercises.size() <= 30 && (data.performedExercises.size() == 0 || data.performedExercises[0] is map)))
+        && (!('performedExercises' in data) || isValidPerformedExerciseList(data.performedExercises))
         && (!('replacedExercises' in data) || (data.replacedExercises is list && data.replacedExercises.size() <= 20 && (data.replacedExercises.size() == 0 || data.replacedExercises[0] is map)))
         && (!('sessionConfirmedWithoutExerciseTracking' in data) || data.sessionConfirmedWithoutExerciseTracking is bool)
         && data.createdAt is timestamp

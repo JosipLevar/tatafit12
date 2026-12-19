@@ -384,21 +384,27 @@ export function projectPainIntensityToLegacyScale(intensity: number): number | u
  * Projects structured 0–10 `ExercisePainEvent[]` (and optional explicit pain-free confirmation)
  * to the legacy 1–5 `painRating` scale WITHOUT modifying raw `painEvents`.
  *
- * Critical Integrity Rule:
- * - Absence of pain records (`undefined` or `[]`) NEVER implies pain-free status and returns `undefined`.
- * - Only returns `1` when either an explicit `intensity === 0` event was recorded or `explicitPainFreeConfirmed === true`.
+ * Critical Integrity & Onset Rules (Phase 5.1.1):
+ * - `before_exercise` events represent pre-existing baseline state and MUST NOT be projected as
+ *   exercise-induced pain (raw `before_exercise` events remain preserved losslessly in `painEvents`).
+ * - Only `during_exercise` and `after_exercise` events contribute to the legacy 1–5 projection.
+ * - Absence of exercise-induced pain records (`undefined`, `[]`, or `before_exercise`-only) NEVER
+ *   fabricates a value and returns `undefined` unless `explicitPainFreeConfirmed === true`.
+ * - Returns `1` ONLY when either an exercise-induced event explicitly records `intensity === 0`
+ *   (with no higher `during_exercise`/`after_exercise` intensity) or `explicitPainFreeConfirmed === true`.
  */
 export function projectPainEventsToLegacyPainRating(
   painEvents?: ExercisePainEvent[],
   explicitPainFreeConfirmed?: boolean
 ): number | undefined {
   if (Array.isArray(painEvents) && painEvents.length > 0) {
-    const validIntensities = painEvents
-      .map(e => e?.intensity)
+    const exerciseInducedIntensities = painEvents
+      .filter(e => e?.onset === 'during_exercise' || e?.onset === 'after_exercise')
+      .map(e => e.intensity)
       .filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 10);
 
-    if (validIntensities.length > 0) {
-      const maxIntensity = Math.max(...validIntensities);
+    if (exerciseInducedIntensities.length > 0) {
+      const maxIntensity = Math.max(...exerciseInducedIntensities);
       return projectPainIntensityToLegacyScale(maxIntensity);
     }
   }

@@ -52,6 +52,7 @@ import { generateDailyWorkout, getAdaptiveDailyPlan } from './utils/dailyWorkout
 import { adaptWorkoutForOwnedEquipment } from './utils/trainingQueueEngine';
 import { applyTransparentProgressionToWorkout } from './utils/exerciseProgression';
 import {
+  applyExerciseFeedbackToTodayState,
   buildReliableWorkoutLog,
   getEffectiveWorkoutExercises,
   scopeTodayStateToWorkout,
@@ -127,41 +128,6 @@ function postProfileData(
   }).catch(e => console.warn('Sync error:', e));
 }
 
-function getExerciseFeedbackStorageKey(profileId: ProfileId, dateKey: string): string {
-  return `tatafit_${profileId}_ex_feedback_${dateKey}`;
-}
-
-function loadLocalExerciseFeedback(
-  profileId: ProfileId,
-  dateKey: string
-): Record<string, ExerciseExecutionFeedback> {
-  try {
-    const raw = localStorage.getItem(getExerciseFeedbackStorageKey(profileId, dateKey));
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-
-function saveLocalExerciseFeedback(
-  profileId: ProfileId,
-  dateKey: string,
-  feedback: Record<string, ExerciseExecutionFeedback>
-) {
-  try {
-    const key = getExerciseFeedbackStorageKey(profileId, dateKey);
-    if (Object.keys(feedback).length === 0) {
-      localStorage.removeItem(key);
-    } else {
-      localStorage.setItem(key, JSON.stringify(feedback));
-    }
-  } catch {
-    // Ignore storage quota errors
-  }
-}
-
 export default function App() {
   const [activeProfileId, setActiveProfileId] = useState<ProfileId | null>(() => getActiveProfileId());
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
@@ -233,9 +199,7 @@ function TataFitDashboard({
   const [customWorkoutSwap, setCustomWorkoutSwap] = useState<WorkoutType | null>(todayState.customWorkoutSwap || null);
   const [customAiWorkout, setCustomAiWorkout] = useState<DailyWorkout | null>(todayState.customAiWorkout || null);
   const [exerciseReplacements, setExerciseReplacements] = useState<Record<string, ExerciseItem>>(todayState.exerciseReplacements || {});
-  const [exerciseFeedback, setExerciseFeedback] = useState<Record<string, ExerciseExecutionFeedback>>(() =>
-    loadLocalExerciseFeedback(profileId, currentDateStr)
-  );
+  const exerciseFeedback: Record<string, ExerciseExecutionFeedback> = todayState.exerciseFeedback || {};
   const [tataWorkoutMode, setTataWorkoutMode] = useState<TataWorkoutMode>(
     progression.preferences.activeTataMode || 'standard'
   );
@@ -423,6 +387,7 @@ function TataFitDashboard({
         setCurrentDateStr(freshDate);
         setHasDismissedReadinessPrompt(false);
         const freshState = loadTodayState(freshDate, profileId);
+        todayStateRef.current = freshState;
         setTodayState(freshState);
         setCustomWorkoutSwap(freshState.customWorkoutSwap || null);
         setCustomAiWorkout(freshState.customAiWorkout || null);
@@ -650,6 +615,9 @@ function TataFitDashboard({
       skippedExerciseIds: [],
       exerciseReps: {},
       exerciseReplacements: {},
+      exerciseSets: {},
+      exerciseFeedback: {},
+      sessionStartedAt: null,
       customWorkoutSwap: type,
       customAiWorkout: null,
       warmupCompleted: false,
@@ -677,6 +645,9 @@ function TataFitDashboard({
       skippedExerciseIds: [],
       exerciseReps: {},
       exerciseReplacements: {},
+      exerciseSets: {},
+      exerciseFeedback: {},
+      sessionStartedAt: null,
       customWorkoutSwap: null,
       customAiWorkout: datedWorkout,
       warmupCompleted: false,
@@ -699,6 +670,9 @@ function TataFitDashboard({
       skippedExerciseIds: [],
       exerciseReps: {},
       exerciseReplacements: {},
+      exerciseSets: {},
+      exerciseFeedback: {},
+      sessionStartedAt: null,
       customWorkoutSwap: null,
       customAiWorkout: null,
       warmupCompleted: false,
@@ -875,6 +849,9 @@ function TataFitDashboard({
       skippedExerciseIds: [],
       exerciseReps: {},
       exerciseReplacements: {},
+      exerciseSets: {},
+      exerciseFeedback: {},
+      sessionStartedAt: null,
       customWorkoutSwap: null,
       customAiWorkout: null,
       warmupCompleted: false,
@@ -884,8 +861,6 @@ function TataFitDashboard({
     setCustomWorkoutSwap(null);
     setCustomAiWorkout(null);
     setExerciseReplacements({});
-    setExerciseFeedback({});
-    saveLocalExerciseFeedback(profileId, currentDateStr, {});
     saveTodayState(freshTodayState, profileId);
 
     postProfileData(profileId, {
@@ -953,41 +928,6 @@ function TataFitDashboard({
 
   const displayedWorkout = getActiveWorkout(plannedBaseWorkout);
 
-  // Reload local per-exercise feedback when date or profile changes
-  useEffect(() => {
-    setExerciseFeedback(loadLocalExerciseFeedback(profileId, currentDateStr));
-  }, [profileId, currentDateStr]);
-
-  const handleUpdateExerciseFeedback = useCallback(
-    (exId: string, nextEntry: ExerciseExecutionFeedback) => {
-      setExerciseFeedback(prev => {
-        const cleaned: ExerciseExecutionFeedback = {};
-        if (typeof nextEntry.rpe === 'number' && Number.isFinite(nextEntry.rpe)) {
-          cleaned.rpe = nextEntry.rpe;
-        }
-        if (
-          nextEntry.executionQuality === 'clean' ||
-          nextEntry.executionQuality === 'solid' ||
-          nextEntry.executionQuality === 'compromised'
-        ) {
-          cleaned.executionQuality = nextEntry.executionQuality;
-        }
-        if (typeof nextEntry.painRating === 'number' && Number.isFinite(nextEntry.painRating)) {
-          cleaned.painRating = nextEntry.painRating;
-        }
-        const nextMap = { ...prev };
-        if (Object.keys(cleaned).length === 0) {
-          delete nextMap[exId];
-        } else {
-          nextMap[exId] = cleaned;
-        }
-        saveLocalExerciseFeedback(profileId, currentDateStr, nextMap);
-        return nextMap;
-      });
-    },
-    [profileId, currentDateStr]
-  );
-
   // Guard: keep TodayState strictly bound to the active displayedWorkout.id and strip any stale foreign IDs
   // (prevents 25.11.2026 anomaly where IDs from a previous workout bled into a newly generated workout)
   useEffect(() => {
@@ -1004,8 +944,6 @@ function TataFitDashboard({
       setTodayState(scopedState);
       saveTodayState(scopedState, profileId);
       if (didStripStaleIds) {
-        setExerciseFeedback({});
-        saveLocalExerciseFeedback(profileId, currentDateStr, {});
         scheduleCloudProfileSave(progression, scopedState);
       }
     }
@@ -1036,6 +974,18 @@ function TataFitDashboard({
     setTodayState(boundNext);
     saveTodayState(boundNext, profileId);
     scheduleCloudProfileSave(progression, boundNext);
+  };
+
+  const handleUpdateExerciseFeedback = (
+    exId: string,
+    nextEntry: ExerciseExecutionFeedback
+  ) => {
+    const updated = applyExerciseFeedbackToTodayState(
+      todayStateRef.current,
+      exId,
+      nextEntry
+    );
+    commitTodayState(updated);
   };
 
   const handleToggleExercise = (exId: string) => {
@@ -1222,7 +1172,7 @@ function TataFitDashboard({
       durationMinutes: targetDuration,
       extras,
       existingCompletedLog: existingLogForDate,
-      exerciseFeedback: isRetroactiveDate ? undefined : exerciseFeedback,
+      exerciseFeedback: isRetroactiveDate ? undefined : todayStateRef.current.exerciseFeedback,
       sessionConfirmedWithoutExerciseTracking:
         extras?.sessionConfirmedWithoutExerciseTracking === true,
     });
@@ -1250,12 +1200,13 @@ function TataFitDashboard({
           skippedExerciseIds: [],
           exerciseReps: {},
           exerciseReplacements: {},
+          exerciseSets: {},
+          exerciseFeedback: {},
+          sessionStartedAt: null,
         };
         todayStateRef.current = nextTodayState;
         setTodayState(nextTodayState);
         setExerciseReplacements({});
-        setExerciseFeedback({});
-        saveLocalExerciseFeedback(profileId, currentDateStr, {});
         saveTodayState(nextTodayState, profileId);
       }
     }

@@ -221,6 +221,42 @@ export function scopeTodayStateToWorkout(
   };
 }
 
+/**
+ * Pure helper that updates `todayState.exerciseFeedback[exId]` while preserving all valid fields
+ * (`rpe`, `executionQuality`, `painRating`, `painEvents`, `explicitPainFreeConfirmed`, `updatedAt`).
+ * Removes the entry cleanly when all feedback fields are cleared.
+ */
+export function applyExerciseFeedbackToTodayState(
+  state: TodayState,
+  exId: string,
+  nextEntry: ExerciseExecutionFeedback,
+  nowIso?: string
+): TodayState {
+  const sanitizedWithoutTimestamp = sanitizeExerciseExecutionFeedback(nextEntry);
+  const nextMap: Record<string, ExerciseExecutionFeedback> = {
+    ...(state.exerciseFeedback || {}),
+  };
+
+  if (!sanitizedWithoutTimestamp) {
+    delete nextMap[exId];
+  } else {
+    const withTimestamp = sanitizeExerciseExecutionFeedback({
+      ...sanitizedWithoutTimestamp,
+      updatedAt: sanitizedWithoutTimestamp.updatedAt || nowIso || new Date().toISOString(),
+    });
+    if (withTimestamp) {
+      nextMap[exId] = withTimestamp;
+    } else {
+      delete nextMap[exId];
+    }
+  }
+
+  return {
+    ...state,
+    exerciseFeedback: nextMap,
+  };
+}
+
 export interface ReliableLogExtras {
   rpe?: number;
   actualDurationMinutes?: number;
@@ -826,6 +862,12 @@ function mergeExerciseFeedbackMaps(
     const latestUpdatedAt =
       lTs && rTs ? (rTs >= lTs ? rTs : lTs) : lTs || rTs || undefined;
 
+    const hasExerciseInducedPain = mergedPainEvents.some(
+      ev =>
+        (ev.onset === 'during_exercise' || ev.onset === 'after_exercise') &&
+        ev.intensity > 0
+    );
+
     const combined: ExerciseExecutionFeedback = {
       ...(primary.rpe !== undefined
         ? { rpe: primary.rpe }
@@ -843,9 +885,9 @@ function mergeExerciseFeedbackMaps(
           ? { painRating: secondary.painRating }
           : {}),
       ...(mergedPainEvents.length > 0 ? { painEvents: mergedPainEvents } : {}),
-      ...(primary.explicitPainFreeConfirmed === true && mergedPainEvents.length === 0
+      ...(primary.explicitPainFreeConfirmed === true && !hasExerciseInducedPain
         ? { explicitPainFreeConfirmed: true }
-        : secondary.explicitPainFreeConfirmed === true && mergedPainEvents.length === 0
+        : secondary.explicitPainFreeConfirmed === true && !hasExerciseInducedPain
           ? { explicitPainFreeConfirmed: true }
           : {}),
       ...(latestUpdatedAt ? { updatedAt: latestUpdatedAt } : {}),
