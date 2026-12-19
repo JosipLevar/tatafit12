@@ -13,8 +13,12 @@ import { getExerciseAlternatives, getWorkoutWarmup } from '../data/workouts';
 import {
   getEffectiveDailyTarget,
   getWorkoutDurationInfo,
-  transformExerciseForMode,
 } from '../utils/exerciseTarget';
+import {
+  resolveActiveWorkoutExercises,
+  ResolvedWorkoutExercise,
+  summarizeResolvedWorkoutExecution,
+} from '../utils/workoutExecution';
 import { WarmupSection } from './WarmupSection';
 import { formatLogMetricsLine } from '../utils/loadMonitor';
 import {
@@ -37,6 +41,7 @@ import {
   Zap,
   ArrowLeftRight,
   TrendingUp,
+  SkipForward,
 } from 'lucide-react';
 
 interface DailyWorkoutCardProps {
@@ -71,6 +76,7 @@ interface DailyWorkoutCardProps {
   ownedEquipment?: EquipmentId[];
   skippedExerciseIds?: string[];
   onToggleSkipExercise?: (exId: string) => void;
+  resolvedExercises?: ResolvedWorkoutExercise[];
 }
 
 export const DailyWorkoutCard: React.FC<DailyWorkoutCardProps> = ({
@@ -105,6 +111,7 @@ export const DailyWorkoutCard: React.FC<DailyWorkoutCardProps> = ({
   ownedEquipment,
   skippedExerciseIds = [],
   onToggleSkipExercise,
+  resolvedExercises,
 }) => {
   const [showExerciseReview, setShowExerciseReview] = useState<boolean>(false);
   const [showSkipConfirm, setShowSkipConfirm] = useState<boolean>(false);
@@ -127,47 +134,61 @@ export const DailyWorkoutCard: React.FC<DailyWorkoutCardProps> = ({
   const warmup = getWorkoutWarmup(workout.type, tataWorkoutMode);
   const showWarmupStep = !isWorkoutAlreadyLogged && Boolean(warmup) && !isWarmupCompleted;
 
-  const transformExercise = (ex: ExerciseItem): ExerciseItem =>
-    transformExerciseForMode(ex, tataWorkoutMode, isVolumeReduced, workout.type);
+  const canonicalExercises: ResolvedWorkoutExercise[] =
+    resolvedExercises ??
+    resolveActiveWorkoutExercises({
+      workout,
+      mode: tataWorkoutMode,
+      isVolumeReduced,
+      exerciseReplacements,
+      completedExerciseIds,
+      skippedExerciseIds,
+    });
 
-  const fullBonusExercise: ExerciseItem | null =
-    isFullMode && workout.type !== 'recovery_choice'
-      ? {
-          id: `full_bonus_${workout.dateKey}`,
-          name: 'Full Bonus: Gornja leđa (Prone W-T), Kuk & Stopalo',
-          croatianName: 'Full Bonus: Gornja leđa, kontrola kuka & stopala',
-          sets: 2,
-          reps: '60s po bloku',
-          targetCount: 120,
-          isTotalDailyTarget: true,
-          isTimed: true,
-          durationSeconds: 60,
-          tempo: 'Polagano uz duboko disanje',
-          restSeconds: 45,
-          description:
-            'Dodatni završni blok za Full Mode: 1) Prone W-T povlačenje lopatica ili podno veslanje laktovima za jačanje romboida i gornjih leđa, 2) kratko podizanje svoda stopala (short foot) i kontrola desnog kuka bez forsiranja unutarnje rotacije.',
-          backFriendlyTip:
-            'Ciljani rad na gornjim leđima, stopalima i kuku bez aksijalnog stresa na donju kralježnicu.',
-          targetMuscles: ['Gornja leđa', 'Romboidi', 'Desni kuk', 'Kontrola stopala'],
-        }
-      : null;
-
-  const baseExercises =
-    isMicroMode && workout.microExercises && workout.microExercises.length > 0
-      ? workout.microExercises
-      : workout.exercises;
-
-  const displayedExercises = [
-    ...baseExercises.map(transformExercise),
-    ...(fullBonusExercise ? [fullBonusExercise] : []),
-  ];
-
-  const completedSet = new Set(completedExerciseIds);
-  const skippedSet = new Set(skippedExerciseIds);
-  const totalExercises = displayedExercises.length;
-  const completedCount = displayedExercises.filter(ex => completedSet.has(ex.id)).length;
-  const skippedCount = displayedExercises.filter(ex => skippedSet.has(ex.id) && !completedSet.has(ex.id)).length;
+  const displayedExercises = canonicalExercises.map(item => item.exercise);
+  const executionSummary = summarizeResolvedWorkoutExecution(canonicalExercises);
+  const totalExercises = executionSummary.totalCount;
+  const completedCount = executionSummary.completedCount;
+  const skippedCount = executionSummary.skippedCount;
   const progressPercent = Math.round((completedCount / (totalExercises || 1)) * 100);
+
+  const sectionMetadataById = new Map(
+    (workout.sections || []).map(sec => [sec.id, sec])
+  );
+
+  // Group canonical exercises into ordered section blocks for split/Dad mode
+  const canonicalSectionBlocks = (() => {
+    const blocks: Array<{
+      id: string;
+      title: string;
+      recommendedTime: string;
+      timerSectionId?: string;
+      items: ResolvedWorkoutExercise[];
+    }> = [];
+    const blockById = new Map<string, (typeof blocks)[number]>();
+
+    for (const item of canonicalExercises) {
+      const secId = item.sectionId || 'sec_unsectioned';
+      let block = blockById.get(secId);
+      if (!block) {
+        const rawSec = item.sectionId ? sectionMetadataById.get(item.sectionId) : undefined;
+        block = {
+          id: secId,
+          title: item.sectionTitle || rawSec?.title || 'Dodatne vježbe',
+          recommendedTime:
+            rawSec?.recommendedTime ||
+            (item.isFullBonus ? 'Završni blok · 2 min' : 'Po rasporedu'),
+          timerSectionId: rawSec?.id,
+          items: [],
+        };
+        blockById.set(secId, block);
+        blocks.push(block);
+      }
+      block.items.push(item);
+    }
+
+    return blocks;
+  })();
 
   const getWorkoutTypeTheme = (type: string) => {
     switch (type) {
@@ -574,17 +595,12 @@ export const DailyWorkoutCard: React.FC<DailyWorkoutCardProps> = ({
             </div>
           </div>
 
-          {/* Exercise List: Split Sections vs Standard List */}
+          {/* Exercise List: Split Sections vs Standard List (strictly in canonical resolver order) */}
           {!isMicroMode && isDadMode && workout.sections && workout.sections.length > 0 ? (
             <div className="space-y-4">
-              {workout.sections.map((sec, idx) => {
-                const adaptedSecExercises = sec.exercises.map(transformExercise);
-                const secExercises =
-                  idx === workout.sections!.length - 1 && fullBonusExercise
-                    ? [...adaptedSecExercises, fullBonusExercise]
-                    : adaptedSecExercises;
-                const secDoneCount = secExercises.filter(ex => completedSet.has(ex.id)).length;
-                const isSecDone = secDoneCount === secExercises.length;
+              {canonicalSectionBlocks.map(sec => {
+                const secDoneCount = sec.items.filter(item => item.isCompleted).length;
+                const isSecDone = sec.items.length > 0 && secDoneCount === sec.items.length;
 
                 return (
                   <div
@@ -599,11 +615,11 @@ export const DailyWorkoutCard: React.FC<DailyWorkoutCardProps> = ({
                           </span>
                           <span className="text-slate-600" aria-hidden="true">·</span>
                           <span
-                            className={`font-mono font-bold ${
+                            className={`font-mono font-bold tabular-nums ${
                               isSecDone ? 'text-emerald-400' : 'text-slate-400'
                             }`}
                           >
-                            {secDoneCount}/{secExercises.length}
+                            {secDoneCount}/{sec.items.length}
                           </span>
                         </div>
                         <span className="text-[11px] text-slate-400 block mt-0.5">
@@ -612,9 +628,9 @@ export const DailyWorkoutCard: React.FC<DailyWorkoutCardProps> = ({
                       </div>
 
                       <div className="flex items-center gap-1.5 self-start sm:self-auto flex-wrap">
-                        {onOpenTimer && !isWorkoutAlreadyLogged && (
+                        {onOpenTimer && !isWorkoutAlreadyLogged && sec.timerSectionId && (
                           <button
-                            onClick={() => onOpenTimer(sec.id)}
+                            onClick={() => onOpenTimer(sec.timerSectionId)}
                             className="min-h-[36px] px-2.5 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1 bg-slate-900 border border-amber-500/30 hover:border-amber-400 text-amber-300 cursor-pointer"
                             title={`Pokreni timer za ${sec.title}`}
                           >
@@ -626,7 +642,7 @@ export const DailyWorkoutCard: React.FC<DailyWorkoutCardProps> = ({
                           <button
                             onClick={() =>
                               onCompleteSection(
-                                secExercises.map(e => e.id),
+                                sec.items.map(item => item.exerciseId),
                                 !isSecDone
                               )
                             }
@@ -644,25 +660,31 @@ export const DailyWorkoutCard: React.FC<DailyWorkoutCardProps> = ({
                     </div>
 
                     <div className="space-y-2">
-                      {secExercises.map(ex => {
+                      {sec.items.map(item => {
+                        const ex = item.exercise;
                         const isReplaced =
+                          item.isReplaced ||
                           !!exerciseReplacements[ex.id] ||
                           ex.id.includes('_replaced_') ||
                           ex.id.includes('_alt_');
                         return (
                           <ExerciseRow
-                            key={ex.id}
+                            key={item.exerciseId}
                             exercise={ex}
-                            isCompleted={completedSet.has(ex.id)}
-                            isSkipped={skippedSet.has(ex.id) && !completedSet.has(ex.id)}
-                            accumulatedReps={exerciseReps[ex.id] || 0}
+                            isCompleted={item.isCompleted}
+                            isSkipped={item.isSkipped}
+                            accumulatedReps={exerciseReps[item.exerciseId] || 0}
                             onSelect={() => onSelectExercise(ex)}
-                            onToggle={() => onToggleExercise(ex.id)}
-                            onToggleSkip={onToggleSkipExercise ? () => onToggleSkipExercise(ex.id) : undefined}
+                            onToggle={() => onToggleExercise(item.exerciseId)}
+                            onToggleSkip={
+                              onToggleSkipExercise
+                                ? () => onToggleSkipExercise(item.exerciseId)
+                                : undefined
+                            }
                             isReplaced={isReplaced}
-                            canSwap={!isWorkoutAlreadyLogged}
+                            canSwap={!isWorkoutAlreadyLogged && !item.isFullBonus}
                             onSwapClick={() => setExerciseToSwap(ex)}
-                            onResetClick={() => onResetExercise && onResetExercise(ex.id)}
+                            onResetClick={() => onResetExercise && onResetExercise(item.exerciseId)}
                           />
                         );
                       })}
@@ -673,25 +695,31 @@ export const DailyWorkoutCard: React.FC<DailyWorkoutCardProps> = ({
             </div>
           ) : (
             <div className="space-y-2">
-              {displayedExercises.map(ex => {
+              {canonicalExercises.map(item => {
+                const ex = item.exercise;
                 const isReplaced =
+                  item.isReplaced ||
                   !!exerciseReplacements[ex.id] ||
                   ex.id.includes('_replaced_') ||
                   ex.id.includes('_alt_');
                 return (
                   <ExerciseRow
-                    key={ex.id}
+                    key={item.exerciseId}
                     exercise={ex}
-                    isCompleted={completedSet.has(ex.id)}
-                    isSkipped={skippedSet.has(ex.id) && !completedSet.has(ex.id)}
-                    accumulatedReps={exerciseReps[ex.id] || 0}
+                    isCompleted={item.isCompleted}
+                    isSkipped={item.isSkipped}
+                    accumulatedReps={exerciseReps[item.exerciseId] || 0}
                     onSelect={() => onSelectExercise(ex)}
-                    onToggle={() => onToggleExercise(ex.id)}
-                    onToggleSkip={onToggleSkipExercise ? () => onToggleSkipExercise(ex.id) : undefined}
+                    onToggle={() => onToggleExercise(item.exerciseId)}
+                    onToggleSkip={
+                      onToggleSkipExercise
+                        ? () => onToggleSkipExercise(item.exerciseId)
+                        : undefined
+                    }
                     isReplaced={isReplaced}
-                    canSwap={!isWorkoutAlreadyLogged}
+                    canSwap={!isWorkoutAlreadyLogged && !item.isFullBonus}
                     onSwapClick={() => setExerciseToSwap(ex)}
-                    onResetClick={() => onResetExercise && onResetExercise(ex.id)}
+                    onResetClick={() => onResetExercise && onResetExercise(item.exerciseId)}
                   />
                 );
               })}
@@ -985,8 +1013,9 @@ const ExerciseRow: React.FC<ExerciseRowProps> = ({
             <Sparkles className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-label="Zamijenjeno" />
           )}
           {isSkipped && (
-            <span className="text-[10px] font-bold uppercase tracking-wider text-rose-300/90">
-              Preskočeno
+            <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-rose-300">
+              <SkipForward className="w-3 h-3 shrink-0" />
+              <span>Preskočeno</span>
             </span>
           )}
         </div>

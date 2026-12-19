@@ -179,7 +179,7 @@ describe('Phase 2.2.1 — WorkoutCompletionModal UI Control', () => {
     );
   });
 
-  it('renders whole-session confirmation checkbox UNCHECKED by default when only partial exercises are ticked', () => {
+  it('hides whole-session confirmation checkbox when partial exercises are already individually tracked (Phase 5.2)', () => {
     const html = renderToStaticMarkup(
       React.createElement(WorkoutCompletionModal, {
         workout: upperTpl,
@@ -192,11 +192,12 @@ describe('Phase 2.2.1 — WorkoutCompletionModal UI Control', () => {
       })
     );
 
-    assert.ok(html.includes('data-testid="confirm-whole-session-checkbox"'));
+    assert.equal(
+      html.includes('data-testid="confirm-whole-session-checkbox"'),
+      false,
+      'Whole-session confirmation checkbox must NOT appear once individual exercise tracking exists'
+    );
     assert.ok(html.includes(`2 / ${upperTpl.exercises.length}`));
-    const checkboxTagMatch = html.match(/<input[^>]*data-testid="confirm-whole-session-checkbox"[^>]*>/);
-    assert.ok(checkboxTagMatch);
-    assert.equal(/\bchecked\b/.test(checkboxTagMatch![0]), false);
   });
 
   it('hides whole-session confirmation checkbox when all individual exercises are already ticked', () => {

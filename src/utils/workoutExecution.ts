@@ -221,6 +221,8 @@ export function resolveActiveWorkoutExercises(
     // Preserve any workout.exercises items not listed inside sections without dropping them
     for (const ex of workout.exercises || []) {
       if (!ex || !ex.id || seenSourceIds.has(ex.id)) continue;
+      const mappedOrigId = originalByReplacementId.get(ex.id);
+      if (mappedOrigId && seenSourceIds.has(mappedOrigId)) continue;
       seenSourceIds.add(ex.id);
       rawSlots.push({
         exercise: ex,
@@ -272,55 +274,62 @@ export function resolveActiveWorkoutExercises(
   const completedSet = new Set(completedExerciseIds);
   const skippedSet = new Set(skippedExerciseIds);
 
-  // Resolve replacements & apply mode/volume transforms
-  const resolvedBase = rawSlots.map(slot => {
-    const sourceEx = slot.exercise;
-    const directReplacement = exerciseReplacements[sourceEx.id];
-    const reverseOriginalId = originalByReplacementId.get(sourceEx.id);
+  // Deduplicate by final resolved exerciseId (keeping first canonical slot) so replacements never create duplicate rows
+  const seenResolvedIds = new Set<string>();
+  const resolvedBase = rawSlots
+    .map(slot => {
+      const sourceEx = slot.exercise;
+      const directReplacement = exerciseReplacements[sourceEx.id];
+      const reverseOriginalId = originalByReplacementId.get(sourceEx.id);
 
-    let chosenEx: ExerciseItem = sourceEx;
-    let originalExerciseId = sourceEx.id;
-    let originalExerciseName = sourceEx.name;
-    let isReplaced = false;
+      let chosenEx: ExerciseItem = sourceEx;
+      let originalExerciseId = sourceEx.id;
+      let originalExerciseName = sourceEx.name;
+      let isReplaced = false;
 
-    if (directReplacement && directReplacement.id && directReplacement.id !== sourceEx.id) {
-      chosenEx = directReplacement;
-      originalExerciseId = sourceEx.id;
-      originalExerciseName = sourceEx.name;
-      isReplaced = true;
-    } else if (reverseOriginalId) {
-      // Idempotent path when caller already substituted the replacement into workout.exercises/sections
-      chosenEx = sourceEx;
-      originalExerciseId = reverseOriginalId;
-      originalExerciseName = sourceEx.name;
-      isReplaced = true;
-    }
+      if (directReplacement && directReplacement.id && directReplacement.id !== sourceEx.id) {
+        chosenEx = directReplacement;
+        originalExerciseId = sourceEx.id;
+        originalExerciseName = sourceEx.name;
+        isReplaced = true;
+      } else if (reverseOriginalId) {
+        // Idempotent path when caller already substituted the replacement into workout.exercises/sections
+        chosenEx = sourceEx;
+        originalExerciseId = reverseOriginalId;
+        originalExerciseName = sourceEx.name;
+        isReplaced = true;
+      }
 
-    const transformedEx = slot.isFullBonus
-      ? chosenEx
-      : transformExerciseForMode(chosenEx, effectiveMode, isVolumeReduced, workout.type);
+      const transformedEx = slot.isFullBonus
+        ? chosenEx
+        : transformExerciseForMode(chosenEx, effectiveMode, isVolumeReduced, workout.type);
 
-    const isCompleted = completedSet.has(transformedEx.id);
-    const isSkipped = !isCompleted && skippedSet.has(transformedEx.id);
+      const isCompleted = completedSet.has(transformedEx.id);
+      const isSkipped = !isCompleted && skippedSet.has(transformedEx.id);
 
-    return {
-      exercise: transformedEx,
-      exerciseId: transformedEx.id,
-      originalExerciseId,
-      originalExerciseName,
-      isReplaced,
-      isCompleted,
-      isSkipped,
-      isFullBonus: slot.isFullBonus,
-      isMicroExercise: slot.isMicroExercise,
-      laterality: resolveExerciseLaterality(transformedEx),
-      ...(slot.sectionId !== undefined ? { sectionId: slot.sectionId } : {}),
-      ...(slot.sectionTitle !== undefined ? { sectionTitle: slot.sectionTitle } : {}),
-      ...(slot.sectionOrderIndex !== undefined
-        ? { sectionOrderIndex: slot.sectionOrderIndex }
-        : {}),
-    };
-  });
+      return {
+        exercise: transformedEx,
+        exerciseId: transformedEx.id,
+        originalExerciseId,
+        originalExerciseName,
+        isReplaced,
+        isCompleted,
+        isSkipped,
+        isFullBonus: slot.isFullBonus,
+        isMicroExercise: slot.isMicroExercise,
+        laterality: resolveExerciseLaterality(transformedEx),
+        ...(slot.sectionId !== undefined ? { sectionId: slot.sectionId } : {}),
+        ...(slot.sectionTitle !== undefined ? { sectionTitle: slot.sectionTitle } : {}),
+        ...(slot.sectionOrderIndex !== undefined
+          ? { sectionOrderIndex: slot.sectionOrderIndex }
+          : {}),
+      };
+    })
+    .filter(item => {
+      if (seenResolvedIds.has(item.exerciseId)) return false;
+      seenResolvedIds.add(item.exerciseId);
+      return true;
+    });
 
   const totalCount = resolvedBase.length;
 
@@ -477,3 +486,233 @@ export function summarizePerformedSets(sets?: PerformedSetRecord[]): PerformedSe
     totalPerformedCount,
   };
 }
+
+// ============================================================================
+// PHASE 5.2 – EXECUTION STATUS, CONTROLLED SELECTION & MODAL TIMER HELPERS
+// ============================================================================
+
+export type ExerciseExecutionStatus = 'completed' | 'skipped' | 'unconfirmed';
+
+export function getResolvedExerciseStatus(
+  item: Pick<ResolvedWorkoutExercise, 'isCompleted' | 'isSkipped'>
+): ExerciseExecutionStatus {
+  if (item.isCompleted) return 'completed';
+  if (item.isSkipped) return 'skipped';
+  return 'unconfirmed';
+}
+
+export interface WorkoutExecutionStatusSummary {
+  completedCount: number;
+  skippedCount: number;
+  unconfirmedCount: number;
+  totalCount: number;
+  hasIndividualTracking: boolean;
+  canConfirmWholeSessionWithoutTracking: boolean;
+}
+
+/**
+ * Pure summary of canonical exercise execution statuses for the active workout.
+ * Guarantees `completedCount + skippedCount + unconfirmedCount === totalCount`.
+ * Whole-session confirmation without tracking is allowed ONLY when there is zero
+ * individual tracking (0 completed, 0 skipped, and no individually recorded reps or sets).
+ */
+export function summarizeResolvedWorkoutExecution(
+  resolvedExercises: readonly ResolvedWorkoutExercise[],
+  trackingData?: {
+    exerciseReps?: Record<string, number>;
+    exerciseSets?: Record<string, unknown[]>;
+  }
+): WorkoutExecutionStatusSummary {
+  let completedCount = 0;
+  let skippedCount = 0;
+  let unconfirmedCount = 0;
+  let hasRecordedExerciseData = false;
+
+  const repsMap = trackingData?.exerciseReps;
+  const setsMap = trackingData?.exerciseSets;
+
+  for (const item of resolvedExercises) {
+    const status = getResolvedExerciseStatus(item);
+    if (status === 'completed') completedCount += 1;
+    else if (status === 'skipped') skippedCount += 1;
+    else unconfirmedCount += 1;
+
+    if (!hasRecordedExerciseData) {
+      const recordedReps = repsMap?.[item.exerciseId];
+      const recordedSets = setsMap?.[item.exerciseId];
+      if (
+        (typeof recordedReps === 'number' && Number.isFinite(recordedReps) && recordedReps > 0) ||
+        (Array.isArray(recordedSets) && recordedSets.length > 0)
+      ) {
+        hasRecordedExerciseData = true;
+      }
+    }
+  }
+
+  const totalCount = resolvedExercises.length;
+  const hasIndividualTracking =
+    completedCount > 0 || skippedCount > 0 || hasRecordedExerciseData;
+
+  return {
+    completedCount,
+    skippedCount,
+    unconfirmedCount,
+    totalCount,
+    hasIndividualTracking,
+    canConfirmWholeSessionWithoutTracking: totalCount > 0 && !hasIndividualTracking,
+  };
+}
+
+export interface ExerciseStatusSelection {
+  completedExerciseIds: string[];
+  skippedExerciseIds: string[];
+}
+
+/**
+ * Mutually-exclusive toggle for marking/unmarking an exercise as completed.
+ * - Marking completed removes the exercise from `skippedExerciseIds`.
+ * - Unmarking completed removes it from `completedExerciseIds` -> becomes `unconfirmed` (never auto-skipped).
+ */
+export function toggleExerciseCompletedStatus(
+  current: ExerciseStatusSelection,
+  exerciseId: string
+): ExerciseStatusSelection {
+  const prevCompleted = Array.from(new Set(current.completedExerciseIds || []));
+  const prevSkipped = Array.from(new Set(current.skippedExerciseIds || []));
+  const isCompleted = prevCompleted.includes(exerciseId);
+
+  if (isCompleted) {
+    return {
+      completedExerciseIds: prevCompleted.filter(id => id !== exerciseId),
+      skippedExerciseIds: prevSkipped.filter(id => id !== exerciseId),
+    };
+  }
+
+  return {
+    completedExerciseIds: [...prevCompleted, exerciseId],
+    skippedExerciseIds: prevSkipped.filter(id => id !== exerciseId),
+  };
+}
+
+/**
+ * Mutually-exclusive toggle for marking/unmarking an exercise as skipped.
+ * - Marking skipped removes the exercise from `completedExerciseIds`.
+ * - Unmarking skipped removes it from `skippedExerciseIds` -> becomes `unconfirmed` (never auto-completed).
+ */
+export function toggleExerciseSkippedStatus(
+  current: ExerciseStatusSelection,
+  exerciseId: string
+): ExerciseStatusSelection {
+  const prevCompleted = Array.from(new Set(current.completedExerciseIds || []));
+  const prevSkipped = Array.from(new Set(current.skippedExerciseIds || []));
+  const isSkipped = prevSkipped.includes(exerciseId);
+
+  if (isSkipped) {
+    return {
+      completedExerciseIds: prevCompleted.filter(id => id !== exerciseId),
+      skippedExerciseIds: prevSkipped.filter(id => id !== exerciseId),
+    };
+  }
+
+  return {
+    completedExerciseIds: prevCompleted.filter(id => id !== exerciseId),
+    skippedExerciseIds: [...prevSkipped, exerciseId],
+  };
+}
+
+/**
+ * Mutually-exclusive bulk section toggle.
+ * - `targetCompleted === true`: marks every exercise in section completed and clears any skipped status on them.
+ * - `targetCompleted === false`: removes section exercises from completed -> they become `unconfirmed` (never auto-skipped).
+ */
+export function setSectionCompletedStatus(
+  current: ExerciseStatusSelection,
+  exerciseIds: readonly string[],
+  targetCompleted: boolean
+): ExerciseStatusSelection {
+  const targetSet = new Set(exerciseIds);
+  const prevCompleted = Array.from(new Set(current.completedExerciseIds || []));
+  const prevSkipped = Array.from(new Set(current.skippedExerciseIds || []));
+
+  if (targetCompleted) {
+    const nextCompleted = [...prevCompleted];
+    for (const id of exerciseIds) {
+      if (!nextCompleted.includes(id)) {
+        nextCompleted.push(id);
+      }
+    }
+    return {
+      completedExerciseIds: nextCompleted,
+      skippedExerciseIds: prevSkipped.filter(id => !targetSet.has(id)),
+    };
+  }
+
+  return {
+    completedExerciseIds: prevCompleted.filter(id => !targetSet.has(id)),
+    skippedExerciseIds: prevSkipped,
+  };
+}
+
+/**
+ * Controlled selection lookup strictly by exercise ID.
+ * Keeps the exercise open if its ID still exists in the canonical sequence;
+ * returns `null` if it disappeared (e.g. workout/mode/replacement changed) so the UI
+ * closes safely instead of silently jumping to a different exercise by array index.
+ */
+export function resolveControlledSelectedExercise(
+  resolvedExercises: readonly ResolvedWorkoutExercise[],
+  selectedExerciseId: string | null
+): ResolvedWorkoutExercise | null {
+  if (!selectedExerciseId) return null;
+  return resolvedExercises.find(item => item.exerciseId === selectedExerciseId) ?? null;
+}
+
+export interface ExerciseModalTimerSnapshot {
+  secondsLeft: number;
+  stopwatchElapsed: number;
+  autoSavedSec: number | null;
+  restSecondsLeft: number;
+  restDuration: number;
+  isRestOpen: boolean;
+  restFinished: boolean;
+}
+
+export function createDefaultExerciseTimerSnapshot(
+  exercise: Pick<ExerciseItem, 'durationSeconds' | 'restSeconds'>
+): ExerciseModalTimerSnapshot {
+  const defaultRest = exercise.restSeconds || 60;
+  return {
+    secondsLeft: exercise.durationSeconds || 30,
+    stopwatchElapsed: 0,
+    autoSavedSec: null,
+    restSecondsLeft: defaultRest,
+    restDuration: defaultRest,
+    isRestOpen: false,
+    restFinished: false,
+  };
+}
+
+export interface ExerciseNavigationBlockState {
+  isBlockedByRunningTimer: boolean;
+  blockReasonHr: string | null;
+  canGoPrevious: boolean;
+  canGoNext: boolean;
+}
+
+export function getExerciseNavigationBlockState(params: {
+  isWorkTimerRunning: boolean;
+  isRestTimerRunning: boolean;
+  previousActiveExerciseId: string | null;
+  nextActiveExerciseId: string | null;
+}): ExerciseNavigationBlockState {
+  const isBlockedByRunningTimer = params.isWorkTimerRunning || params.isRestTimerRunning;
+  return {
+    isBlockedByRunningTimer,
+    blockReasonHr: isBlockedByRunningTimer
+      ? 'Pauziraj aktivni timer prije prelaska na drugu vježbu.'
+      : null,
+    canGoPrevious: !isBlockedByRunningTimer && Boolean(params.previousActiveExerciseId),
+    canGoNext: !isBlockedByRunningTimer && Boolean(params.nextActiveExerciseId),
+  };
+}
+

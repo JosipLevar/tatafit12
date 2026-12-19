@@ -474,11 +474,11 @@ describe('TataFit 2.0 – Faza 4 Korak 2: Tata Mode Engine & UI', () => {
       'Whole-session confirmation MUST NOT fabricate individual exercises as completed'
     );
 
-    // 3. PARTIAL (some ticked, finished normally -> unticked recorded as skipped)
+    // 3. PARTIAL (some ticked + remaining explicitly skipped -> skipped stays skipped, status is partial)
     const partialLog = buildTataModeWorkoutLog({
       session,
       completedExerciseIds: [ex1.id, ex2.id],
-      skippedExerciseIds: [],
+      skippedExerciseIds: [ex3.id],
       finishMode: 'complete',
       painRating: 1,
       difficulty: 'just_right',
@@ -487,6 +487,20 @@ describe('TataFit 2.0 – Faza 4 Korak 2: Tata Mode Engine & UI', () => {
     assert.equal(
       partialLog.performedExercises?.find(r => r.exerciseId === ex3.id)?.status,
       'skipped'
+    );
+
+    // 3b. Phase 5.2 guard: unticked exercise without explicit skip NEVER auto-converts to 'skipped'
+    const partialWithUnticked = buildTataModeWorkoutLog({
+      session,
+      completedExerciseIds: [ex1.id, ex2.id],
+      skippedExerciseIds: [],
+      finishMode: 'complete',
+      painRating: 1,
+      difficulty: 'just_right',
+    });
+    assert.equal(
+      partialWithUnticked.performedExercises?.find(r => r.exerciseId === ex3.id)?.status,
+      'unconfirmed'
     );
 
     // 4. INTERRUPTED (some ticked, interrupted early -> unreached stay 'unconfirmed')

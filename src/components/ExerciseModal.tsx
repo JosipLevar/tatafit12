@@ -14,6 +14,11 @@ import {
   Volume2,
   VolumeX,
   TrendingUp,
+  ChevronLeft,
+  ChevronRight,
+  SkipForward,
+  Circle,
+  AlertCircle,
 } from 'lucide-react';
 import { ExerciseExecutionFeedback, ExerciseItem } from '../types/workout';
 import { useWakeLock } from '../hooks/useWakeLock';
@@ -23,18 +28,28 @@ import {
   getPerSetTarget,
   isPerSetAccumulation,
 } from '../utils/exerciseTarget';
+import {
+  ExerciseModalTimerSnapshot,
+  getExerciseNavigationBlockState,
+  getResolvedExerciseStatus,
+  ResolvedWorkoutExercise,
+} from '../utils/workoutExecution';
 
-interface ExerciseModalProps {
+export interface ExerciseModalProps {
   exercise: ExerciseItem | null;
   isOpen: boolean;
   onClose: () => void;
   isCompleted: boolean;
+  isSkipped?: boolean;
   onToggleComplete: (exerciseId: string) => void;
+  onToggleSkip?: (exerciseId: string) => void;
   accumulatedReps?: number;
   onUpdateAccumulatedReps?: (exerciseId: string, delta: number) => void;
   onSetExerciseResult?: (exerciseId: string, value: number) => void;
   feedback?: ExerciseExecutionFeedback;
   onUpdateFeedback?: (exerciseId: string, nextFeedback: ExerciseExecutionFeedback) => void;
+  resolvedExercise?: ResolvedWorkoutExercise | null;
+  onNavigateExercise?: (nextExerciseId: string) => void;
 }
 
 export const ExerciseModal: React.FC<ExerciseModalProps> = ({
@@ -42,12 +57,16 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
   isOpen,
   onClose,
   isCompleted,
+  isSkipped = false,
   onToggleComplete,
+  onToggleSkip,
   accumulatedReps = 0,
   onUpdateAccumulatedReps,
   onSetExerciseResult,
   feedback,
   onUpdateFeedback,
+  resolvedExercise = null,
+  onNavigateExercise,
 }) => {
   // Isometric work timer state (countdown for fixed holds, count-up from 0:00 for max-hold benchmarks)
   const [secondsLeft, setSecondsLeft] = useState<number>(0);
@@ -69,6 +88,29 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
   const [soundOn, setSoundOn] = useState<boolean>(true);
   const [autoSavedSec, setAutoSavedSec] = useState<number | null>(null);
 
+  // Local per-modal-session timer memory keyed by exerciseId (never persisted outside open modal)
+  const timerCacheRef = useRef<Map<string, ExerciseModalTimerSnapshot>>(new Map());
+  const activeExerciseIdRef = useRef<string | null>(null);
+  const latestTimerSnapshotRef = useRef<ExerciseModalTimerSnapshot>({
+    secondsLeft: 0,
+    stopwatchElapsed: 0,
+    autoSavedSec: null,
+    restSecondsLeft: 45,
+    restDuration: 45,
+    isRestOpen: false,
+    restFinished: false,
+  });
+
+  latestTimerSnapshotRef.current = {
+    secondsLeft,
+    stopwatchElapsed,
+    autoSavedSec,
+    restSecondsLeft,
+    restDuration,
+    isRestOpen,
+    restFinished,
+  };
+
   const isMaxHoldStopwatch = Boolean(
     exercise?.isTimed &&
       (exercise.id.startsWith('bench_') ||
@@ -82,32 +124,74 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
     soundEffects.setSoundEnabled(soundOn);
   }, [soundOn]);
 
-  // Reset timers whenever exercise or modal open state changes
+  const currentExerciseId = exercise?.id ?? null;
+  const currentExerciseIsTimed = Boolean(exercise?.isTimed);
+  const currentExerciseDurationSec = exercise?.durationSeconds;
+  const currentExerciseRestSec = exercise?.restSeconds;
+
+  // Save/restore paused timer snapshots strictly within the active open modal session; clear on close
   useEffect(() => {
-    if (isOpen && exercise) {
-      const workSec = exercise.durationSeconds || 60;
-      setSecondsLeft(exercise.isTimed ? workSec : 0);
-      setStopwatchElapsed(0);
-      setAutoSavedSec(null);
+    if (!isOpen) {
+      timerCacheRef.current.clear();
+      activeExerciseIdRef.current = null;
       setIsRunning(false);
+      setIsRestRunning(false);
       workEndTimeRef.current = 0;
       stopwatchStartTimeRef.current = 0;
-      lastWorkBeepRef.current = -1;
-
-      const defaultRest = exercise.restSeconds && exercise.restSeconds > 0 ? exercise.restSeconds : 45;
-      setRestDuration(defaultRest);
-      setRestSecondsLeft(defaultRest);
-      setIsRestOpen(false);
-      setIsRestRunning(false);
-      setRestFinished(false);
       restEndTimeRef.current = 0;
+      lastWorkBeepRef.current = -1;
       lastRestBeepRef.current = -1;
-    } else if (!isOpen) {
+      soundEffects.stopBackgroundAudioKeepalive();
+      return;
+    }
+
+    if (!currentExerciseId) return;
+
+    const prevId = activeExerciseIdRef.current;
+    if (prevId && prevId !== currentExerciseId) {
+      timerCacheRef.current.set(prevId, { ...latestTimerSnapshotRef.current });
+    }
+
+    if (prevId !== currentExerciseId) {
+      const cached = timerCacheRef.current.get(currentExerciseId);
       setIsRunning(false);
       setIsRestRunning(false);
-      soundEffects.stopBackgroundAudioKeepalive();
+      workEndTimeRef.current = 0;
+      stopwatchStartTimeRef.current = 0;
+      restEndTimeRef.current = 0;
+      lastWorkBeepRef.current = -1;
+      lastRestBeepRef.current = -1;
+
+      if (cached) {
+        setSecondsLeft(cached.secondsLeft);
+        setStopwatchElapsed(cached.stopwatchElapsed);
+        setAutoSavedSec(cached.autoSavedSec);
+        setRestDuration(cached.restDuration);
+        setRestSecondsLeft(cached.restSecondsLeft);
+        setIsRestOpen(cached.isRestOpen);
+        setRestFinished(cached.restFinished);
+      } else {
+        const workSec = currentExerciseDurationSec || 60;
+        const defaultRest =
+          currentExerciseRestSec && currentExerciseRestSec > 0 ? currentExerciseRestSec : 45;
+        setSecondsLeft(currentExerciseIsTimed ? workSec : 0);
+        setStopwatchElapsed(0);
+        setAutoSavedSec(null);
+        setRestDuration(defaultRest);
+        setRestSecondsLeft(defaultRest);
+        setIsRestOpen(false);
+        setRestFinished(false);
+      }
+
+      activeExerciseIdRef.current = currentExerciseId;
     }
-  }, [exercise, isOpen]);
+  }, [
+    isOpen,
+    currentExerciseId,
+    currentExerciseIsTimed,
+    currentExerciseDurationSec,
+    currentExerciseRestSec,
+  ]);
 
   // Keep background audio keepalive active while any timer runs
   useEffect(() => {
@@ -337,6 +421,61 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
     ? Math.max(0, exercise.durationSeconds - secondsLeft)
     : 0;
 
+  const executionStatus = getResolvedExerciseStatus({
+    isCompleted,
+    isSkipped: !isCompleted && isSkipped,
+  });
+
+  const navBlock = getExerciseNavigationBlockState({
+    isWorkTimerRunning: isRunning,
+    isRestTimerRunning: isRestRunning,
+    previousActiveExerciseId: resolvedExercise?.previousActiveExerciseId ?? null,
+    nextActiveExerciseId: resolvedExercise?.nextActiveExerciseId ?? null,
+  });
+
+  const showWorkoutNavigation = Boolean(
+    resolvedExercise && onNavigateExercise && resolvedExercise.totalCount > 0
+  );
+
+  const handleNavigateToExercise = (targetExerciseId: string | null) => {
+    if (!targetExerciseId || !onNavigateExercise || navBlock.isBlockedByRunningTimer) return;
+    if (isMaxHoldStopwatch && stopwatchElapsed > 0 && autoSavedSec === null) {
+      commitStopwatchSeconds(stopwatchElapsed);
+    }
+    timerCacheRef.current.set(exercise.id, {
+      secondsLeft,
+      stopwatchElapsed,
+      autoSavedSec,
+      restSecondsLeft,
+      restDuration,
+      isRestOpen,
+      restFinished,
+    });
+    onNavigateExercise(targetExerciseId);
+  };
+
+  const pauseActiveTimersAndCommitStopwatch = () => {
+    if (isMaxHoldStopwatch) {
+      const finalElapsed = getLiveStopwatchElapsed();
+      if (finalElapsed > 0 && (isRunning || autoSavedSec === null || accumulatedReps === 0)) {
+        commitStopwatchSeconds(finalElapsed);
+      }
+      setStopwatchElapsed(finalElapsed);
+      stopwatchStartTimeRef.current = 0;
+    } else if (isRunning && workEndTimeRef.current > 0) {
+      const rem = Math.max(0, Math.ceil((workEndTimeRef.current - Date.now()) / 1000));
+      setSecondsLeft(rem);
+      workEndTimeRef.current = 0;
+    }
+    if (isRestRunning && restEndTimeRef.current > 0) {
+      const rem = Math.max(0, Math.ceil((restEndTimeRef.current - Date.now()) / 1000));
+      setRestSecondsLeft(rem);
+      restEndTimeRef.current = 0;
+    }
+    setIsRunning(false);
+    setIsRestRunning(false);
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in duration-200">
       <div className="w-full max-w-lg bg-slate-900 border border-slate-800 rounded-t-3xl sm:rounded-3xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden">
@@ -347,10 +486,46 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
               <Dumbbell className="w-5 h-5" />
             </div>
             <div className="min-w-0">
-              <h3 className="text-base font-bold text-white leading-tight truncate">
+              <h3
+                data-testid="exercise-modal-title"
+                className="text-base font-bold text-white leading-tight truncate"
+              >
                 {exercise.croatianName || exercise.name}
               </h3>
-              <p className="text-xs font-mono text-slate-400 truncate">{exercise.name}</p>
+              <div className="flex items-center gap-2 text-xs mt-0.5 flex-wrap">
+                <span className="font-mono text-slate-400 truncate max-w-[180px] sm:max-w-[220px]">
+                  {exercise.name}
+                </span>
+                <span className="text-slate-700" aria-hidden="true">·</span>
+                <span
+                  data-testid="exercise-modal-status"
+                  data-status={executionStatus}
+                  className={`inline-flex items-center gap-1 font-bold shrink-0 ${
+                    executionStatus === 'completed'
+                      ? 'text-emerald-400'
+                      : executionStatus === 'skipped'
+                      ? 'text-rose-300'
+                      : 'text-slate-400'
+                  }`}
+                >
+                  {executionStatus === 'completed' ? (
+                    <>
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>Odrađeno</span>
+                    </>
+                  ) : executionStatus === 'skipped' ? (
+                    <>
+                      <SkipForward className="w-3.5 h-3.5 shrink-0" />
+                      <span>Preskočeno</span>
+                    </>
+                  ) : (
+                    <>
+                      <Circle className="w-3 h-3 shrink-0" />
+                      <span>Nepotvrđeno</span>
+                    </>
+                  )}
+                </span>
+              </div>
             </div>
           </div>
 
@@ -367,7 +542,7 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
             <button
               type="button"
               onClick={() => setSoundOn(prev => !prev)}
-              className={`w-8 h-8 rounded-full flex items-center justify-center border transition-colors ${
+              className={`w-9 h-9 rounded-full flex items-center justify-center border transition-colors cursor-pointer ${
                 soundOn
                   ? 'bg-amber-500/15 border-amber-500/30 text-amber-400'
                   : 'bg-slate-800 border-slate-700 text-slate-500'
@@ -379,20 +554,77 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
             <button
               type="button"
               onClick={() => {
-                if (isMaxHoldStopwatch && isRunning) {
-                  const finalElapsed = getLiveStopwatchElapsed();
-                  commitStopwatchSeconds(finalElapsed);
-                }
-                setIsRunning(false);
-                setIsRestRunning(false);
+                pauseActiveTimersAndCommitStopwatch();
                 onClose();
               }}
-              className="w-8 h-8 rounded-full bg-slate-800 hover:bg-slate-700 flex items-center justify-center text-slate-400 hover:text-white transition-colors"
+              aria-label="Zatvori vježbu"
+              className="w-9 h-9 rounded-full bg-slate-800 hover:bg-slate-700 flex items-center justify-center text-slate-400 hover:text-white transition-colors cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
         </div>
+
+        {/* Workout Exercise Navigation Bar (Previous / Position / Next) */}
+        {showWorkoutNavigation && resolvedExercise && (
+          <div className="px-4 sm:px-6 py-2.5 border-b border-slate-800/80 bg-slate-950/75 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                data-testid="exercise-nav-prev"
+                disabled={!navBlock.canGoPrevious}
+                onClick={() => handleNavigateToExercise(resolvedExercise.previousActiveExerciseId)}
+                className={`min-h-[44px] px-3 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap transition-colors ${
+                  navBlock.canGoPrevious
+                    ? 'bg-slate-900 border-slate-700 hover:border-amber-400/60 text-slate-100 hover:text-amber-300 cursor-pointer'
+                    : 'bg-slate-950/70 border-slate-800/80 text-slate-600 cursor-not-allowed'
+                }`}
+              >
+                <ChevronLeft className="w-4 h-4 shrink-0" />
+                <span>Prethodna</span>
+              </button>
+
+              <div className="text-center min-w-0 px-1">
+                <div
+                  data-testid="exercise-nav-position"
+                  className="text-xs font-mono font-extrabold tabular-nums text-amber-300"
+                >
+                  {resolvedExercise.position} / {resolvedExercise.totalCount}
+                </div>
+                {resolvedExercise.sectionTitle && (
+                  <div className="text-[10px] font-semibold text-slate-400 truncate max-w-[140px] sm:max-w-[200px]">
+                    {resolvedExercise.sectionTitle}
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                data-testid="exercise-nav-next"
+                disabled={!navBlock.canGoNext}
+                onClick={() => handleNavigateToExercise(resolvedExercise.nextActiveExerciseId)}
+                className={`min-h-[44px] px-3 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap transition-colors ${
+                  navBlock.canGoNext
+                    ? 'bg-slate-900 border-slate-700 hover:border-amber-400/60 text-slate-100 hover:text-amber-300 cursor-pointer'
+                    : 'bg-slate-950/70 border-slate-800/80 text-slate-600 cursor-not-allowed'
+                }`}
+              >
+                <span>Sljedeća</span>
+                <ChevronRight className="w-4 h-4 shrink-0" />
+              </button>
+            </div>
+
+            {navBlock.isBlockedByRunningTimer && navBlock.blockReasonHr && (
+              <div
+                data-testid="exercise-nav-timer-block-msg"
+                className="flex items-center justify-center gap-1.5 text-[11px] font-semibold text-amber-300 pt-0.5"
+              >
+                <AlertCircle className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+                <span>{navBlock.blockReasonHr}</span>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Scrollable Body */}
         <div className="p-5 sm:p-6 space-y-4 overflow-y-auto">
@@ -985,31 +1217,43 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
           </div>
         </div>
 
-        {/* Footer Action */}
-        <div className="p-4 border-t border-slate-800/80 bg-slate-950">
+        {/* Footer Actions: Mutually-exclusive Completed & Skipped toggles (modal stays open, no auto-advance) */}
+        <div className="p-4 border-t border-slate-800/80 bg-slate-950 flex flex-col sm:flex-row items-stretch gap-2.5">
           <button
             type="button"
+            data-testid="exercise-toggle-complete-btn"
             onClick={() => {
-              if (isMaxHoldStopwatch) {
-                const finalElapsed = getLiveStopwatchElapsed();
-                if (finalElapsed > 0 && (isRunning || autoSavedSec === null || accumulatedReps === 0)) {
-                  commitStopwatchSeconds(finalElapsed);
-                }
-              }
-              setIsRunning(false);
-              setIsRestRunning(false);
+              pauseActiveTimersAndCommitStopwatch();
               onToggleComplete(exercise.id);
-              onClose();
             }}
-            className={`w-full h-12 rounded-xl font-bold text-sm flex items-center justify-center gap-2 transition-all cursor-pointer ${
+            className={`flex-1 min-h-[46px] px-4 rounded-xl font-bold text-sm flex items-center justify-center gap-2 whitespace-nowrap transition-all cursor-pointer ${
               isCompleted
-                ? 'bg-slate-800 text-emerald-400 border border-emerald-500/40'
+                ? 'bg-slate-800 text-emerald-400 border border-emerald-500/45 hover:bg-slate-700'
                 : 'bg-emerald-500 text-slate-950 hover:bg-emerald-400 shadow-lg shadow-emerald-500/10'
             }`}
           >
-            <CheckCircle2 className="w-5 h-5" />
-            <span>{isCompleted ? 'Označi kao ne-odrađeno' : 'Označi kao odrađeno'}</span>
+            <CheckCircle2 className="w-5 h-5 shrink-0" />
+            <span>{isCompleted ? 'Poništi odrađeno' : 'Označi kao odrađeno'}</span>
           </button>
+
+          {onToggleSkip && (
+            <button
+              type="button"
+              data-testid="exercise-toggle-skip-btn"
+              onClick={() => {
+                pauseActiveTimersAndCommitStopwatch();
+                onToggleSkip(exercise.id);
+              }}
+              className={`min-h-[46px] px-4 rounded-xl font-bold text-sm flex items-center justify-center gap-2 whitespace-nowrap border transition-all cursor-pointer ${
+                executionStatus === 'skipped'
+                  ? 'bg-rose-500/20 text-rose-200 border-rose-400/55 hover:bg-rose-500/30'
+                  : 'bg-slate-900 text-slate-300 border-slate-700 hover:border-rose-500/45 hover:text-rose-200'
+              }`}
+            >
+              <SkipForward className="w-4 h-4 shrink-0" />
+              <span>{executionStatus === 'skipped' ? 'Poništi preskakanje' : 'Preskoči vježbu'}</span>
+            </button>
+          )}
         </div>
       </div>
     </div>

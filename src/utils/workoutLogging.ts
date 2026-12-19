@@ -12,13 +12,11 @@ import {
   WorkoutMetrics,
 } from '../types/workout';
 import { getExerciseMetadata } from '../data/exerciseCatalog';
-import { transformExerciseForMode } from './exerciseTarget';
 import {
-  buildFullBonusExercise,
   getFullBonusExerciseId,
   projectPainEventsToLegacyPainRating,
+  resolveActiveWorkoutExercises,
   resolveExerciseLaterality,
-  shouldIncludeFullBonusExercise,
   summarizePerformedSets,
 } from './workoutExecution';
 import {
@@ -33,30 +31,22 @@ import type { TodayState } from './storage';
 export { getFullBonusExerciseId };
 
 /**
- * Computes the effective list of exercises displayed/executable for a workout under the chosen mode,
- * matching DailyWorkoutCard's rendering logic (microExercises for Micro mode, transformed exercises
- * for Standard/Full, plus the canonical Full-mode 2-minute decompression bonus when applicable).
+ * Computes the canonical effective list of exercises displayed/executable for a workout under the chosen mode,
+ * delegating directly to `resolveActiveWorkoutExercises()` (sections order, micro/standard/full mode,
+ * volume reduction, benchmark protection, replacements, and Full Bonus).
  */
 export function getEffectiveWorkoutExercises(
   workout: DailyWorkout,
   mode: TataWorkoutMode,
-  isVolumeReduced: boolean
+  isVolumeReduced: boolean,
+  exerciseReplacements?: Record<string, ExerciseItem>
 ): ExerciseItem[] {
-  const baseList: ExerciseItem[] =
-    mode === 'micro' && workout.microExercises && workout.microExercises.length > 0
-      ? workout.microExercises
-      : workout.exercises.map(ex =>
-          transformExerciseForMode(ex, mode, isVolumeReduced, workout.type)
-        );
-
-  if (shouldIncludeFullBonusExercise(workout, mode) && workout.dateKey) {
-    const bonusId = getFullBonusExerciseId(workout.dateKey);
-    if (!baseList.some(e => e.id === bonusId)) {
-      return [...baseList, buildFullBonusExercise(workout.dateKey)];
-    }
-  }
-
-  return baseList;
+  return resolveActiveWorkoutExercises({
+    workout,
+    mode,
+    isVolumeReduced,
+    exerciseReplacements,
+  }).map(item => item.exercise);
 }
 
 /**
@@ -306,10 +296,9 @@ export interface BuildReliableWorkoutLogParams {
    */
   sessionConfirmedWithoutExerciseTracking?: boolean;
   /**
-   * Optional flag (default `false`) used by Tata Mode interrupted micro-sessions:
-   * when `true` and >=1 exercise is confirmed, unticked exercises that were NOT explicitly
-   * skipped remain `'unconfirmed'` instead of being auto-converted to `'skipped'`.
-   * Preserves 100% existing behavior for all callers when omitted or `false`.
+   * @deprecated Since Phase 5.2, unticked exercises ALWAYS remain `'unconfirmed'` unless
+   * explicitly present in `todayState.skippedExerciseIds`. Retained as an optional no-op
+   * for backward compatibility with existing callers.
    */
   preserveUnconfirmedOnPartial?: boolean;
 }
@@ -445,9 +434,8 @@ export function classifyWorkoutLogExecution(log: WorkoutLog): WorkoutLogExecutio
  *   `sessionConfirmedWithoutExerciseTracking` is NOT set, `completedExerciseIds` stays `[]`,
  *   unticked exercises remain `'unconfirmed'`, and session is NOT treated as explicitly confirmed.
  * - Case C (user ticked >= 1 individual exercises):
- *   Ticked exercises get `'completed'`, explicitly skipped get `'skipped'`, remaining unticked get
- *   `'unconfirmed'` (if session was also confirmed as a whole) or `'skipped'` (standard partial finish) —
- *   NEVER `'completed'`.
+ *   Ticked exercises get `'completed'`, explicitly skipped get `'skipped'`, and all remaining
+ *   unticked exercises stay `'unconfirmed'` (NEVER auto-converted to `'skipped'` or `'completed'`).
  * - `completedSets` is NEVER copied from planned `ex.sets`; it is populated ONLY when the user
  *   explicitly provides performed sets (`exerciseCompletedSets[ex.id] > 0`).
  * - Replaced exercises are always recorded with their actual replacement metadata & `originalExerciseId`.
@@ -472,7 +460,6 @@ export function buildReliableWorkoutLog(params: BuildReliableWorkoutLogParams): 
     exerciseSets,
     exerciseFeedback,
     sessionConfirmedWithoutExerciseTracking = false,
-    preserveUnconfirmedOnPartial = false,
   } = params;
 
   const isUpdatingExistingCompleted = Boolean(existingCompletedLog);
@@ -494,7 +481,12 @@ export function buildReliableWorkoutLog(params: BuildReliableWorkoutLogParams): 
   }
 
   const plannedExercises = getEffectiveWorkoutExercises(plannedWorkout, modeUsed, isVolumeReduced);
-  const activeExercises = getEffectiveWorkoutExercises(activeWorkout, modeUsed, isVolumeReduced);
+  const activeExercises = getEffectiveWorkoutExercises(
+    activeWorkout,
+    modeUsed,
+    isVolumeReduced,
+    exerciseReplacements
+  );
 
   const plannedExerciseIds = plannedExercises.map(e => e.id);
   const activeExerciseIds = new Set(activeExercises.map(e => e.id));
@@ -543,7 +535,6 @@ export function buildReliableWorkoutLog(params: BuildReliableWorkoutLogParams): 
   const explicitlySkippedSet = new Set(validExplicitSkippedIds);
   const tickedSet = new Set(validTickedIds);
 
-  const hasExplicitSessionTicks = validTickedIds.length > 0;
   const isSessionExplicitlyConfirmed = sessionConfirmedWithoutExerciseTracking === true;
 
   const effectiveSetsSource: Record<string, PerformedSetRecord[]> | undefined =
@@ -566,19 +557,8 @@ export function buildReliableWorkoutLog(params: BuildReliableWorkoutLogParams): 
     } else if (wasExplicitlySkipped) {
       status = 'skipped';
       skippedIds.push(ex.id);
-    } else if (
-      hasExplicitSessionTicks &&
-      !isSessionExplicitlyConfirmed &&
-      !preserveUnconfirmedOnPartial
-    ) {
-      // Standard partial finish (without whole-session confirmation or interrupted preservation):
-      // unticked rows are recorded as skipped
-      status = 'skipped';
-      skippedIds.push(ex.id);
     } else {
-      // Case A (explicit session confirm with 0 ticks), Case B (finish with 0 ticks),
-      // Case C (explicit session confirm with partial ticks), or interrupted Tata Mode micro-session:
-      // unticked remain 'unconfirmed' (NEVER 'completed')
+      // Phase 5.2 strict status rule: unticked exercises NEVER auto-convert to 'skipped' or 'completed'
       status = 'unconfirmed';
     }
 

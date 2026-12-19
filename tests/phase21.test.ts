@@ -209,7 +209,7 @@ describe('1. Workout Logging Reliability (Phase 2.1)', () => {
     assert.equal(summary.confirmedCount, allIds.length);
   });
 
-  it('partial workout -> only ticked exercises are completed, remaining are skipped', () => {
+  it('partial workout -> only ticked exercises are completed, remaining unticked stay unconfirmed (never auto-skipped)', () => {
     const ticked = upperTpl.exercises.slice(0, 2).map(e => e.id);
     const todayState = makeTodayState(dateKey, upperTpl.id, {
       completedExerciseIds: ticked,
@@ -236,8 +236,14 @@ describe('1. Workout Logging Reliability (Phase 2.1)', () => {
     );
     assert.equal(
       log.performedExercises!.filter(p => p.status === 'skipped').length,
+      0,
+      'Unticked exercises must NEVER be auto-converted to skipped'
+    );
+    assert.equal(
+      log.performedExercises!.filter(p => p.status === 'unconfirmed').length,
       upperTpl.exercises.length - 2
     );
+    assert.equal(log.skippedExerciseIds, undefined);
     const summary = classifyWorkoutLogExecution(log);
     assert.equal(summary.completeness, 'partial_exercises_confirmed');
   });

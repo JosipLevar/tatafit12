@@ -11,6 +11,8 @@ import {
   Activity,
   AlertCircle,
   CheckCircle2,
+  SkipForward,
+  Circle,
 } from 'lucide-react';
 import { DailyWorkout, WorkoutLog, WorkoutMetrics } from '../types/workout';
 import { formatZagrebDateNice, getZagrebDateString } from '../utils/dateUtils';
@@ -88,8 +90,14 @@ export interface WorkoutCompletionModalProps {
   initialChallengeReps?: number;
   /** Number of exercises explicitly ticked as completed before opening the completion modal. */
   confirmedExercisesCount?: number;
+  /** Number of exercises explicitly marked as skipped before opening the completion modal. */
+  skippedExercisesCount?: number;
+  /** Number of exercises remaining unconfirmed before opening the completion modal. */
+  unconfirmedExercisesCount?: number;
   /** Total effective exercises in the active workout session. */
   totalExercisesCount?: number;
+  /** True if user has any individual exercise tracking (completed, skipped, sets, or reps). */
+  hasIndividualExerciseTracking?: boolean;
   isOpen: boolean;
   onClose: () => void;
   onSubmitLog: (
@@ -126,7 +134,10 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
   plannedSteps,
   initialChallengeReps,
   confirmedExercisesCount,
+  skippedExercisesCount,
+  unconfirmedExercisesCount,
   totalExercisesCount,
+  hasIndividualExerciseTracking,
   isOpen,
   onClose,
   onSubmitLog,
@@ -165,12 +176,23 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
     !isRunning && !isWalking && effectiveType !== 'recovery_choice' && effectiveType !== 'benchmark';
 
   const resolvedTotalExercises =
-    typeof totalExercisesCount === 'number' ? totalExercisesCount : workout.exercises.length;
+    typeof totalExercisesCount === 'number' ? Math.max(0, totalExercisesCount) : workout.exercises.length;
   const resolvedConfirmedExercises =
-    typeof confirmedExercisesCount === 'number' ? confirmedExercisesCount : 0;
-  const allExercisesIndividuallyConfirmed =
-    resolvedTotalExercises > 0 && resolvedConfirmedExercises >= resolvedTotalExercises;
-  const showWholeSessionConfirmationControl = !isEditing && !allExercisesIndividuallyConfirmed;
+    typeof confirmedExercisesCount === 'number' ? Math.max(0, confirmedExercisesCount) : 0;
+  const resolvedSkippedExercises =
+    typeof skippedExercisesCount === 'number' ? Math.max(0, skippedExercisesCount) : 0;
+  const resolvedUnconfirmedExercises =
+    typeof unconfirmedExercisesCount === 'number'
+      ? Math.max(0, unconfirmedExercisesCount)
+      : Math.max(0, resolvedTotalExercises - resolvedConfirmedExercises - resolvedSkippedExercises);
+
+  // Phase 5.2: Whole-session confirmation without tracking is offered ONLY when there is zero individual tracking
+  const hasIndividualTracking =
+    hasIndividualExerciseTracking === true ||
+    resolvedConfirmedExercises > 0 ||
+    resolvedSkippedExercises > 0;
+  const showWholeSessionConfirmationControl =
+    !isEditing && resolvedTotalExercises > 0 && !hasIndividualTracking;
 
   useEffect(() => {
     if (!isOpen) return;
@@ -762,7 +784,71 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
             />
           </div>
 
-          {/* Explicit whole-session confirmation when not all individual exercises were ticked */}
+          {/* Canonical Exercise Execution Status Summary (before saving) */}
+          {!isEditing && resolvedTotalExercises > 0 && (
+            <div
+              data-testid="completion-status-summary"
+              className="rounded-2xl bg-slate-950/85 border border-slate-800 p-3.5 space-y-2.5"
+            >
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-bold uppercase tracking-wider text-slate-400">
+                  Sažetak vježbi
+                </span>
+                <span className="font-mono font-bold tabular-nums text-slate-300">
+                  {resolvedConfirmedExercises} / {resolvedTotalExercises} odrađeno
+                </span>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                <div className="rounded-xl bg-slate-900/90 border border-slate-800/80 px-2.5 py-2 text-center">
+                  <div className="inline-flex items-center justify-center gap-1 text-[10px] font-bold uppercase tracking-wider text-emerald-400">
+                    <CheckCircle2 className="w-3 h-3 shrink-0" />
+                    <span>Odrađeno</span>
+                  </div>
+                  <div
+                    data-testid="completion-summary-completed"
+                    className="text-base font-mono font-extrabold tabular-nums text-white mt-0.5"
+                  >
+                    {resolvedConfirmedExercises}
+                  </div>
+                </div>
+
+                <div className="rounded-xl bg-slate-900/90 border border-slate-800/80 px-2.5 py-2 text-center">
+                  <div className="inline-flex items-center justify-center gap-1 text-[10px] font-bold uppercase tracking-wider text-rose-300">
+                    <SkipForward className="w-3 h-3 shrink-0" />
+                    <span>Preskočeno</span>
+                  </div>
+                  <div
+                    data-testid="completion-summary-skipped"
+                    className="text-base font-mono font-extrabold tabular-nums text-white mt-0.5"
+                  >
+                    {resolvedSkippedExercises}
+                  </div>
+                </div>
+
+                <div className="rounded-xl bg-slate-900/90 border border-slate-800/80 px-2.5 py-2 text-center">
+                  <div className="inline-flex items-center justify-center gap-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    <Circle className="w-3 h-3 shrink-0" />
+                    <span>Nepotvrđeno</span>
+                  </div>
+                  <div
+                    data-testid="completion-summary-unconfirmed"
+                    className="text-base font-mono font-extrabold tabular-nums text-white mt-0.5"
+                  >
+                    {resolvedUnconfirmedExercises}
+                  </div>
+                </div>
+              </div>
+
+              {hasIndividualTracking && resolvedUnconfirmedExercises > 0 && (
+                <p className="text-[11px] leading-relaxed text-slate-400">
+                  Nepotvrđene vježbe ostat će zabilježene kao nepotvrđene — sustav ih neće automatski označiti kao preskočene niti odrađene.
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* Explicit whole-session confirmation: ONLY when zero individual exercise tracking exists */}
           {showWholeSessionConfirmationControl && (
             <div
               className={`rounded-2xl border p-3.5 transition-colors ${
@@ -789,9 +875,7 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
                     <span>Potvrđujem da sam odradio cijelu sesiju</span>
                   </span>
                   <p className="text-[11px] leading-relaxed text-slate-400">
-                    {resolvedConfirmedExercises === 0
-                      ? `Nisi pojedinačno označio vježbe (0 / ${resolvedTotalExercises}). Označi ovo samo ako želiš potvrditi trening kao cjelinu — neoznačene vježbe ostat će nepotvrđene i sustav neće izmišljati volumen.`
-                      : `Pojedinačno označeno: ${resolvedConfirmedExercises} / ${resolvedTotalExercises} vježbi. Označi ovo ako želiš dodatno potvrditi cijelu sesiju — neoznačene vježbe ostat će nepotvrđene i neće se automatski označiti kao odrađene.`}
+                    {`Nisi pojedinačno pratio vježbe (0 / ${resolvedTotalExercises}). Označi ovo samo ako želiš potvrditi trening kao cjelinu — pojedinačne vježbe ostat će nepotvrđene i sustav neće izmišljati volumen.`}
                   </p>
                 </div>
               </label>

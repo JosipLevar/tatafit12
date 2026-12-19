@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import { auth } from './firebase';
 import {
@@ -54,9 +54,16 @@ import { applyTransparentProgressionToWorkout } from './utils/exerciseProgressio
 import {
   applyExerciseFeedbackToTodayState,
   buildReliableWorkoutLog,
-  getEffectiveWorkoutExercises,
   scopeTodayStateToWorkout,
 } from './utils/workoutLogging';
+import {
+  resolveActiveWorkoutExercises,
+  resolveControlledSelectedExercise,
+  setSectionCompletedStatus,
+  summarizeResolvedWorkoutExecution,
+  toggleExerciseCompletedStatus,
+  toggleExerciseSkippedStatus,
+} from './utils/workoutExecution';
 import { 
   loadProgression, 
   saveProgression, 
@@ -205,8 +212,9 @@ function TataFitDashboard({
   );
   const cloudProfileWriteTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Modals
-  const [selectedExercise, setSelectedExercise] = useState<ExerciseItem | null>(null);
+  // Modals (active daily exercise controlled strictly by exercise ID; history preview kept separate)
+  const [selectedActiveExerciseId, setSelectedActiveExerciseId] = useState<string | null>(null);
+  const [previewExercise, setPreviewExercise] = useState<ExerciseItem | null>(null);
   const [isExerciseModalOpen, setIsExerciseModalOpen] = useState<boolean>(false);
   const [isCompletionModalOpen, setIsCompletionModalOpen] = useState<boolean>(false);
   const [calendarCompletionTarget, setCalendarCompletionTarget] = useState<{
@@ -928,6 +936,44 @@ function TataFitDashboard({
 
   const displayedWorkout = getActiveWorkout(plannedBaseWorkout);
 
+  // Single canonical exercise sequence for DailyWorkoutCard, ExerciseModal navigation, and status summaries
+  const resolvedActiveExercises = useMemo(
+    () =>
+      resolveActiveWorkoutExercises({
+        workout: displayedWorkout,
+        mode: tataWorkoutMode,
+        isVolumeReduced: !!todayReadiness?.isVolumeReduced,
+        exerciseReplacements,
+        completedExerciseIds: todayState.completedExerciseIds,
+        skippedExerciseIds: todayState.skippedExerciseIds || [],
+      }),
+    [
+      displayedWorkout,
+      tataWorkoutMode,
+      todayReadiness?.isVolumeReduced,
+      exerciseReplacements,
+      todayState.completedExerciseIds,
+      todayState.skippedExerciseIds,
+    ]
+  );
+
+  const selectedResolvedExercise = useMemo(
+    () => resolveControlledSelectedExercise(resolvedActiveExercises, selectedActiveExerciseId),
+    [resolvedActiveExercises, selectedActiveExerciseId]
+  );
+
+  // Guard: if the active workout, mode, or replacement removes the currently open exercise ID,
+  // close safely instead of silently jumping to a different exercise by array index.
+  useEffect(() => {
+    if (isExerciseModalOpen && selectedActiveExerciseId && !selectedResolvedExercise) {
+      setSelectedActiveExerciseId(null);
+      setIsExerciseModalOpen(false);
+    }
+  }, [isExerciseModalOpen, selectedActiveExerciseId, selectedResolvedExercise]);
+
+  const activeModalExercise = selectedResolvedExercise?.exercise ?? previewExercise;
+  const isExerciseModalVisible = isExerciseModalOpen && Boolean(activeModalExercise);
+
   // Guard: keep TodayState strictly bound to the active displayedWorkout.id and strip any stale foreign IDs
   // (prevents 25.11.2026 anomaly where IDs from a previous workout bled into a newly generated workout)
   useEffect(() => {
@@ -990,64 +1036,59 @@ function TataFitDashboard({
 
   const handleToggleExercise = (exId: string) => {
     const base = todayStateRef.current;
-    const isDone = base.completedExerciseIds.includes(exId);
-    const updatedIds = isDone
-      ? base.completedExerciseIds.filter(id => id !== exId)
-      : [...base.completedExerciseIds, exId];
-    const updatedSkipped = !isDone
-      ? (base.skippedExerciseIds || []).filter(id => id !== exId)
-      : (base.skippedExerciseIds || []);
+    const nextStatuses = toggleExerciseCompletedStatus(
+      {
+        completedExerciseIds: base.completedExerciseIds,
+        skippedExerciseIds: base.skippedExerciseIds || [],
+      },
+      exId
+    );
 
     commitTodayState({
       ...base,
       dateKey: currentDateStr,
       workoutId: displayedWorkout.id,
-      completedExerciseIds: updatedIds,
-      skippedExerciseIds: updatedSkipped,
+      completedExerciseIds: nextStatuses.completedExerciseIds,
+      skippedExerciseIds: nextStatuses.skippedExerciseIds,
     });
   };
 
   const handleToggleSkipExercise = (exId: string) => {
     const base = todayStateRef.current;
-    const currentSkipped = base.skippedExerciseIds || [];
-    const isSkipped = currentSkipped.includes(exId);
-    const updatedSkipped = isSkipped
-      ? currentSkipped.filter(id => id !== exId)
-      : [...currentSkipped, exId];
-    const updatedCompleted = !isSkipped
-      ? base.completedExerciseIds.filter(id => id !== exId)
-      : base.completedExerciseIds;
+    const nextStatuses = toggleExerciseSkippedStatus(
+      {
+        completedExerciseIds: base.completedExerciseIds,
+        skippedExerciseIds: base.skippedExerciseIds || [],
+      },
+      exId
+    );
 
     commitTodayState({
       ...base,
       dateKey: currentDateStr,
       workoutId: displayedWorkout.id,
-      completedExerciseIds: updatedCompleted,
-      skippedExerciseIds: updatedSkipped,
+      completedExerciseIds: nextStatuses.completedExerciseIds,
+      skippedExerciseIds: nextStatuses.skippedExerciseIds,
     });
   };
 
   const handleCompleteSection = (exerciseIds: string[], targetState: boolean) => {
     const base = todayStateRef.current;
-    let updatedIds = [...base.completedExerciseIds];
-    let updatedSkipped = [...(base.skippedExerciseIds || [])];
-    if (targetState) {
-      exerciseIds.forEach(id => {
-        if (!updatedIds.includes(id)) {
-          updatedIds.push(id);
-        }
-      });
-      updatedSkipped = updatedSkipped.filter(id => !exerciseIds.includes(id));
-    } else {
-      updatedIds = updatedIds.filter(id => !exerciseIds.includes(id));
-    }
+    const nextStatuses = setSectionCompletedStatus(
+      {
+        completedExerciseIds: base.completedExerciseIds,
+        skippedExerciseIds: base.skippedExerciseIds || [],
+      },
+      exerciseIds,
+      targetState
+    );
 
     commitTodayState({
       ...base,
       dateKey: currentDateStr,
       workoutId: displayedWorkout.id,
-      completedExerciseIds: updatedIds,
-      skippedExerciseIds: updatedSkipped,
+      completedExerciseIds: nextStatuses.completedExerciseIds,
+      skippedExerciseIds: nextStatuses.skippedExerciseIds,
     });
   };
 
@@ -1080,8 +1121,11 @@ function TataFitDashboard({
 
     // Auto mark as done if effective daily target (sets * perSet) reached
     let effectiveTarget: number | undefined;
-    if (selectedExercise?.id === exId) {
-      effectiveTarget = getEffectiveDailyTarget(selectedExercise);
+    const resolvedTarget = resolvedActiveExercises.find(item => item.exerciseId === exId);
+    if (resolvedTarget) {
+      effectiveTarget = getEffectiveDailyTarget(resolvedTarget.exercise);
+    } else if (activeModalExercise?.id === exId) {
+      effectiveTarget = getEffectiveDailyTarget(activeModalExercise);
     } else if (exId.startsWith('full_bonus_')) {
       effectiveTarget = 120;
     } else {
@@ -1577,8 +1621,8 @@ function TataFitDashboard({
   );
   const initialChallengeRepsForModal =
     !calendarCompletionTarget
-      ? displayedWorkout.exercises.reduce(
-          (sum, ex) => sum + (todayState.exerciseReps[ex.id] || 0),
+      ? resolvedActiveExercises.reduce(
+          (sum, item) => sum + (todayState.exerciseReps[item.exerciseId] || 0),
           0
         )
       : undefined;
@@ -1766,10 +1810,12 @@ function TataFitDashboard({
 
               <DailyWorkoutCard
                 workout={displayedWorkout}
+                resolvedExercises={resolvedActiveExercises}
                 completedExerciseIds={todayState.completedExerciseIds}
                 exerciseReps={todayState.exerciseReps}
                 onSelectExercise={ex => {
-                  setSelectedExercise(ex);
+                  setPreviewExercise(null);
+                  setSelectedActiveExerciseId(ex.id);
                   setIsExerciseModalOpen(true);
                 }}
                 onToggleExercise={handleToggleExercise}
@@ -1864,7 +1910,8 @@ function TataFitDashboard({
             todayReadinessLevel={todayReadiness?.level}
             activeTataMode={tataWorkoutMode}
             onSelectExercise={ex => {
-              setSelectedExercise(ex);
+              setSelectedActiveExerciseId(null);
+              setPreviewExercise(ex);
               setIsExerciseModalOpen(true);
             }}
             onRequestCompleteDate={(dateKey, workout, mode) => {
@@ -1894,15 +1941,50 @@ function TataFitDashboard({
 
       {/* Modals */}
       <ExerciseModal
-        exercise={selectedExercise}
-        isOpen={isExerciseModalOpen}
-        onClose={() => setIsExerciseModalOpen(false)}
-        isCompleted={selectedExercise ? todayState.completedExerciseIds.includes(selectedExercise.id) : false}
+        exercise={activeModalExercise}
+        isOpen={isExerciseModalVisible}
+        onClose={() => {
+          setIsExerciseModalOpen(false);
+          setSelectedActiveExerciseId(null);
+          setPreviewExercise(null);
+        }}
+        isCompleted={
+          selectedResolvedExercise
+            ? selectedResolvedExercise.isCompleted
+            : activeModalExercise
+            ? todayState.completedExerciseIds.includes(activeModalExercise.id)
+            : false
+        }
+        isSkipped={
+          selectedResolvedExercise
+            ? selectedResolvedExercise.isSkipped
+            : activeModalExercise
+            ? (todayState.skippedExerciseIds || []).includes(activeModalExercise.id)
+            : false
+        }
         onToggleComplete={handleToggleExercise}
-        accumulatedReps={selectedExercise ? todayState.exerciseReps[selectedExercise.id] || 0 : 0}
+        onToggleSkip={selectedResolvedExercise ? handleToggleSkipExercise : undefined}
+        resolvedExercise={selectedResolvedExercise}
+        onNavigateExercise={
+          selectedResolvedExercise
+            ? nextExerciseId => {
+                const target = resolveControlledSelectedExercise(
+                  resolvedActiveExercises,
+                  nextExerciseId
+                );
+                if (target) {
+                  setPreviewExercise(null);
+                  setSelectedActiveExerciseId(target.exerciseId);
+                }
+              }
+            : undefined
+        }
+        accumulatedReps={
+          activeModalExercise ? todayState.exerciseReps[activeModalExercise.id] || 0 : 0
+        }
         onUpdateAccumulatedReps={handleUpdateAccumulatedReps}
         onSetExerciseResult={handleSetExerciseResult}
-        feedback={selectedExercise ? exerciseFeedback[selectedExercise.id] : undefined}
+        feedback={activeModalExercise ? exerciseFeedback[activeModalExercise.id] : undefined}
         onUpdateFeedback={handleUpdateExerciseFeedback}
       />
 
@@ -1910,19 +1992,30 @@ function TataFitDashboard({
         const modalWorkout = calendarCompletionTarget?.workout || displayedWorkout;
         const modalMode = calendarCompletionTarget?.mode || tataWorkoutMode;
         const isModalRetroactive = completionTargetDate !== currentDateStr;
-        const modalEffectiveExercises = getEffectiveWorkoutExercises(
-          modalWorkout,
-          modalMode,
-          !isModalRetroactive && !!todayReadiness?.isVolumeReduced
-        );
-        const modalEffectiveIdSet = new Set(modalEffectiveExercises.map(e => e.id));
         const isTodayStateAlignedForModal =
           !isModalRetroactive &&
           todayState.dateKey === completionTargetDate &&
           (!todayState.workoutId || todayState.workoutId === modalWorkout.id);
-        const modalConfirmedCount = isTodayStateAlignedForModal
-          ? todayState.completedExerciseIds.filter(id => modalEffectiveIdSet.has(id)).length
-          : 0;
+        const modalEffectiveExercises = resolveActiveWorkoutExercises({
+          workout: modalWorkout,
+          mode: modalMode,
+          isVolumeReduced: !isModalRetroactive && !!todayReadiness?.isVolumeReduced,
+          exerciseReplacements: isModalRetroactive ? {} : exerciseReplacements,
+          completedExerciseIds: isTodayStateAlignedForModal ? todayState.completedExerciseIds : [],
+          skippedExerciseIds: isTodayStateAlignedForModal
+            ? todayState.skippedExerciseIds || []
+            : [],
+        });
+        const modalExecutionSummary = summarizeResolvedWorkoutExecution(
+          modalEffectiveExercises,
+          isTodayStateAlignedForModal
+            ? {
+                exerciseReps: todayState.exerciseReps,
+                exerciseSets: todayState.exerciseSets,
+              }
+            : undefined
+        );
+        const modalConfirmedCount = modalExecutionSummary.completedCount;
 
         return (
           <WorkoutCompletionModal
@@ -1942,7 +2035,10 @@ function TataFitDashboard({
             plannedSteps={progression.walkingStepsTarget}
             initialChallengeReps={initialChallengeRepsForModal}
             confirmedExercisesCount={modalConfirmedCount}
+            skippedExercisesCount={modalExecutionSummary.skippedCount}
+            unconfirmedExercisesCount={modalExecutionSummary.unconfirmedCount}
             totalExercisesCount={modalEffectiveExercises.length}
+            hasIndividualExerciseTracking={modalExecutionSummary.hasIndividualTracking}
             isOpen={isCompletionModalOpen}
             onClose={() => {
               setIsCompletionModalOpen(false);
