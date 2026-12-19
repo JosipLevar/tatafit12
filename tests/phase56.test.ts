@@ -12,12 +12,14 @@ import {
 import { getDefaultProgression, TodayState } from '../src/utils/storage';
 import {
   buildBenchmarkWorkoutLog,
+  createWorkoutLogEditTarget,
   evaluateBenchmarkSaveGuard,
   evaluateMainWorkoutSaveGuard,
   evaluateTataModeSaveGuard,
   formatActivityTypeLabelHr,
   getDailyActivityStatus,
   getDailyCtaVisibility,
+  resolveExistingLogForEditTarget,
 } from '../src/utils/dailyActivityStatus';
 import { buildReliableWorkoutLog } from '../src/utils/workoutLogging';
 import {
@@ -469,14 +471,15 @@ describe('Phase 5.6C – Race condition zaštita, dvostruki klik i cloud rehydra
     assert.equal(secondGuard.allowed, false);
     assert.equal(logs.length, 1);
 
-    // Main workout double-click: click 2 enters update_existing on the same log (still 1 log, no create_new)
+    // Main workout double-click in NEW modal mode (editTarget: null):
+    // click 1 creates the log, click 2 sees completed_training and is BLOCKED (still 1 log, no silent overwrite)
     let mainLogs: WorkoutLog[] = [];
     const main1 = makeLog({ dateKey: TODAY, workoutId: `strength_a_${TODAY}` });
     assert.equal(evaluateMainWorkoutSaveGuard(mainLogs, TODAY).mode, 'create_new');
     mainLogs = saveLogIntoArray(mainLogs, main1);
     const secondMainGuard = evaluateMainWorkoutSaveGuard(mainLogs, TODAY);
-    assert.equal(secondMainGuard.mode, 'update_existing');
-    mainLogs = saveLogIntoArray(mainLogs, main1);
+    assert.equal(secondMainGuard.allowed, false);
+    assert.equal(secondMainGuard.mode, 'blocked');
     assert.equal(mainLogs.length, 1);
   });
 
@@ -602,8 +605,10 @@ describe('Phase 5.6D – Uređivanje postojeće aktivnosti bez duplih nagrada i 
     const totalCountAfterFirst = progAfterFirst.totalWorkoutsCompleted;
     const ledgerCountAfterFirst = Object.keys(progAfterFirst.xpLedger || {}).length;
 
-    // 2. Edit existing completed workout (guard returns update_existing -> NEVER calls processWorkoutCompletion again!)
-    const guard = evaluateMainWorkoutSaveGuard(logs, TODAY);
+    // 2. Intentional edit of the same existing completed workout (bound by identity -> NEVER calls processWorkoutCompletion again!)
+    const guard = evaluateMainWorkoutSaveGuard(logs, TODAY, {
+      editTarget: createWorkoutLogEditTarget(firstLog),
+    });
     assert.equal(guard.allowed, true);
     assert.equal(guard.mode, 'update_existing');
     if (guard.mode !== 'update_existing') return;
@@ -668,8 +673,10 @@ describe('Phase 5.6D – Uređivanje postojeće aktivnosti bez duplih nagrada i 
     const xpAfterBench1 = rec1.updatedProgression.xp;
     const badgesAfterBench1 = [...rec1.updatedProgression.unlockedBadges];
 
-    // Edit benchmark on the same date
-    const guard = evaluateBenchmarkSaveGuard(logs, TODAY);
+    // Intentional edit of benchmark on the same date through BenchmarkModal (bound by benchmark identity)
+    const guard = evaluateBenchmarkSaveGuard(logs, TODAY, {
+      editTarget: createWorkoutLogEditTarget(log1),
+    });
     assert.equal(guard.allowed, true);
     assert.equal(guard.mode, 'update_existing');
     if (guard.mode !== 'update_existing') return;
@@ -970,5 +977,292 @@ describe('Phase 5.6E – Regresije (Queue, Benchmark tip, Multiple logs, Sync me
     assert.equal(html.includes('data-testid="daily-skipped-card"'), true);
     assert.equal(html.includes('Današnji trening je preskočen'), true);
     assert.equal(html.includes('Današnja aktivnost je završena'), false);
+  });
+});
+
+// ===========================================================================
+// F. Phase 5.6.1 – Identity-bound Save Guard & Deterministic mainSlotLog
+// ===========================================================================
+
+describe('Phase 5.6.1 – Identity-bound Save Guard i deterministički mainSlotLog', () => {
+  it('1. Novi completion modal otvoren prije spremanja benchmarka: stari modal NE smije ažurirati benchmark', () => {
+    const benchLog = buildBenchmarkWorkoutLog({
+      dateKey: TODAY,
+      result: makeBenchmarkResult(TODAY, { wallSitSeconds: 70, notes: 'Čisti benchmark.' }),
+      modeUsed: 'standard',
+      nowIso: `${TODAY}T09:30:00.000Z`,
+    });
+    const logsAfterBenchmark = [benchLog];
+
+    // Modal was opened as a NEW workout (editTarget: null) before benchmark was saved
+    const existingBound = resolveExistingLogForEditTarget(logsAfterBenchmark, null);
+    assert.equal(existingBound, undefined);
+
+    const guard = evaluateMainWorkoutSaveGuard(logsAfterBenchmark, TODAY, {
+      editTarget: null,
+    });
+    assert.equal(guard.allowed, false);
+    assert.equal(guard.mode, 'blocked');
+    if (!guard.allowed) {
+      assert.equal(guard.reason, 'completed_training');
+    }
+  });
+
+  it('2. Novi completion modal otvoren prije spremanja kardio aktivnosti: stari modal NE smije ažurirati kardio zapis', () => {
+    const cardioLog = makeLog({
+      dateKey: TODAY,
+      workoutId: `running_${TODAY}`,
+      type: 'running',
+      title: 'Lagano trčanje 5 km',
+      durationMinutes: 30,
+      userNotes: 'Odličan tempo',
+      metrics: { actualDistanceKm: 5, actualDurationSec: 1800 },
+    });
+
+    const existingBound = resolveExistingLogForEditTarget([cardioLog], null);
+    assert.equal(existingBound, undefined);
+
+    const guard = evaluateMainWorkoutSaveGuard([cardioLog], TODAY, { editTarget: null });
+    assert.equal(guard.allowed, false);
+    assert.equal(guard.mode, 'blocked');
+    if (!guard.allowed) {
+      assert.equal(guard.reason, 'completed_training');
+    }
+  });
+
+  it('3. Namjerno uređivanje istog postojećeg treninga (isti dateKey + workoutId + type): dopušteno', () => {
+    const strengthLog = makeLog({
+      dateKey: TODAY,
+      workoutId: `strength_a_${TODAY}`,
+      type: 'strength_a',
+      userNotes: 'Prva bilješka',
+    });
+    const editTarget = createWorkoutLogEditTarget(strengthLog);
+
+    const resolved = resolveExistingLogForEditTarget([strengthLog], editTarget);
+    assert.equal(resolved?.workoutId, strengthLog.workoutId);
+
+    const guard = evaluateMainWorkoutSaveGuard([strengthLog], TODAY, { editTarget });
+    assert.equal(guard.allowed, true);
+    assert.equal(guard.mode, 'update_existing');
+    if (guard.mode === 'update_existing') {
+      assert.equal(guard.existingLog.workoutId, strengthLog.workoutId);
+      assert.equal(guard.existingLog.dateKey, TODAY);
+    }
+  });
+
+  it('4. Namjerno uređivanje benchmarka kroz BenchmarkModal dopušteno, a kroz generički completion modal strogo zabranjeno', () => {
+    const benchLog = buildBenchmarkWorkoutLog({
+      dateKey: TODAY,
+      result: makeBenchmarkResult(TODAY, { wallSitSeconds: 65, maxPushups: 22 }),
+      modeUsed: 'standard',
+    });
+    const benchEditTarget = createWorkoutLogEditTarget(benchLog);
+
+    // Allowed exclusively through BenchmarkModal guard
+    const benchGuard = evaluateBenchmarkSaveGuard([benchLog], TODAY, {
+      editTarget: benchEditTarget,
+    });
+    assert.equal(benchGuard.allowed, true);
+    assert.equal(benchGuard.mode, 'update_existing');
+    if (benchGuard.mode === 'update_existing') {
+      assert.equal(benchGuard.existingLog.workoutId, benchLog.workoutId);
+    }
+
+    // Strictly blocked through generic WorkoutCompletionModal guard & resolver
+    assert.equal(resolveExistingLogForEditTarget([benchLog], benchEditTarget), undefined);
+    const genericGuard = evaluateMainWorkoutSaveGuard([benchLog], TODAY, {
+      editTarget: benchEditTarget,
+    });
+    assert.equal(genericGuard.allowed, false);
+    assert.equal(genericGuard.mode, 'blocked');
+    if (!genericGuard.allowed) {
+      assert.equal(genericGuard.reason, 'benchmark_modal_required');
+    }
+  });
+
+  it('5. Identitet postojećeg zapisa promijenjen nakon otvaranja modala: spremanje blokirano (i za glavni i za benchmark modal)', () => {
+    const originalStrength = makeLog({
+      dateKey: TODAY,
+      workoutId: `strength_a_${TODAY}`,
+      type: 'strength_a',
+    });
+    const boundTarget = createWorkoutLogEditTarget(originalStrength);
+
+    // Meanwhile, original log was replaced by a different activity (e.g., mobility or benchmark or different workoutId)
+    const replacedByMobility = makeLog({
+      dateKey: TODAY,
+      workoutId: `hip_mobility_${TODAY}`,
+      type: 'hip_mobility',
+      title: 'Mobilnost kukova',
+    });
+
+    assert.equal(resolveExistingLogForEditTarget([replacedByMobility], boundTarget), undefined);
+
+    const guardAfterReplace = evaluateMainWorkoutSaveGuard([replacedByMobility], TODAY, {
+      editTarget: boundTarget,
+    });
+    assert.equal(guardAfterReplace.allowed, false);
+    assert.equal(guardAfterReplace.mode, 'blocked');
+    if (!guardAfterReplace.allowed) {
+      assert.equal(guardAfterReplace.reason, 'edit_target_mismatch');
+    }
+
+    // Also blocked if same workoutId somehow changed type to benchmark or another workout type
+    const mutatedTypeLog = makeLog({
+      dateKey: TODAY,
+      workoutId: originalStrength.workoutId,
+      type: 'running',
+    });
+    const guardAfterTypeDrift = evaluateMainWorkoutSaveGuard([mutatedTypeLog], TODAY, {
+      editTarget: boundTarget,
+    });
+    assert.equal(guardAfterTypeDrift.allowed, false);
+    if (!guardAfterTypeDrift.allowed) {
+      assert.equal(guardAfterTypeDrift.reason, 'edit_target_mismatch');
+    }
+
+    // Benchmark modal opened for edit, then benchmark log was replaced by different workoutId or non-benchmark
+    const benchLog1 = buildBenchmarkWorkoutLog({
+      dateKey: TODAY,
+      result: makeBenchmarkResult(TODAY),
+      modeUsed: 'standard',
+    });
+    const benchTarget = createWorkoutLogEditTarget(benchLog1);
+    const benchGuardMismatch = evaluateBenchmarkSaveGuard([replacedByMobility], TODAY, {
+      editTarget: benchTarget,
+    });
+    assert.equal(benchGuardMismatch.allowed, false);
+    if (!benchGuardMismatch.allowed) {
+      assert.equal(benchGuardMismatch.reason, 'edit_target_mismatch');
+    }
+
+    // New BenchmarkModal opened before another benchmark arrived on same date -> blocked
+    const newBenchGuard = evaluateBenchmarkSaveGuard([benchLog1], TODAY, { editTarget: null });
+    assert.equal(newBenchGuard.allowed, false);
+    if (!newBenchGuard.allowed) {
+      assert.equal(newBenchGuard.reason, 'completed_training');
+    }
+  });
+
+  it('6. Benchmark rezultati i benchmark bilješka ostaju 100% netaknuti nakon odbijenog generičkog spremanja', () => {
+    const initialProg = makeFreshProgression();
+    const benchResult = makeBenchmarkResult(TODAY, {
+      wallSitSeconds: 82,
+      plankSeconds: 74,
+      maxPushups: 26,
+      upperBackHoldSeconds: 58,
+      notes: 'Osobni rekord bez boli.',
+    });
+    const benchOutcome = recordBenchmarkResult(benchResult, initialProg);
+    const savedBenchLog = buildBenchmarkWorkoutLog({
+      dateKey: TODAY,
+      result: benchResult,
+      modeUsed: 'standard',
+      nowIso: `${TODAY}T10:00:00.000Z`,
+    });
+    let logs = saveLogIntoArray([], savedBenchLog);
+    const snapshotBefore = JSON.stringify(logs[0]);
+
+    // Stale generic completion modal (opened before benchmark, editTarget === null) tries to save
+    const tryGenericSave = (currentLogs: WorkoutLog[]): WorkoutLog[] => {
+      const staleGuard = evaluateMainWorkoutSaveGuard(currentLogs, TODAY, { editTarget: null });
+      if (!staleGuard.allowed) return currentLogs;
+      const overwritten = buildReliableWorkoutLog({
+        dateKey: TODAY,
+        plannedWorkout: STRENGTH_A_WORKOUT,
+        activeWorkout: STRENGTH_A_WORKOUT,
+        modeUsed: 'standard',
+        isVolumeReduced: false,
+        isRetroactiveDate: false,
+        todayState: makeEmptyTodayState(TODAY),
+        difficulty: 'too_hard',
+        painRating: 4,
+        userNotes: 'Slučajna zamjena bilješke',
+        durationMinutes: 40,
+        existingCompletedLog: staleGuard.existingLog,
+      });
+      return saveLogIntoArray(currentLogs, overwritten);
+    };
+
+    assert.equal(evaluateMainWorkoutSaveGuard(logs, TODAY, { editTarget: null }).allowed, false);
+    logs = tryGenericSave(logs);
+
+    assert.equal(logs.length, 1);
+    assert.equal(JSON.stringify(logs[0]), snapshotBefore);
+    assert.equal(logs[0].userNotes.includes('Osobni rekord bez boli.'), true);
+    assert.equal(logs[0].performedExercises?.[0].actualCount, 82);
+    assert.equal(logs[0].performedExercises?.[1].actualCount, 74);
+    assert.equal(logs[0].performedExercises?.[2].actualCount, 26);
+    assert.equal(logs[0].performedExercises?.[3].actualCount, 58);
+    assert.equal(benchOutcome.updatedProgression.benchmarkHistory?.[0].wallSitSeconds, 82);
+    assert.equal(
+      benchOutcome.updatedProgression.benchmarkHistory?.[0].notes,
+      'Osobni rekord bez boli.'
+    );
+  });
+
+  it('7. mainSlotLog deterministički bira completed -> rest_day -> skipped -> null neovisno o redoslijedu ulaznog niza', () => {
+    const completedMain = makeLog({
+      dateKey: TODAY,
+      workoutId: `strength_a_${TODAY}`,
+      type: 'strength_a',
+      status: 'completed',
+    });
+    const restDayLog = makeLog({
+      dateKey: TODAY,
+      workoutId: `rest_${TODAY}`,
+      type: 'recovery_choice',
+      status: 'rest_day',
+      durationMinutes: 0,
+      completedExerciseIds: [],
+    });
+    const skippedLog = makeLog({
+      dateKey: TODAY,
+      workoutId: `strength_b_${TODAY}`,
+      type: 'strength_b',
+      status: 'skipped',
+      durationMinutes: 0,
+      completedExerciseIds: [],
+    });
+    const tataLog = makeTataModeLog(TODAY, '01');
+
+    // Completed always beats skipped and rest_day regardless of array order
+    assert.equal(
+      getDailyActivityStatus([skippedLog, completedMain], TODAY).mainSlotLog?.workoutId,
+      completedMain.workoutId
+    );
+    assert.equal(
+      getDailyActivityStatus([completedMain, skippedLog], TODAY).mainSlotLog?.workoutId,
+      completedMain.workoutId
+    );
+    assert.equal(
+      getDailyActivityStatus([restDayLog, completedMain], TODAY).mainSlotLog?.workoutId,
+      completedMain.workoutId
+    );
+    assert.equal(
+      getDailyActivityStatus([skippedLog, restDayLog, tataLog, completedMain], TODAY).mainSlotLog
+        ?.workoutId,
+      completedMain.workoutId
+    );
+
+    // Rest day always beats skipped regardless of array order
+    assert.equal(
+      getDailyActivityStatus([skippedLog, restDayLog], TODAY).mainSlotLog?.workoutId,
+      restDayLog.workoutId
+    );
+    assert.equal(
+      getDailyActivityStatus([restDayLog, skippedLog], TODAY).mainSlotLog?.workoutId,
+      restDayLog.workoutId
+    );
+
+    // Skipped chosen when neither completed non-Tata nor rest_day exists
+    assert.equal(
+      getDailyActivityStatus([tataLog, skippedLog], TODAY).mainSlotLog?.workoutId,
+      skippedLog.workoutId
+    );
+
+    // Standalone Tata Mode alone still leaves mainSlotLog === null
+    assert.equal(getDailyActivityStatus([tataLog], TODAY).mainSlotLog, null);
   });
 });

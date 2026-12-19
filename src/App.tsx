@@ -101,12 +101,15 @@ import {
   isStandaloneTataModeLog,
 } from './utils/tataModeEngine';
 import {
+  WorkoutLogEditTarget,
   buildBenchmarkWorkoutLog,
+  createWorkoutLogEditTarget,
   evaluateBenchmarkSaveGuard,
   evaluateMainWorkoutSaveGuard,
   evaluateTataModeSaveGuard,
   getDailyActivityStatus,
   getDailyCtaVisibility,
+  resolveExistingLogForEditTarget,
 } from './utils/dailyActivityStatus';
 import {
   CHALLENGE_MAP,
@@ -229,6 +232,9 @@ function TataFitDashboard({
   const [previewExercise, setPreviewExercise] = useState<ExerciseItem | null>(null);
   const [isExerciseModalOpen, setIsExerciseModalOpen] = useState<boolean>(false);
   const [isCompletionModalOpen, setIsCompletionModalOpen] = useState<boolean>(false);
+  const [completionModalEditTarget, setCompletionModalEditTarget] =
+    useState<WorkoutLogEditTarget | null>(null);
+  const completionModalEditTargetRef = useRef<WorkoutLogEditTarget | null>(null);
   const [calendarCompletionTarget, setCalendarCompletionTarget] = useState<{
     dateKey: string;
     workout: DailyWorkout;
@@ -249,11 +255,75 @@ function TataFitDashboard({
   const [isXpStoreModalOpen, setIsXpStoreModalOpen] = useState<boolean>(false);
   const [isBenchmarkModalOpen, setIsBenchmarkModalOpen] = useState<boolean>(false);
   const [benchmarkTargetDateKey, setBenchmarkTargetDateKey] = useState<string | null>(null);
+  const benchmarkModalEditTargetRef = useRef<WorkoutLogEditTarget | null>(null);
   const [isTataModeModalOpen, setIsTataModeModalOpen] = useState<boolean>(false);
   const [showCompletedExerciseReview, setShowCompletedExerciseReview] = useState<boolean>(false);
   const [dailyActionNotice, setDailyActionNotice] = useState<string | null>(null);
   const [unlockedBadgeBanner, setUnlockedBadgeBanner] = useState<Badge | null>(null);
   const [completedChallengeNotice, setCompletedChallengeNotice] = useState<ChallengeInstance | null>(null);
+
+  const openCompletionModalForNew = (
+    calendarTarget: { dateKey: string; workout: DailyWorkout; mode: TataWorkoutMode } | null = null
+  ) => {
+    const targetDate = calendarTarget?.dateKey || currentDateStr;
+    if (getDailyActivityStatus(workoutLogsRef.current, targetDate).isDailyActivityLocked) {
+      setDailyActionNotice(
+        'Za ovaj datum je već završena trening-aktivnost ili dan odmora. Novi trening nije moguće pokrenuti.'
+      );
+      return;
+    }
+    completionModalEditTargetRef.current = null;
+    setCompletionModalEditTarget(null);
+    setCalendarCompletionTarget(calendarTarget);
+    setIsCompletionModalOpen(true);
+  };
+
+  const openCompletionModalForEdit = (log: WorkoutLog) => {
+    if (log.type === 'benchmark' || isStandaloneTataModeLog(log) || log.status !== 'completed') {
+      return;
+    }
+    const target = createWorkoutLogEditTarget(log);
+    completionModalEditTargetRef.current = target;
+    setCompletionModalEditTarget(target);
+    setCalendarCompletionTarget(null);
+    setIsCompletionModalOpen(true);
+  };
+
+  const closeCompletionModal = () => {
+    setIsCompletionModalOpen(false);
+    setCalendarCompletionTarget(null);
+    completionModalEditTargetRef.current = null;
+    setCompletionModalEditTarget(null);
+  };
+
+  const openBenchmarkModalForNew = (dateKey: string | null = null) => {
+    const targetDate = dateKey || currentDateStr;
+    if (getDailyActivityStatus(workoutLogsRef.current, targetDate).isDailyActivityLocked) {
+      setDailyActionNotice(
+        'Za ovaj datum je već završena trening-aktivnost ili dan odmora. Novi benchmark nije moguće pokrenuti.'
+      );
+      return;
+    }
+    benchmarkModalEditTargetRef.current = null;
+    setBenchmarkTargetDateKey(dateKey);
+    setIsBenchmarkModalOpen(true);
+  };
+
+  const openBenchmarkModalForEdit = (log: WorkoutLog) => {
+    if (log.type !== 'benchmark' || log.status !== 'completed') {
+      return;
+    }
+    const target = createWorkoutLogEditTarget(log);
+    benchmarkModalEditTargetRef.current = target;
+    setBenchmarkTargetDateKey(log.dateKey);
+    setIsBenchmarkModalOpen(true);
+  };
+
+  const closeBenchmarkModal = () => {
+    setIsBenchmarkModalOpen(false);
+    setBenchmarkTargetDateKey(null);
+    benchmarkModalEditTargetRef.current = null;
+  };
 
   const scheduleCloudProfileSave = useCallback(
     (nextProg: UserProgression, nextToday: TodayState, immediate = false) => {
@@ -1234,11 +1304,12 @@ function TataFitDashboard({
         ? getWorkoutDurationInfo(targetWorkout, targetMode, false).minutes
         : adjustedDurationMin);
 
-    const mainGuard = evaluateMainWorkoutSaveGuard(workoutLogsRef.current, effectiveDate);
+    const mainGuard = evaluateMainWorkoutSaveGuard(workoutLogsRef.current, effectiveDate, {
+      editTarget: completionModalEditTargetRef.current,
+    });
     if (!mainGuard.allowed) {
       setDailyActionNotice(mainGuard.messageHr);
-      setCalendarCompletionTarget(null);
-      setIsCompletionModalOpen(false);
+      closeCompletionModal();
       return;
     }
 
@@ -1321,6 +1392,8 @@ function TataFitDashboard({
           .catch(err => console.warn('Cloud sync warning:', err));
       }
       setCalendarCompletionTarget(null);
+      completionModalEditTargetRef.current = null;
+      setCompletionModalEditTarget(null);
       return;
     }
 
@@ -1374,17 +1447,20 @@ function TataFitDashboard({
         .catch(err => console.warn('Cloud workout sync warning:', err));
     }
     setCalendarCompletionTarget(null);
+    completionModalEditTargetRef.current = null;
+    setCompletionModalEditTarget(null);
   };
 
   const handleSaveBenchmarkResult = (result: BenchmarkResult) => {
     const effectiveDate = result.dateKey || benchmarkTargetDateKey || currentDateStr;
     const isRetroactiveDate = effectiveDate !== currentDateStr;
 
-    const benchGuard = evaluateBenchmarkSaveGuard(workoutLogsRef.current, effectiveDate);
+    const benchGuard = evaluateBenchmarkSaveGuard(workoutLogsRef.current, effectiveDate, {
+      editTarget: benchmarkModalEditTargetRef.current,
+    });
     if (!benchGuard.allowed) {
       setDailyActionNotice(benchGuard.messageHr);
-      setIsBenchmarkModalOpen(false);
-      setBenchmarkTargetDateKey(null);
+      closeBenchmarkModal();
       return;
     }
 
@@ -1437,6 +1513,7 @@ function TataFitDashboard({
           .catch(err => console.warn('Cloud benchmark update warning:', err));
       }
       setBenchmarkTargetDateKey(null);
+      benchmarkModalEditTargetRef.current = null;
       return;
     }
 
@@ -1509,6 +1586,7 @@ function TataFitDashboard({
         .catch(err => console.warn('Cloud benchmark sync warning:', err));
     }
     setBenchmarkTargetDateKey(null);
+    benchmarkModalEditTargetRef.current = null;
   };
 
   const handleSkipWorkout = () => {
@@ -1616,11 +1694,9 @@ function TataFitDashboard({
   const activeChallenges = normalizeChallengeState(progression.challengeState).active;
 
   const completionTargetDate = calendarCompletionTarget?.dateKey || currentDateStr;
-  const existingLogForCompletionModal = workoutLogs.find(
-    l =>
-      l.dateKey === completionTargetDate &&
-      !isStandaloneTataModeLog(l) &&
-      l.status === 'completed'
+  const existingLogForCompletionModal = resolveExistingLogForEditTarget(
+    workoutLogs,
+    completionModalEditTarget
   );
   const initialChallengeRepsForModal =
     !calendarCompletionTarget
@@ -1765,12 +1841,12 @@ function TataFitDashboard({
                     dailyCtaVisibility.showDailyCompletionCard &&
                     !dailyActivityStatus.isPrimaryStandaloneTataMode
                       ? () => {
+                          const targetLog = dailyActivityStatus.primaryLog;
+                          if (!targetLog) return;
                           if (dailyActivityStatus.isPrimaryBenchmark) {
-                            setBenchmarkTargetDateKey(currentDateStr);
-                            setIsBenchmarkModalOpen(true);
+                            openBenchmarkModalForEdit(targetLog);
                           } else {
-                            setCalendarCompletionTarget(null);
-                            setIsCompletionModalOpen(true);
+                            openCompletionModalForEdit(targetLog);
                           }
                         }
                       : undefined
@@ -1793,12 +1869,12 @@ function TataFitDashboard({
                   }}
                   onToggleExercise={handleToggleExercise}
                   onCompleteWorkout={() => {
+                    const targetLog = dailyActivityStatus.primaryLog;
+                    if (!targetLog) return;
                     if (dailyActivityStatus.isPrimaryBenchmark) {
-                      setBenchmarkTargetDateKey(currentDateStr);
-                      setIsBenchmarkModalOpen(true);
+                      openBenchmarkModalForEdit(targetLog);
                     } else {
-                      setCalendarCompletionTarget(null);
-                      setIsCompletionModalOpen(true);
+                      openCompletionModalForEdit(targetLog);
                     }
                   }}
                   isDadMode={progression.preferences.dadMode}
@@ -1945,10 +2021,7 @@ function TataFitDashboard({
                       setIsExerciseModalOpen(true);
                     }}
                     onToggleExercise={handleToggleExercise}
-                    onCompleteWorkout={() => {
-                      setCalendarCompletionTarget(null);
-                      setIsCompletionModalOpen(true);
-                    }}
+                    onCompleteWorkout={() => openCompletionModalForNew(null)}
                     onSkipWorkout={handleSkipWorkout}
                     isDadMode={progression.preferences.dadMode}
                     isWorkoutAlreadyLogged={isCurrentWorkoutAlreadyLogged}
@@ -1966,16 +2039,7 @@ function TataFitDashboard({
                     todayReadiness={todayReadiness}
                     onOpenBenchmarkModal={
                       dailyCtaVisibility.showBenchmarkStartCta
-                        ? () => {
-                            if (
-                              getDailyActivityStatus(workoutLogsRef.current, currentDateStr)
-                                .isDailyActivityLocked
-                            ) {
-                              return;
-                            }
-                            setBenchmarkTargetDateKey(null);
-                            setIsBenchmarkModalOpen(true);
-                          }
+                        ? () => openBenchmarkModalForNew(null)
                         : undefined
                     }
                     onLogRestDay={() => handleLogRestDay()}
@@ -2052,14 +2116,10 @@ function TataFitDashboard({
               setPreviewExercise(ex);
               setIsExerciseModalOpen(true);
             }}
-            onRequestCompleteDate={(dateKey, workout, mode) => {
-              setCalendarCompletionTarget({ dateKey, workout, mode });
-              setIsCompletionModalOpen(true);
-            }}
-            onRequestBenchmarkDate={dateKey => {
-              setBenchmarkTargetDateKey(dateKey);
-              setIsBenchmarkModalOpen(true);
-            }}
+            onRequestCompleteDate={(dateKey, workout, mode) =>
+              openCompletionModalForNew({ dateKey, workout, mode })
+            }
+            onRequestBenchmarkDate={dateKey => openBenchmarkModalForNew(dateKey)}
             onLogRestDayForDate={dateKey => handleLogRestDay(dateKey)}
             onMoveTodayLogToYesterday={handleMoveTodayLogToYesterday}
             onOpenDadGuide={() => setIsDadGuideOpen(true)}
@@ -2181,10 +2241,7 @@ function TataFitDashboard({
             totalExercisesCount={modalEffectiveExercises.length}
             hasIndividualExerciseTracking={modalExecutionSummary.hasIndividualTracking}
             isOpen={isCompletionModalOpen}
-            onClose={() => {
-              setIsCompletionModalOpen(false);
-              setCalendarCompletionTarget(null);
-            }}
+            onClose={closeCompletionModal}
             onSubmitLog={handleSubmitLog}
           />
         );
@@ -2249,10 +2306,7 @@ function TataFitDashboard({
 
       <BenchmarkModal
         isOpen={isBenchmarkModalOpen}
-        onClose={() => {
-          setIsBenchmarkModalOpen(false);
-          setBenchmarkTargetDateKey(null);
-        }}
+        onClose={closeBenchmarkModal}
         progression={progression}
         todayExerciseReps={
           !benchmarkTargetDateKey || benchmarkTargetDateKey === currentDateStr

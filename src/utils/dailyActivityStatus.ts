@@ -88,12 +88,27 @@ export function getDailyActivityStatus(
     ? workoutLogs.filter(l => l && l.dateKey === dateKey)
     : [];
 
+  const nonTataLogs = logsForDate.filter(l => !isStandaloneTataModeLog(l));
+  const completedNonTataLogs = nonTataLogs
+    .filter(l => l.status === 'completed')
+    .sort(compareCompletedLogsPriority);
+  const restDayNonTataLogs = nonTataLogs
+    .filter(l => l.status === 'rest_day')
+    .sort(compareCompletedLogsPriority);
+  const skippedNonTataLogs = nonTataLogs
+    .filter(l => l.status === 'skipped')
+    .sort(compareCompletedLogsPriority);
+
+  // Deterministic mainSlotLog priority (independent of storage/cloud sync order):
+  // 1. completed non-Tata Mode log
+  // 2. rest_day log
+  // 3. skipped log
+  // 4. null
   const mainSlotLog =
-    logsForDate.find(
-      l =>
-        !isStandaloneTataModeLog(l) &&
-        (l.status === 'completed' || l.status === 'skipped' || l.status === 'rest_day')
-    ) || null;
+    completedNonTataLogs[0] ||
+    restDayNonTataLogs[0] ||
+    skippedNonTataLogs[0] ||
+    null;
 
   const completedLogs = logsForDate
     .filter(l => l.status === 'completed')
@@ -217,10 +232,83 @@ export function getDailyCtaVisibility(status: DailyActivityStatus): DailyCtaVisi
   };
 }
 
+export interface WorkoutLogEditTarget {
+  dateKey: string;
+  workoutId: string;
+  type: WorkoutType;
+}
+
+export interface MainWorkoutSaveGuardOptions {
+  /**
+   * Explicit identity of the existing completed WorkoutLog bound when the generic completion modal
+   * was intentionally opened in EDIT mode.
+   * - `null` / `undefined` means the modal was opened to save a NEW workout.
+   * - Non-null means the modal may update ONLY that exact `(dateKey, workoutId, type)` log
+   *   (and never a `benchmark` or standalone Tata Mode log).
+   */
+  editTarget?: WorkoutLogEditTarget | null;
+}
+
+export interface BenchmarkSaveGuardOptions {
+  /**
+   * Explicit identity of the existing completed `benchmark` WorkoutLog bound when `BenchmarkModal`
+   * was intentionally opened in EDIT mode.
+   * - `null` / `undefined` means `BenchmarkModal` was opened to save a NEW benchmark.
+   * - Non-null means `BenchmarkModal` may update ONLY that exact `(dateKey, workoutId, 'benchmark')` log.
+   */
+  editTarget?: WorkoutLogEditTarget | null;
+}
+
+export function createWorkoutLogEditTarget(
+  log: Pick<WorkoutLog, 'dateKey' | 'workoutId' | 'type'>
+): WorkoutLogEditTarget {
+  return {
+    dateKey: log.dateKey,
+    workoutId: log.workoutId,
+    type: log.type,
+  };
+}
+
+export function getWorkoutLogIdentityKey(
+  log: Pick<WorkoutLog, 'dateKey' | 'workoutId'>
+): string {
+  return `${log.dateKey}::${log.workoutId}`;
+}
+
+/**
+ * Resolves the exact existing WorkoutLog bound to an open generic completion modal.
+ * Returns `undefined` whenever the modal was opened for a new workout (`editTarget == null`),
+ * when the target is a `benchmark`, or when the bound `(dateKey, workoutId, type)` record
+ * no longer exists as a completed non-Tata Mode log.
+ */
+export function resolveExistingLogForEditTarget(
+  workoutLogs: readonly WorkoutLog[],
+  editTarget: WorkoutLogEditTarget | null | undefined
+): WorkoutLog | undefined {
+  if (!editTarget) return undefined;
+  if (editTarget.type === 'benchmark') return undefined;
+  return workoutLogs.find(
+    l =>
+      l.dateKey === editTarget.dateKey &&
+      l.workoutId === editTarget.workoutId &&
+      l.type === editTarget.type &&
+      l.type !== 'benchmark' &&
+      !isStandaloneTataModeLog(l) &&
+      l.status === 'completed'
+  );
+}
+
+export type SaveGuardBlockedReason =
+  | 'completed_training'
+  | 'rest_day'
+  | 'duplicate_id'
+  | 'edit_target_mismatch'
+  | 'benchmark_modal_required';
+
 export type SaveGuardDecision =
   | { allowed: true; mode: 'create_new'; existingLog?: undefined }
   | { allowed: true; mode: 'update_existing'; existingLog: WorkoutLog }
-  | { allowed: false; mode: 'blocked'; reason: 'completed_training' | 'rest_day' | 'duplicate_id'; messageHr: string };
+  | { allowed: false; mode: 'blocked'; reason: SaveGuardBlockedReason; messageHr: string };
 
 /**
  * Guard for saving a standalone Tata Mode log (blocks stale/already-open modals & double-clicks
@@ -266,28 +354,91 @@ export function evaluateTataModeSaveGuard(
 }
 
 /**
- * Guard for saving a main workout log (today or retroactive calendar date).
- * - If a completed main log already exists on `dateKey`, allows `update_existing` (edit without duplicate rewards).
- * - If another completed training (e.g. standalone Tata Mode) or Rest Day already exists on `dateKey`, blocks creating a second training.
+ * Identity-bound guard for saving a main workout log (today or retroactive calendar date)
+ * through the generic WorkoutCompletionModal.
+ *
+ * Rules:
+ * - New-workout modal (`editTarget == null`): if ANY completed training activity (benchmark,
+ *   cardio, mobility, strength, Tata Mode) or Rest Day already exists on `dateKey`, BLOCKS save
+ *   so a stale modal can NEVER overwrite or silently update another activity.
+ * - Intentional edit modal (`editTarget != null`): ONLY allows `update_existing` if the exact
+ *   bound `(dateKey, workoutId, type)` completed non-Tata, non-benchmark log still exists.
+ * - Benchmark logs can NEVER be edited via generic WorkoutCompletionModal (`benchmark_modal_required`).
  */
 export function evaluateMainWorkoutSaveGuard(
   workoutLogs: readonly WorkoutLog[],
-  dateKey: string
+  dateKey: string,
+  options?: MainWorkoutSaveGuardOptions
 ): SaveGuardDecision {
-  const existingMainCompleted = workoutLogs.find(
-    l =>
-      l.dateKey === dateKey &&
-      !isStandaloneTataModeLog(l) &&
-      l.status === 'completed'
-  );
-  if (existingMainCompleted) {
+  const editTarget = options?.editTarget ?? null;
+
+  if (editTarget) {
+    if (editTarget.type === 'benchmark') {
+      return {
+        allowed: false,
+        mode: 'blocked',
+        reason: 'benchmark_modal_required',
+        messageHr:
+          'Benchmark rezultate moguće je uređivati isključivo kroz Benchmark prozor.',
+      };
+    }
+
+    if (editTarget.dateKey !== dateKey) {
+      return {
+        allowed: false,
+        mode: 'blocked',
+        reason: 'edit_target_mismatch',
+        messageHr:
+          'Zapis za uređivanje više ne odgovara odabranom datumu. Ponovno otvori aktivnost prije spremanja.',
+      };
+    }
+
+    const matchedByIdentity = workoutLogs.find(
+      l =>
+        l.dateKey === dateKey &&
+        l.workoutId === editTarget.workoutId &&
+        !isStandaloneTataModeLog(l) &&
+        l.status === 'completed'
+    );
+
+    if (!matchedByIdentity) {
+      return {
+        allowed: false,
+        mode: 'blocked',
+        reason: 'edit_target_mismatch',
+        messageHr:
+          'Aktivnost za uređivanje se u međuvremenu promijenila ili je zamijenjena drugom aktivnošću. Spremanje je otkazano.',
+      };
+    }
+
+    if (matchedByIdentity.type === 'benchmark') {
+      return {
+        allowed: false,
+        mode: 'blocked',
+        reason: 'benchmark_modal_required',
+        messageHr:
+          'Benchmark rezultate moguće je uređivati isključivo kroz Benchmark prozor.',
+      };
+    }
+
+    if (matchedByIdentity.type !== editTarget.type) {
+      return {
+        allowed: false,
+        mode: 'blocked',
+        reason: 'edit_target_mismatch',
+        messageHr:
+          'Tip aktivnosti se u međuvremenu promijenio. Ponovno otvori zapis prije spremanja.',
+      };
+    }
+
     return {
       allowed: true,
       mode: 'update_existing',
-      existingLog: existingMainCompleted,
+      existingLog: matchedByIdentity,
     };
   }
 
+  // Modal opened to save a NEW workout: any existing completed activity or Rest Day blocks it.
   const daily = getDailyActivityStatus(workoutLogs, dateKey);
   if (daily.status === 'completed_training') {
     return {
@@ -311,27 +462,56 @@ export function evaluateMainWorkoutSaveGuard(
 }
 
 /**
- * Guard for saving a Benchmark result on `dateKey` (today or retroactive).
- * - If a completed `benchmark` WorkoutLog already exists on `dateKey`, returns `update_existing`
- *   so editing updates the exact same log without duplicating XP, badges, or WorkoutLogs.
- * - If another completed training activity (strength, cardio, Tata Mode) or Rest Day already occupies `dateKey`,
- *   blocks creating a second training activity on that date.
+ * Identity-bound guard for saving a Benchmark result on `dateKey` (today or retroactive)
+ * exclusively through `BenchmarkModal`.
+ *
+ * Rules:
+ * - Intentional edit modal (`editTarget != null`): ONLY allows `update_existing` if the exact
+ *   bound `(dateKey, workoutId, 'benchmark')` completed benchmark log still exists.
+ * - New-benchmark modal (`editTarget == null`): if ANY completed training activity (including
+ *   another benchmark, strength, cardio, or Tata Mode) or Rest Day already exists on `dateKey`,
+ *   BLOCKS creating a second training activity on that date.
  */
 export function evaluateBenchmarkSaveGuard(
   workoutLogs: readonly WorkoutLog[],
-  dateKey: string
+  dateKey: string,
+  options?: BenchmarkSaveGuardOptions
 ): SaveGuardDecision {
-  const existingBenchmark = workoutLogs.find(
-    l =>
-      l.dateKey === dateKey &&
-      l.type === 'benchmark' &&
-      l.status === 'completed'
-  );
-  if (existingBenchmark) {
+  const editTarget = options?.editTarget ?? null;
+
+  if (editTarget) {
+    if (editTarget.dateKey !== dateKey || editTarget.type !== 'benchmark') {
+      return {
+        allowed: false,
+        mode: 'blocked',
+        reason: 'edit_target_mismatch',
+        messageHr:
+          'Benchmark zapis za uređivanje se u međuvremenu promijenio. Ponovno otvori benchmark prije spremanja.',
+      };
+    }
+
+    const matchedBenchmark = workoutLogs.find(
+      l =>
+        l.dateKey === dateKey &&
+        l.workoutId === editTarget.workoutId &&
+        l.type === 'benchmark' &&
+        l.status === 'completed'
+    );
+
+    if (!matchedBenchmark) {
+      return {
+        allowed: false,
+        mode: 'blocked',
+        reason: 'edit_target_mismatch',
+        messageHr:
+          'Benchmark zapis se u međuvremenu promijenio ili više ne postoji. Ponovno otvori benchmark prije spremanja.',
+      };
+    }
+
     return {
       allowed: true,
       mode: 'update_existing',
-      existingLog: existingBenchmark,
+      existingLog: matchedBenchmark,
     };
   }
 
