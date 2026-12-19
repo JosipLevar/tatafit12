@@ -1135,6 +1135,623 @@ export function chunkItems<T>(items: T[], size = MAX_FIRESTORE_BATCH_OPS): T[][]
   return chunks;
 }
 
+// ============================================================================
+// Phase 5.1.3.1 – Safe Recovery for Incomplete (`detailsStatus: 'writing'`) WorkoutLogs
+// ============================================================================
+
+export type WorkoutLogSourceProvenance =
+  | 'local_authoritative'
+  | 'cloud_complete'
+  | 'cloud_partial_writing';
+
+/**
+ * In-memory provenance registry marking WorkoutLog objects derived from an incomplete
+ * cloud parent (`detailsMode === 'normalized' && detailsStatus === 'writing'`).
+ * Such objects must NEVER overwrite a complete local WorkoutLog or trigger recovery/finalization.
+ */
+const INCOMPLETE_WRITING_CLOUD_LOG_REGISTRY = new WeakSet<WorkoutLog>();
+
+export function markIncompleteWritingCloudLog(log: WorkoutLog): WorkoutLog {
+  INCOMPLETE_WRITING_CLOUD_LOG_REGISTRY.add(log);
+  return log;
+}
+
+export function isIncompleteWritingCloudLog(log: WorkoutLog | null | undefined): boolean {
+  if (!log || typeof log !== 'object') return false;
+  return INCOMPLETE_WRITING_CLOUD_LOG_REGISTRY.has(log);
+}
+
+export function isCloudWorkoutLogIncompleteWriting(
+  rawDoc: Record<string, unknown> | null | undefined
+): boolean {
+  if (!rawDoc || typeof rawDoc !== 'object') return false;
+  return rawDoc.detailsMode === 'normalized' && rawDoc.detailsStatus === 'writing';
+}
+
+export function getWorkoutLogKey(log: Pick<WorkoutLog, 'dateKey' | 'workoutId'>): string {
+  return `${log.dateKey}_${log.workoutId}`;
+}
+
+/**
+ * Verifies whether a candidate local `WorkoutLog` is a reliable, complete source
+ * eligible to recover a cloud parent stuck in `detailsStatus: 'writing'`.
+ *
+ * Never trusts:
+ * - missing local record
+ * - any object marked as an incomplete cloud reconstruction
+ * - a completed tracked workout missing `performedExercises` or missing exercises recorded on the cloud parent
+ */
+export function isTrustedCompleteLocalWorkoutLog(
+  localLog: WorkoutLog | null | undefined,
+  cloudParentRaw: Record<string, unknown>
+): boolean {
+  if (!localLog || isIncompleteWritingCloudLog(localLog)) {
+    return false;
+  }
+
+  const cloudDateKey = typeof cloudParentRaw.dateKey === 'string' ? cloudParentRaw.dateKey : '';
+  const cloudWorkoutId = normalizeWorkoutId(
+    typeof cloudParentRaw.workoutId === 'string' ? cloudParentRaw.workoutId : null
+  );
+  const localWorkoutId = normalizeWorkoutId(localLog.workoutId);
+
+  if (!cloudDateKey || localLog.dateKey !== cloudDateKey) return false;
+  if (!cloudWorkoutId || localWorkoutId !== cloudWorkoutId) return false;
+
+  if (localLog.status === 'rest_day' || localLog.status === 'skipped') {
+    return cloudParentRaw.status === localLog.status;
+  }
+
+  if (localLog.status !== 'completed') {
+    return false;
+  }
+
+  // Explicitly confirmed whole session without per-exercise tracking
+  if (localLog.sessionConfirmedWithoutExerciseTracking === true) {
+    return true;
+  }
+
+  const cloudCompletedIds = Array.isArray(cloudParentRaw.completedExerciseIds)
+    ? (cloudParentRaw.completedExerciseIds as unknown[]).filter(
+        (id): id is string => typeof id === 'string' && id.length > 0
+      )
+    : [];
+  const cloudPlannedIds = Array.isArray(cloudParentRaw.plannedExerciseIds)
+    ? (cloudParentRaw.plannedExerciseIds as unknown[]).filter(
+        (id): id is string => typeof id === 'string' && id.length > 0
+      )
+    : [];
+  const expectsPerformedExercises =
+    cloudParentRaw.sessionConfirmedWithoutExerciseTracking !== true &&
+    (cloudCompletedIds.length > 0 ||
+      cloudPlannedIds.length > 0 ||
+      cloudParentRaw.schemaVersion === 2);
+
+  if (!expectsPerformedExercises) {
+    return true;
+  }
+
+  if (!Array.isArray(localLog.performedExercises) || localLog.performedExercises.length === 0) {
+    return false;
+  }
+
+  if (cloudCompletedIds.length > 0) {
+    const localPerformedIdSet = new Set<string>();
+    for (const row of localLog.performedExercises) {
+      if (row.exerciseId) localPerformedIdSet.add(row.exerciseId);
+      if (row.originalExerciseId) localPerformedIdSet.add(row.originalExerciseId);
+    }
+    const boundedCloudCompleted = cloudCompletedIds.slice(
+      0,
+      MAX_PERFORMED_EXERCISES_PER_LOG_SUBCOLLECTION
+    );
+    for (const id of boundedCloudCompleted) {
+      if (!localPerformedIdSet.has(id)) {
+        return false;
+      }
+    }
+  }
+
+  return true;
+}
+
+/**
+ * Explicit safety gate for `saveWorkoutLogToCloud` when targeting an existing cloud parent
+ * in `detailsMode === 'normalized' && detailsStatus === 'writing'`.
+ */
+export function canSafelyRecoverWritingWorkoutLog(
+  candidateLog: WorkoutLog,
+  existingParentRaw: Record<string, unknown>,
+  sourceProvenance?: WorkoutLogSourceProvenance
+): { allowed: boolean; reason?: string } {
+  if (!isCloudWorkoutLogIncompleteWriting(existingParentRaw)) {
+    return { allowed: true };
+  }
+
+  if (
+    sourceProvenance === 'cloud_partial_writing' ||
+    isIncompleteWritingCloudLog(candidateLog)
+  ) {
+    return {
+      allowed: false,
+      reason: 'Candidate log is a partial cloud reconstruction and cannot finalize a writing log.',
+    };
+  }
+
+  if (!isTrustedCompleteLocalWorkoutLog(candidateLog, existingParentRaw)) {
+    return {
+      allowed: false,
+      reason: 'Candidate log lacks reliable complete local exercise data required to recover a writing log.',
+    };
+  }
+
+  return { allowed: true };
+}
+
+export interface IncompleteWritingCloudLogInfo {
+  docId: string;
+  logKey: string;
+  parentRaw: Record<string, unknown>;
+  /** Parent-only metadata stub marked in INCOMPLETE_WRITING_CLOUD_LOG_REGISTRY (no partial child reconstruction). */
+  incompleteMarkerLog: WorkoutLog;
+}
+
+export interface HydratedWorkoutLogsResult {
+  completeLogs: WorkoutLog[];
+  incompleteWritingLogs: IncompleteWritingCloudLogInfo[];
+  incompleteWritingLogKeys: Set<string>;
+}
+
+/**
+ * Hydrates cloud WorkoutLog snapshots while strictly isolating incomplete
+ * (`detailsMode === 'normalized' && detailsStatus === 'writing'`) documents:
+ * - Complete normalized logs hydrate all 3 child subcollections.
+ * - Legacy inline logs deserialize untouched.
+ * - Incomplete `writing` logs DO NOT reconstruct a complete `WorkoutLog` from partial children
+ *   and are never placed into `completeLogs`.
+ */
+export async function hydrateWorkoutLogSnapshotsWithAdapter(
+  logSnapshots: Array<{ id: string; data: Record<string, unknown> }>,
+  fetchChildrenForLog: (logId: string) => Promise<{
+    performedExercises: Array<{ id: string; data: Record<string, unknown> }>;
+    sets: Array<{ id: string; data: Record<string, unknown> }>;
+    painEvents: Array<{ id: string; data: Record<string, unknown> }>;
+  }>
+): Promise<HydratedWorkoutLogsResult> {
+  const completeLogs: WorkoutLog[] = [];
+  const incompleteWritingLogs: IncompleteWritingCloudLogInfo[] = [];
+  const incompleteWritingLogKeys = new Set<string>();
+
+  for (const snap of logSnapshots) {
+    const raw = snap.data;
+    if (isCloudWorkoutLogIncompleteWriting(raw)) {
+      // Do NOT reconstruct complete performedExercises from potentially partial child docs
+      const { performedExercises: _ignored, ...parentOnlyRaw } = raw;
+      const stub = markIncompleteWritingCloudLog(deserializeWorkoutLogFromFirestore(parentOnlyRaw));
+      const logKey = getWorkoutLogKey(stub);
+      incompleteWritingLogKeys.add(logKey);
+      incompleteWritingLogs.push({
+        docId: snap.id,
+        logKey,
+        parentRaw: raw,
+        incompleteMarkerLog: stub,
+      });
+      continue;
+    }
+
+    if (raw.detailsMode === 'normalized') {
+      const sub = await fetchChildrenForLog(snap.id);
+      completeLogs.push(
+        reassembleWorkoutLogFromSubcollections(raw, {
+          performedExercises: sub.performedExercises.map(d => d.data),
+          sets: sub.sets.map(d => d.data),
+          painEvents: sub.painEvents.map(d => d.data),
+        })
+      );
+    } else {
+      completeLogs.push(deserializeWorkoutLogFromFirestore(raw));
+    }
+  }
+
+  return {
+    completeLogs,
+    incompleteWritingLogs,
+    incompleteWritingLogKeys,
+  };
+}
+
+export interface WritingLogRecoveryPlan {
+  recoverable: Array<{ docId: string; logKey: string; log: WorkoutLog }>;
+  deferred: Array<{ docId: string; logKey: string; reason: string }>;
+}
+
+/**
+ * Plans safe recovery for cloud logs stuck in `detailsStatus: 'writing'`:
+ * - Uses ONLY a verified complete local WorkoutLog as recovery source.
+ * - Defers recovery (no writes, no diff-delete, parent remains `writing`) when no trusted local source exists.
+ */
+export function planWritingLogRecoveries(
+  localLogs: WorkoutLog[],
+  incompleteWritingLogs: IncompleteWritingCloudLogInfo[]
+): WritingLogRecoveryPlan {
+  const localByKey = new Map<string, WorkoutLog>();
+  for (const localLog of localLogs) {
+    localByKey.set(getWorkoutLogKey(localLog), localLog);
+  }
+
+  const recoverable: Array<{ docId: string; logKey: string; log: WorkoutLog }> = [];
+  const deferred: Array<{ docId: string; logKey: string; reason: string }> = [];
+
+  for (const incomplete of incompleteWritingLogs) {
+    const localCandidate = localByKey.get(incomplete.logKey);
+    if (!localCandidate) {
+      deferred.push({
+        docId: incomplete.docId,
+        logKey: incomplete.logKey,
+        reason: 'No complete local WorkoutLog found; recovery deferred with existing cloud data preserved.',
+      });
+      continue;
+    }
+
+    const check = canSafelyRecoverWritingWorkoutLog(
+      localCandidate,
+      incomplete.parentRaw,
+      'local_authoritative'
+    );
+    if (check.allowed) {
+      recoverable.push({
+        docId: incomplete.docId,
+        logKey: incomplete.logKey,
+        log: localCandidate,
+      });
+    } else {
+      deferred.push({
+        docId: incomplete.docId,
+        logKey: incomplete.logKey,
+        reason:
+          check.reason ||
+          'Local WorkoutLog is incomplete; recovery deferred with existing cloud data preserved.',
+      });
+    }
+  }
+
+  return { recoverable, deferred };
+}
+
+export type ChildSubcollectionKind = 'performedExercises' | 'sets' | 'painEvents';
+
+export interface ChildDocWriteOp {
+  subcollection: ChildSubcollectionKind;
+  docId: string;
+  payload: Record<string, unknown>;
+}
+
+export interface ChildDocDeleteOp {
+  subcollection: ChildSubcollectionKind;
+  docId: string;
+}
+
+export interface WorkoutLogPersistenceAdapter {
+  getExistingParent: () => Promise<Record<string, unknown> | null>;
+  createAtomicSingleBatch: (
+    parentPayload: Record<string, unknown>,
+    childOps: ChildDocWriteOp[]
+  ) => Promise<void>;
+  createParentDoc: (parentPayload: Record<string, unknown>) => Promise<void>;
+  finalizeParentComplete: () => Promise<void>;
+  updateParentDoc: (parentPayload: Record<string, unknown>) => Promise<void>;
+  fetchAllExistingChildren: () => Promise<{
+    performedExercises: {
+      docs: Array<{ id: string; data: Record<string, unknown> }>;
+      complete: true;
+    };
+    sets: {
+      docs: Array<{ id: string; data: Record<string, unknown> }>;
+      complete: true;
+    };
+    painEvents: {
+      docs: Array<{ id: string; data: Record<string, unknown> }>;
+      complete: true;
+    };
+  }>;
+  commitChildUpsertBatches: (batches: ChildDocWriteOp[][]) => Promise<void>;
+  commitChildDeleteBatches: (batches: ChildDocDeleteOp[][]) => Promise<void>;
+  createServerTimestamp: () => unknown;
+}
+
+export interface PersistWorkoutLogResult {
+  outcome:
+    | 'created_atomic'
+    | 'created_two_phase'
+    | 'recovered_writing_complete'
+    | 'updated_complete'
+    | 'deferred_missing_trusted_source'
+    | 'skipped_immutable';
+  upsertedChildCount: number;
+  diffDeleteCount: number;
+  finalizedComplete: boolean;
+  reason?: string;
+}
+
+/**
+ * Core WorkoutLog persistence state machine shared verbatim by `saveWorkoutLogToCloud`
+ * and Phase 5.1.3.1 regression tests.
+ */
+export async function persistWorkoutLogWithAdapter(params: {
+  log: WorkoutLog;
+  ownerId: string;
+  logId?: string;
+  sourceProvenance?: WorkoutLogSourceProvenance;
+  adapter: WorkoutLogPersistenceAdapter;
+}): Promise<PersistWorkoutLogResult> {
+  const { log, ownerId, sourceProvenance, adapter } = params;
+  const logId = params.logId || makeSafeLogDocId(log);
+  const bundle = buildNormalizedWorkoutLogBundle(log, ownerId, logId);
+  const existingData = await adapter.getExistingParent();
+
+  if (!existingData) {
+    // Reject creating a new cloud log directly from a partial cloud marker
+    if (sourceProvenance === 'cloud_partial_writing' || isIncompleteWritingCloudLog(log)) {
+      return {
+        outcome: 'deferred_missing_trusted_source',
+        upsertedChildCount: 0,
+        diffDeleteCount: 0,
+        finalizedComplete: false,
+        reason: 'Refusing to persist a partial cloud reconstruction as a new WorkoutLog.',
+      };
+    }
+
+    const buildAllChildCreates = (): ChildDocWriteOp[] => [
+      ...bundle.performedExercises.map(
+        (item): ChildDocWriteOp => ({
+          subcollection: 'performedExercises',
+          docId: item.docId,
+          payload: {
+            ...item.data,
+            createdAt: adapter.createServerTimestamp(),
+            updatedAt: adapter.createServerTimestamp(),
+          },
+        })
+      ),
+      ...bundle.sets.map(
+        (item): ChildDocWriteOp => ({
+          subcollection: 'sets',
+          docId: item.docId,
+          payload: {
+            ...item.data,
+            createdAt: adapter.createServerTimestamp(),
+            updatedAt: adapter.createServerTimestamp(),
+          },
+        })
+      ),
+      ...bundle.painEvents.map(
+        (item): ChildDocWriteOp => ({
+          subcollection: 'painEvents',
+          docId: item.docId,
+          payload: {
+            ...item.data,
+            createdAt: adapter.createServerTimestamp(),
+            updatedAt: adapter.createServerTimestamp(),
+          },
+        })
+      ),
+    ];
+
+    if (bundle.totalChildCount <= 499) {
+      const childCreates = buildAllChildCreates();
+      await adapter.createAtomicSingleBatch(
+        {
+          ...bundle.parentDoc,
+          detailsMode: 'normalized',
+          detailsStatus: 'complete',
+          createdAt: adapter.createServerTimestamp(),
+          updatedAt: adapter.createServerTimestamp(),
+        },
+        childCreates
+      );
+      return {
+        outcome: 'created_atomic',
+        upsertedChildCount: childCreates.length,
+        diffDeleteCount: 0,
+        finalizedComplete: true,
+      };
+    }
+
+    // Two-phase write for large logs (> 499 children): 'writing' -> chunked child batches -> 'complete'
+    await adapter.createParentDoc({
+      ...bundle.parentDoc,
+      detailsMode: 'normalized',
+      detailsStatus: 'writing',
+      createdAt: adapter.createServerTimestamp(),
+      updatedAt: adapter.createServerTimestamp(),
+    });
+
+    const childCreates = buildAllChildCreates();
+    await adapter.commitChildUpsertBatches(chunkItems(childCreates, MAX_FIRESTORE_BATCH_OPS));
+    await adapter.finalizeParentComplete();
+
+    return {
+      outcome: 'created_two_phase',
+      upsertedChildCount: childCreates.length,
+      diffDeleteCount: 0,
+      finalizedComplete: true,
+    };
+  }
+
+  // Existing parent log found
+  const isExistingWriting = isCloudWorkoutLogIncompleteWriting(existingData);
+
+  // Explicit Phase 5.1.3.1 Guard: never finalize or diff-delete an existing `writing` log
+  // unless given a verified complete local WorkoutLog.
+  if (isExistingWriting) {
+    const recoveryCheck = canSafelyRecoverWritingWorkoutLog(
+      log,
+      existingData,
+      sourceProvenance
+    );
+    if (!recoveryCheck.allowed) {
+      return {
+        outcome: 'deferred_missing_trusted_source',
+        upsertedChildCount: 0,
+        diffDeleteCount: 0,
+        finalizedComplete: false,
+        reason: recoveryCheck.reason,
+      };
+    }
+  }
+
+  // Pillar 6: Terminal state locking ('rest_day' immutable; 'skipped' -> 'completed' or 'completed' -> 'completed')
+  const canUpgradeSkipped =
+    existingData.status === 'skipped' && bundle.parentDoc.status === 'completed';
+  const canUpdateCompleted =
+    existingData.status === 'completed' && bundle.parentDoc.status === 'completed';
+
+  if (!canUpgradeSkipped && !canUpdateCompleted) {
+    return {
+      outcome: 'skipped_immutable',
+      upsertedChildCount: 0,
+      diffDeleteCount: 0,
+      finalizedComplete: false,
+    };
+  }
+
+  // Step 1: Exhaustive cursor-paginated read of ALL 3 existing child subcollections
+  const existingChildren = await adapter.fetchAllExistingChildren();
+  const existingPeMap = new Map(existingChildren.performedExercises.docs.map(d => [d.id, d.data]));
+  const existingSetMap = new Map(existingChildren.sets.docs.map(d => [d.id, d.data]));
+  const existingPainMap = new Map(existingChildren.painEvents.docs.map(d => [d.id, d.data]));
+
+  // Step 2: Write-first upsert of ALL desired child documents
+  const childUpserts: ChildDocWriteOp[] = [
+    ...bundle.performedExercises.map(
+      (item): ChildDocWriteOp => {
+        const prev = existingPeMap.get(item.docId);
+        return {
+          subcollection: 'performedExercises',
+          docId: item.docId,
+          payload: {
+            ...item.data,
+            createdAt: prev?.createdAt ?? adapter.createServerTimestamp(),
+            updatedAt: adapter.createServerTimestamp(),
+          },
+        };
+      }
+    ),
+    ...bundle.sets.map(
+      (item): ChildDocWriteOp => {
+        const prev = existingSetMap.get(item.docId);
+        return {
+          subcollection: 'sets',
+          docId: item.docId,
+          payload: {
+            ...item.data,
+            createdAt: prev?.createdAt ?? adapter.createServerTimestamp(),
+            updatedAt: adapter.createServerTimestamp(),
+          },
+        };
+      }
+    ),
+    ...bundle.painEvents.map(
+      (item): ChildDocWriteOp => {
+        const prev = existingPainMap.get(item.docId);
+        return {
+          subcollection: 'painEvents',
+          docId: item.docId,
+          payload: {
+            ...item.data,
+            createdAt: prev?.createdAt ?? adapter.createServerTimestamp(),
+            updatedAt: adapter.createServerTimestamp(),
+          },
+        };
+      }
+    ),
+  ];
+  await adapter.commitChildUpsertBatches(chunkItems(childUpserts, MAX_FIRESTORE_BATCH_OPS));
+
+  // Step 3: Safe diff-delete ONLY after complete read and write-first upserts succeed
+  const deletePeIds = computeSafeDiffDeleteIds(
+    existingChildren.performedExercises.docs.map(d => d.id),
+    new Set(bundle.performedExercises.map(p => p.docId)),
+    existingChildren.performedExercises.complete,
+    'performedExercises'
+  );
+  const deleteSetIds = computeSafeDiffDeleteIds(
+    existingChildren.sets.docs.map(d => d.id),
+    new Set(bundle.sets.map(s => s.docId)),
+    existingChildren.sets.complete,
+    'sets'
+  );
+  const deletePainIds = computeSafeDiffDeleteIds(
+    existingChildren.painEvents.docs.map(d => d.id),
+    new Set(bundle.painEvents.map(p => p.docId)),
+    existingChildren.painEvents.complete,
+    'painEvents'
+  );
+
+  const childDeletes: ChildDocDeleteOp[] = [
+    ...deletePainIds.map((docId): ChildDocDeleteOp => ({ subcollection: 'painEvents', docId })),
+    ...deleteSetIds.map((docId): ChildDocDeleteOp => ({ subcollection: 'sets', docId })),
+    ...deletePeIds.map((docId): ChildDocDeleteOp => ({ subcollection: 'performedExercises', docId })),
+  ];
+  if (childDeletes.length > 0) {
+    await adapter.commitChildDeleteBatches(chunkItems(childDeletes, MAX_FIRESTORE_BATCH_OPS));
+  }
+
+  // Step 4: Finalize/update parent document LAST (marks `detailsStatus: 'complete'` only after all children succeeded)
+  if (canUpgradeSkipped) {
+    const { ownerId: _o, dateKey: _d, ...updatableFields } = bundle.parentDoc;
+    await adapter.updateParentDoc({
+      ...updatableFields,
+      ownerId: existingData.ownerId,
+      dateKey: existingData.dateKey,
+      detailsMode: 'normalized',
+      detailsStatus: 'complete',
+      createdAt: existingData.createdAt,
+      updatedAt: adapter.createServerTimestamp(),
+    });
+  } else {
+    const nextParent: Record<string, unknown> = {
+      ...existingData,
+      durationMinutes: bundle.parentDoc.durationMinutes,
+      painRating: bundle.parentDoc.painRating,
+      difficultyFeedback: bundle.parentDoc.difficultyFeedback,
+      userNotes: bundle.parentDoc.userNotes,
+      completedExerciseIds: bundle.parentDoc.completedExerciseIds,
+      detailsMode: 'normalized',
+      detailsStatus: 'complete',
+      updatedAt: adapter.createServerTimestamp(),
+    };
+    delete nextParent.performedExercises;
+    if (bundle.parentDoc.challengeRepsCompleted !== undefined) {
+      nextParent.challengeRepsCompleted = bundle.parentDoc.challengeRepsCompleted;
+    }
+    if (bundle.parentDoc.modeUsed !== undefined) {
+      nextParent.modeUsed = bundle.parentDoc.modeUsed;
+    }
+    if (bundle.parentDoc.rpe !== undefined) {
+      nextParent.rpe = bundle.parentDoc.rpe;
+    }
+    if (bundle.parentDoc.metrics !== undefined) {
+      nextParent.metrics = bundle.parentDoc.metrics;
+    }
+    if (bundle.parentDoc.skippedExerciseIds !== undefined) {
+      nextParent.skippedExerciseIds = bundle.parentDoc.skippedExerciseIds;
+    }
+    if (bundle.parentDoc.sessionConfirmedWithoutExerciseTracking !== undefined) {
+      nextParent.sessionConfirmedWithoutExerciseTracking =
+        bundle.parentDoc.sessionConfirmedWithoutExerciseTracking;
+    }
+    await adapter.updateParentDoc(nextParent);
+  }
+
+  return {
+    outcome: isExistingWriting ? 'recovered_writing_complete' : 'updated_complete',
+    upsertedChildCount: childUpserts.length,
+    diffDeleteCount: childDeletes.length,
+    finalizedComplete: true,
+  };
+}
+
 // Re-export sanitizer helpers used in tests
 export {
   ALLOWED_BODY_LOCATIONS,
