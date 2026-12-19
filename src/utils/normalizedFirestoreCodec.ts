@@ -1319,7 +1319,17 @@ function isValidPerformedSetLoadForRecovery(raw: unknown): boolean {
     return false;
   }
 
-  if (obj.valueKg !== undefined && !isFiniteNumberInRange(obj.valueKg, 0, 500)) {
+  const type = obj.type as LoadType;
+  if (type === 'weight_kg' || type === 'assisted') {
+    if (
+      typeof obj.valueKg !== 'number' ||
+      !Number.isFinite(obj.valueKg) ||
+      obj.valueKg <= 0 ||
+      obj.valueKg > 500
+    ) {
+      return false;
+    }
+  } else if (obj.valueKg !== undefined) {
     return false;
   }
 

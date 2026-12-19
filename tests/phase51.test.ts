@@ -265,7 +265,8 @@ describe('Phase 5.1 – Model podataka, RIR/RPE odvojenost i 0–10 bol', () => 
     const row = log.performedExercises!.find(r => r.exerciseId === 'legs_split_squat')!;
     assert.equal(row.laterality, 'unilateral');
     assert.equal(row.completedSets, 1); // only 'completed' sets count; 'partial' does not inflate completedSets
-    assert.equal(row.actualCount, 30); // 8+8 + 8+6 = 30
+    // Phase 5.3: unilateral exercises NEVER write L+R sum into actualCount (sets remain source of truth)
+    assert.equal(row.actualCount, undefined);
     // Source 0–10 data preserved losslessly
     assert.deepEqual(row.painEvents, painEvents);
     // Compatibility projection cleanly separated via painRatingSource
@@ -445,23 +446,26 @@ describe('Phase 5.1 – Execution Order Resolver (resolveActiveWorkoutExercises)
 
 describe('Phase 5.1 – Stroga sanitizacija, validacija raspona i Firestore round-trip', () => {
   it('odbacuje nevaljane vrijednosti i raspone za serije, opterećenje, bol i feedback', () => {
-    // Load validation
+    // Load validation (Phase 5.3 strict rules)
     assert.equal(sanitizePerformedSetLoad({ type: 'invalid_type', valueKg: 10 }), undefined);
-    assert.deepEqual(sanitizePerformedSetLoad({ type: 'weight_kg', valueKg: -5, label: '  ' }), {
-      type: 'weight_kg',
-    });
-    assert.deepEqual(sanitizePerformedSetLoad({ type: 'weight_kg', valueKg: 999 }), {
-      type: 'weight_kg',
-    });
-    assert.deepEqual(sanitizePerformedSetLoad({ type: 'band', valueKg: 12.346, label: '  crvena guma  ' }), {
+    assert.equal(sanitizePerformedSetLoad({ type: 'weight_kg', valueKg: -5, label: '  ' }), undefined);
+    assert.equal(sanitizePerformedSetLoad({ type: 'weight_kg', valueKg: 0 }), undefined);
+    assert.equal(sanitizePerformedSetLoad({ type: 'weight_kg', valueKg: 999 }), undefined);
+    assert.equal(sanitizePerformedSetLoad({ type: 'band', valueKg: 12.346, label: '  crvena guma  ' }), undefined);
+    assert.deepEqual(sanitizePerformedSetLoad({ type: 'band', label: '  crvena guma  ' }), {
       type: 'band',
-      valueKg: 12.35,
       label: 'crvena guma',
     });
+    assert.deepEqual(sanitizePerformedSetLoad({ type: 'weight_kg', valueKg: 12.346, label: '  girja  ' }), {
+      type: 'weight_kg',
+      valueKg: 12.35,
+      label: 'girja',
+    });
 
-    // Set validation
+    // Set validation (aligned with Firestore 1..30 limit)
     assert.equal(sanitizePerformedSetRecord({ setNumber: 0, status: 'completed' }), undefined);
     assert.equal(sanitizePerformedSetRecord({ setNumber: 1.5, status: 'completed' }), undefined);
+    assert.equal(sanitizePerformedSetRecord({ setNumber: 31, status: 'completed' }), undefined);
     assert.equal(sanitizePerformedSetRecord({ setNumber: 51, status: 'completed' }), undefined);
     assert.equal(sanitizePerformedSetRecord({ setNumber: 1, status: 'unknown' }), undefined);
 
@@ -591,9 +595,12 @@ describe('Phase 5.1 – Stroga sanitizacija, validacija raspona i Firestore roun
     assert.equal(row.painRating, 2);
     assert.equal(row.painRatingSource, 'projected_from_pain_events');
 
-    const setsSummary = summarizePerformedSets(row.sets);
+    const setsSummary = summarizePerformedSets(row.sets, row.laterality);
     assert.equal(setsSummary.completedSetsCount, 2);
-    assert.equal(setsSummary.totalPerformedCount, 32);
+    assert.equal(setsSummary.leftReps, 16);
+    assert.equal(setsSummary.rightReps, 16);
+    assert.equal(setsSummary.hasUnilateralMetrics, true);
+    assert.equal(setsSummary.totalPerformedCount, 0);
   });
 });
 

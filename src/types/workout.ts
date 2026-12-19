@@ -270,14 +270,14 @@ export type LateralityMode = 'bilateral' | 'unilateral';
 
 export interface PerformedSetLoad {
   type: LoadType;
-  /** External weight/assistance in kilograms (0–500); omitted unless explicitly entered. */
+  /** External weight/assistance in kilograms (> 0 and <= 500); required for 'weight_kg' and 'assisted', forbidden for 'bodyweight' and 'band'. */
   valueKg?: number;
   /** Optional short descriptor (e.g. band resistance or implement label, max 60 chars). */
   label?: string;
 }
 
 export interface PerformedSetRecord {
-  /** 1-based set index (1–50). */
+  /** 1-based set index (1–30, aligned with Firestore subcollection limits). */
   setNumber: number;
   status: SetStatus;
   /** Actual reps performed for bilateral rep-based sets (0–10000). */

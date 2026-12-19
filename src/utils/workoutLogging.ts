@@ -564,22 +564,33 @@ export function buildReliableWorkoutLog(params: BuildReliableWorkoutLogParams): 
 
     const originalPlanned = replacementByNewId.get(ex.id);
     const meta = getExerciseMetadata(ex);
+    const laterality = resolveExerciseLaterality(ex);
     const cleanSets = sanitizePerformedSetRecords(effectiveSetsSource?.[ex.id]);
-    const setsSummary = summarizePerformedSets(cleanSets);
+    const hasRecordedSets = Boolean(cleanSets && cleanSets.length > 0);
+    const setsSummary = summarizePerformedSets(cleanSets, laterality);
 
+    // Phase 5.3 critical rules:
+    // 1. If structured `cleanSets` exist, they are strictly authoritative — NEVER read or sum legacy `exerciseReps`.
+    // 2. For unilateral exercises, NEVER treat `L + R` as a single per-side `actualCount` — leave `actualCount` undefined
+    //    so downstream progression/balance code never misinterprets `L + R` (`sets` remains source of truth).
+    // 3. Legacy `todayState.exerciseReps` is used ONLY when no `cleanSets` exist for this exercise.
     const repsFromToday =
-      isTodayStateForSameWorkout && typeof todayState.exerciseReps?.[ex.id] === 'number'
+      !hasRecordedSets &&
+      isTodayStateForSameWorkout &&
+      typeof todayState.exerciseReps?.[ex.id] === 'number'
         ? todayState.exerciseReps[ex.id]
         : undefined;
-    const actualCount =
-      repsFromToday !== undefined && repsFromToday > 0
-        ? repsFromToday
-        : setsSummary.totalPerformedCount > 0
-          ? setsSummary.totalPerformedCount
-          : undefined;
 
-    // Phase 2.2 + 5.1: NEVER copy planned `ex.sets` into `completedSets`.
-    // Populate `completedSets` ONLY from explicit `exerciseCompletedSets` or explicitly completed set records.
+    const actualCount = hasRecordedSets
+      ? laterality === 'bilateral' && !setsSummary.hasUnilateralMetrics && setsSummary.totalPerformedCount > 0
+        ? setsSummary.totalPerformedCount
+        : undefined
+      : repsFromToday !== undefined && repsFromToday > 0
+        ? repsFromToday
+        : undefined;
+
+    // Phase 2.2 + 5.1 + 5.3: NEVER copy planned `ex.sets` into `completedSets`.
+    // Populate `completedSets` ONLY from explicit `exerciseCompletedSets` or actually completed set records.
     const rawExplicitSets = exerciseCompletedSets?.[ex.id];
     const explicitCompletedSets =
       isConfirmedCompleted &&
@@ -587,7 +598,7 @@ export function buildReliableWorkoutLog(params: BuildReliableWorkoutLogParams): 
       Number.isFinite(rawExplicitSets) &&
       rawExplicitSets > 0
         ? Math.round(rawExplicitSets)
-        : isConfirmedCompleted && setsSummary.completedSetsCount > 0
+        : setsSummary.completedSetsCount > 0
           ? setsSummary.completedSetsCount
           : undefined;
 
@@ -1031,3 +1042,33 @@ export function mergeTodayStatesSafely(
     warmupCompleted: Boolean(localToday.warmupCompleted || remoteToday.warmupCompleted),
   };
 }
+
+/**
+ * Pure TodayState updater for per-set records (Phase 5.3).
+ * - Sanitizes `nextSets` via `sanitizePerformedSetRecords` (enforces 1..30 sets, strict load, no L+R/bilateral mixing).
+ * - Deletes the exercise key when no valid sets remain.
+ * - NEVER auto-marks the exercise completed or skipped in `completedExerciseIds` / `skippedExerciseIds`.
+ * - NEVER mutates legacy `exerciseReps`.
+ */
+export function applyExerciseSetsToTodayState(
+  state: TodayState,
+  exerciseId: string,
+  nextSets: PerformedSetRecord[]
+): TodayState {
+  const cleanSets = sanitizePerformedSetRecords(nextSets);
+  const nextExerciseSets: Record<string, PerformedSetRecord[]> = {
+    ...(state.exerciseSets || {}),
+  };
+
+  if (cleanSets && cleanSets.length > 0) {
+    nextExerciseSets[exerciseId] = cleanSets;
+  } else {
+    delete nextExerciseSets[exerciseId];
+  }
+
+  return {
+    ...state,
+    exerciseSets: nextExerciseSets,
+  };
+}
+

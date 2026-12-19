@@ -9,8 +9,15 @@ import {
 import { getExerciseMetadata } from '../data/exerciseCatalog';
 import { transformExerciseForMode } from './exerciseTarget';
 
+import {
+  MAX_SETS_PER_EXERCISE,
+  sanitizePerformedSetRecord,
+  sanitizePerformedSetRecords,
+  validatePerformedSetLoad,
+} from './workoutLogSanitizer';
+
 const UNILATERAL_REPS_REGEX =
-  /po\s+(strani|nozi|ruci|stran|kuku)|svak(a|u)\s+(stran|nog|ruk|kuk)|\/\s*(stran|nog|ruk|noga|strana)/i;
+  /po\s+(strani|nozi|ruci|stran|kuku|stopalu)|svak(a|u|o)\s+(stran|nog|ruk|kuk|stopal)|\/\s*(stran|nog|ruk|noga|strana|stopal)/i;
 
 export function getFullBonusExerciseId(dateKey: string): string {
   return `full_bonus_${dateKey}`;
@@ -429,27 +436,66 @@ export interface PerformedSetsSummary {
   completedSetsCount: number;
   partialSetsCount: number;
   skippedSetsCount: number;
+  /** Total bilateral reps across completed + partial sets (NEVER includes unilateral L/R). */
+  bilateralReps: number;
+  /** Total bilateral duration in seconds across completed + partial sets (NEVER includes unilateral L/R). */
+  bilateralDurationSeconds: number;
+  /** Total left-side reps across completed + partial unilateral sets. */
+  leftReps: number;
+  /** Total right-side reps across completed + partial unilateral sets. */
+  rightReps: number;
+  /** Total left-side duration in seconds across completed + partial unilateral sets. */
+  leftDurationSeconds: number;
+  /** Total right-side duration in seconds across completed + partial unilateral sets. */
+  rightDurationSeconds: number;
+  /** True when exercise is unilateral or any completed/partial set carries unilateral L/R metrics. */
+  hasUnilateralMetrics: boolean;
+  /**
+   * Safe bilateral aggregate (`bilateralReps + bilateralDurationSeconds`).
+   * ALWAYS 0 for unilateral data — NEVER adds `left + right` as a single per-side figure.
+   */
   totalPerformedCount: number;
 }
 
 /**
- * Pure summary of actually performed per-set records.
- * Strictly counts explicit set records and NEVER converts set-level RIR into RPE.
+ * Pure summary of actually performed per-set records (Phase 5.3).
+ * - Strictly separates bilateral totals from unilateral left/right totals.
+ * - NEVER adds `left + right` into `totalPerformedCount` or treats `L + R` as per-side reps.
+ * - NEVER counts skipped or pending sets toward volume totals.
+ * - NEVER converts set-level RIR into RPE.
  */
-export function summarizePerformedSets(sets?: PerformedSetRecord[]): PerformedSetsSummary {
+export function summarizePerformedSets(
+  sets?: PerformedSetRecord[],
+  laterality?: LateralityMode
+): PerformedSetsSummary {
+  const empty: PerformedSetsSummary = {
+    completedSetsCount: 0,
+    partialSetsCount: 0,
+    skippedSetsCount: 0,
+    bilateralReps: 0,
+    bilateralDurationSeconds: 0,
+    leftReps: 0,
+    rightReps: 0,
+    leftDurationSeconds: 0,
+    rightDurationSeconds: 0,
+    hasUnilateralMetrics: laterality === 'unilateral',
+    totalPerformedCount: 0,
+  };
+
   if (!Array.isArray(sets) || sets.length === 0) {
-    return {
-      completedSetsCount: 0,
-      partialSetsCount: 0,
-      skippedSetsCount: 0,
-      totalPerformedCount: 0,
-    };
+    return empty;
   }
 
   let completedSetsCount = 0;
   let partialSetsCount = 0;
   let skippedSetsCount = 0;
-  let totalPerformedCount = 0;
+  let bilateralReps = 0;
+  let bilateralDurationSeconds = 0;
+  let leftReps = 0;
+  let rightReps = 0;
+  let leftDurationSeconds = 0;
+  let rightDurationSeconds = 0;
+  let hasUnilateralMetrics = laterality === 'unilateral';
 
   for (const s of sets) {
     if (!s) continue;
@@ -463,18 +509,39 @@ export function summarizePerformedSets(sets?: PerformedSetRecord[]): PerformedSe
       const hasUnilateralDuration =
         typeof s.leftDurationSeconds === 'number' || typeof s.rightDurationSeconds === 'number';
 
-      if (hasUnilateralReps) {
-        totalPerformedCount += (s.leftReps ?? 0) + (s.rightReps ?? 0);
-      } else if (hasUnilateralDuration) {
-        totalPerformedCount += (s.leftDurationSeconds ?? 0) + (s.rightDurationSeconds ?? 0);
-      } else if (typeof s.reps === 'number' && Number.isFinite(s.reps) && s.reps > 0) {
-        totalPerformedCount += s.reps;
-      } else if (
-        typeof s.durationSeconds === 'number' &&
-        Number.isFinite(s.durationSeconds) &&
-        s.durationSeconds > 0
-      ) {
-        totalPerformedCount += s.durationSeconds;
+      if (hasUnilateralReps || hasUnilateralDuration) {
+        hasUnilateralMetrics = true;
+        if (typeof s.leftReps === 'number' && Number.isFinite(s.leftReps) && s.leftReps > 0) {
+          leftReps += s.leftReps;
+        }
+        if (typeof s.rightReps === 'number' && Number.isFinite(s.rightReps) && s.rightReps > 0) {
+          rightReps += s.rightReps;
+        }
+        if (
+          typeof s.leftDurationSeconds === 'number' &&
+          Number.isFinite(s.leftDurationSeconds) &&
+          s.leftDurationSeconds > 0
+        ) {
+          leftDurationSeconds += s.leftDurationSeconds;
+        }
+        if (
+          typeof s.rightDurationSeconds === 'number' &&
+          Number.isFinite(s.rightDurationSeconds) &&
+          s.rightDurationSeconds > 0
+        ) {
+          rightDurationSeconds += s.rightDurationSeconds;
+        }
+      } else if (laterality !== 'unilateral') {
+        if (typeof s.reps === 'number' && Number.isFinite(s.reps) && s.reps > 0) {
+          bilateralReps += s.reps;
+        }
+        if (
+          typeof s.durationSeconds === 'number' &&
+          Number.isFinite(s.durationSeconds) &&
+          s.durationSeconds > 0
+        ) {
+          bilateralDurationSeconds += s.durationSeconds;
+        }
       }
     }
   }
@@ -483,7 +550,14 @@ export function summarizePerformedSets(sets?: PerformedSetRecord[]): PerformedSe
     completedSetsCount,
     partialSetsCount,
     skippedSetsCount,
-    totalPerformedCount,
+    bilateralReps,
+    bilateralDurationSeconds,
+    leftReps,
+    rightReps,
+    leftDurationSeconds,
+    rightDurationSeconds,
+    hasUnilateralMetrics,
+    totalPerformedCount: hasUnilateralMetrics ? 0 : bilateralReps + bilateralDurationSeconds,
   };
 }
 
@@ -715,4 +789,235 @@ export function getExerciseNavigationBlockState(params: {
     canGoNext: !isBlockedByRunningTimer && Boolean(params.nextActiveExerciseId),
   };
 }
+
+// ============================================================================
+// PHASE 5.3 – PER-SET, LOAD, RIR & LATERALITY TRACKING HELPERS
+// ============================================================================
+
+/**
+ * Determines whether an exercise should use the structured per-set tracker UI (Phase 5.3).
+ * Preserves specialized benchmark inputs, daily total accumulators (pyramids, 100-rep challenges),
+ * walking/step counters, and pure rest-day entries untouched.
+ */
+export function shouldUsePerSetTracker(exercise: ExerciseItem): boolean {
+  if (!exercise || !exercise.id) return false;
+  if (exercise.id.startsWith('bench_')) return false;
+  if (exercise.isTotalDailyTarget === true) return false;
+  if (
+    exercise.id.startsWith('walk_') ||
+    exercise.id === 'run_main_distance' ||
+    exercise.id === 'rec_stroll' ||
+    exercise.id === 'rec_rest_day_log'
+  ) {
+    return false;
+  }
+  if (!exercise.isTimed && typeof exercise.targetCount === 'number' && exercise.targetCount >= 500) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Determines whether per-set RIR (0–10) should be offered for an exercise.
+ * Shown for rep-based strength exercises; hidden for timed holds, walking, cardio, and pure recovery/mobility.
+ */
+export function shouldShowRirForExercise(exercise: ExerciseItem): boolean {
+  if (!exercise || exercise.isTimed) return false;
+  const meta = getExerciseMetadata(exercise);
+  return meta.activityType === 'strength';
+}
+
+/**
+ * Returns true when an active session already has legacy `exerciseReps[exerciseId] > 0`
+ * and NO structured `exerciseSets[exerciseId]`. In that case we keep legacy mode to prevent
+ * fabricating sets or double counting.
+ */
+export function hasLegacyRepsWithoutSets(
+  exerciseId: string,
+  exerciseReps?: Record<string, number>,
+  exerciseSets?: Record<string, PerformedSetRecord[]>
+): boolean {
+  const legacyReps = exerciseReps?.[exerciseId];
+  const hasLegacy = typeof legacyReps === 'number' && Number.isFinite(legacyReps) && legacyReps > 0;
+  const sets = exerciseSets?.[exerciseId];
+  const hasSets = Array.isArray(sets) && sets.length > 0;
+  return hasLegacy && !hasSets;
+}
+
+export interface UpsertSetResult {
+  ok: boolean;
+  sets?: PerformedSetRecord[];
+  errorHr?: string;
+}
+
+/**
+ * Pure helper to validate and upsert a single `PerformedSetRecord` into an exercise's set list.
+ * Enforces:
+ * - `setNumber` 1..30 (`MAX_SETS_PER_EXERCISE`)
+ * - Strict load rules (`validatePerformedSetLoad`)
+ * - Bilateral vs unilateral mutual exclusivity based on `laterality`
+ * - Skipped sets NEVER store reps, duration, L/R values, or RIR
+ * - `pending` removes any previously saved record for that `setNumber`
+ */
+export function upsertPerformedSetInList(params: {
+  existingSets?: readonly PerformedSetRecord[];
+  candidate: PerformedSetRecord;
+  laterality: LateralityMode;
+  isTimed: boolean;
+}): UpsertSetResult {
+  const { existingSets = [], candidate, laterality, isTimed } = params;
+
+  if (
+    !Number.isInteger(candidate.setNumber) ||
+    candidate.setNumber < 1 ||
+    candidate.setNumber > MAX_SETS_PER_EXERCISE
+  ) {
+    return {
+      ok: false,
+      errorHr: `Broj serije mora biti između 1 i ${MAX_SETS_PER_EXERCISE}.`,
+    };
+  }
+
+  if (candidate.status === 'pending') {
+    return {
+      ok: true,
+      sets: deletePerformedSetFromList(existingSets, candidate.setNumber),
+    };
+  }
+
+  if (candidate.load !== undefined) {
+    const loadCheck = validatePerformedSetLoad(candidate.load);
+    if (!loadCheck.valid) {
+      return {
+        ok: false,
+        errorHr: loadCheck.errorHr || 'Neispravno opterećenje.',
+      };
+    }
+  }
+
+  let normalizedCandidate: PerformedSetRecord;
+  if (candidate.status === 'skipped') {
+    normalizedCandidate = {
+      setNumber: candidate.setNumber,
+      status: 'skipped',
+      ...(candidate.completedAt ? { completedAt: candidate.completedAt } : {}),
+    };
+  } else if (laterality === 'unilateral') {
+    normalizedCandidate = {
+      setNumber: candidate.setNumber,
+      status: candidate.status,
+      ...(isTimed
+        ? {
+            ...(candidate.leftDurationSeconds !== undefined
+              ? { leftDurationSeconds: candidate.leftDurationSeconds }
+              : {}),
+            ...(candidate.rightDurationSeconds !== undefined
+              ? { rightDurationSeconds: candidate.rightDurationSeconds }
+              : {}),
+          }
+        : {
+            ...(candidate.leftReps !== undefined ? { leftReps: candidate.leftReps } : {}),
+            ...(candidate.rightReps !== undefined ? { rightReps: candidate.rightReps } : {}),
+          }),
+      ...(candidate.rir !== undefined ? { rir: candidate.rir } : {}),
+      ...(candidate.load !== undefined ? { load: candidate.load } : {}),
+      ...(candidate.completedAt ? { completedAt: candidate.completedAt } : {}),
+    };
+  } else {
+    normalizedCandidate = {
+      setNumber: candidate.setNumber,
+      status: candidate.status,
+      ...(isTimed
+        ? {
+            ...(candidate.durationSeconds !== undefined
+              ? { durationSeconds: candidate.durationSeconds }
+              : {}),
+          }
+        : {
+            ...(candidate.reps !== undefined ? { reps: candidate.reps } : {}),
+          }),
+      ...(candidate.rir !== undefined ? { rir: candidate.rir } : {}),
+      ...(candidate.load !== undefined ? { load: candidate.load } : {}),
+      ...(candidate.completedAt ? { completedAt: candidate.completedAt } : {}),
+    };
+  }
+
+  const sanitizedSingle = sanitizePerformedSetRecord(normalizedCandidate);
+  if (!sanitizedSingle) {
+    return {
+      ok: false,
+      errorHr: 'Podaci serije nisu valjani. Provjeri unesene brojeve.',
+    };
+  }
+
+  const merged = [
+    ...existingSets.filter(s => s && s.setNumber !== sanitizedSingle.setNumber),
+    sanitizedSingle,
+  ];
+  const cleanList = sanitizePerformedSetRecords(merged) || [];
+  return { ok: true, sets: cleanList };
+}
+
+/**
+ * Removes a single saved set record by `setNumber` and returns the remaining sorted records.
+ */
+export function deletePerformedSetFromList(
+  existingSets: readonly PerformedSetRecord[] | undefined,
+  setNumber: number
+): PerformedSetRecord[] {
+  if (!Array.isArray(existingSets) || existingSets.length === 0) return [];
+  const filtered = existingSets.filter(s => s && s.setNumber !== setNumber);
+  return sanitizePerformedSetRecords(filtered) || [];
+}
+
+/**
+ * Formats a concise Croatian summary of a single `PerformedSetRecord` for mobile rows.
+ */
+export function formatPerformedSetCompactHr(
+  set: PerformedSetRecord,
+  laterality: LateralityMode,
+  isTimed: boolean
+): string {
+  if (set.status === 'skipped') return 'Preskočeno';
+
+  const parts: string[] = [];
+
+  if (laterality === 'unilateral') {
+    const unit = isTimed ? 's' : 'pon.';
+    const leftVal = isTimed ? set.leftDurationSeconds : set.leftReps;
+    const rightVal = isTimed ? set.rightDurationSeconds : set.rightReps;
+    if (leftVal !== undefined && rightVal !== undefined) {
+      parts.push(`L ${leftVal}${isTimed ? 's' : ''} / D ${rightVal}${isTimed ? 's' : ''}${isTimed ? '' : ' pon.'}`);
+    } else if (leftVal !== undefined) {
+      parts.push(`L ${leftVal}${isTimed ? 's' : ` ${unit}`}`);
+    } else if (rightVal !== undefined) {
+      parts.push(`D ${rightVal}${isTimed ? 's' : ` ${unit}`}`);
+    }
+  } else if (isTimed) {
+    if (set.durationSeconds !== undefined) {
+      parts.push(`${set.durationSeconds}s`);
+    }
+  } else if (set.reps !== undefined) {
+    parts.push(`${set.reps} pon.`);
+  }
+
+  if (set.rir !== undefined) {
+    parts.push(`RIR ${set.rir}`);
+  }
+
+  if (set.load) {
+    if (set.load.type === 'bodyweight') {
+      parts.push(set.load.label ? `BW (${set.load.label})` : 'Vlastita težina');
+    } else if (set.load.type === 'band') {
+      parts.push(set.load.label ? `Traka: ${set.load.label}` : 'Traka');
+    } else if (set.load.type === 'weight_kg' && set.load.valueKg !== undefined) {
+      parts.push(`${set.load.valueKg} kg${set.load.label ? ` · ${set.load.label}` : ''}`);
+    } else if (set.load.type === 'assisted' && set.load.valueKg !== undefined) {
+      parts.push(`Potpora ${set.load.valueKg} kg${set.load.label ? ` · ${set.load.label}` : ''}`);
+    }
+  }
+
+  return parts.length > 0 ? parts.join(' · ') : set.status === 'partial' ? 'Djelomično' : 'Odrađeno';
+}
+
 

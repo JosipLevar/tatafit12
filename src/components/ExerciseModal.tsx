@@ -20,7 +20,12 @@ import {
   Circle,
   AlertCircle,
 } from 'lucide-react';
-import { ExerciseExecutionFeedback, ExerciseItem } from '../types/workout';
+import {
+  ExerciseExecutionFeedback,
+  ExerciseItem,
+  LateralityMode,
+  PerformedSetRecord,
+} from '../types/workout';
 import { useWakeLock } from '../hooks/useWakeLock';
 import { soundEffects } from '../utils/soundEffects';
 import {
@@ -32,8 +37,12 @@ import {
   ExerciseModalTimerSnapshot,
   getExerciseNavigationBlockState,
   getResolvedExerciseStatus,
+  hasLegacyRepsWithoutSets,
+  resolveExerciseLaterality,
   ResolvedWorkoutExercise,
+  shouldUsePerSetTracker,
 } from '../utils/workoutExecution';
+import { ExerciseSetTracker } from './ExerciseSetTracker';
 
 export interface ExerciseModalProps {
   exercise: ExerciseItem | null;
@@ -48,6 +57,9 @@ export interface ExerciseModalProps {
   onSetExerciseResult?: (exerciseId: string, value: number) => void;
   feedback?: ExerciseExecutionFeedback;
   onUpdateFeedback?: (exerciseId: string, nextFeedback: ExerciseExecutionFeedback) => void;
+  sets?: PerformedSetRecord[];
+  onUpdateSets?: (exerciseId: string, nextSets: PerformedSetRecord[]) => void;
+  laterality?: LateralityMode;
   resolvedExercise?: ResolvedWorkoutExercise | null;
   onNavigateExercise?: (nextExerciseId: string) => void;
 }
@@ -65,6 +77,9 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
   onSetExerciseResult,
   feedback,
   onUpdateFeedback,
+  sets,
+  onUpdateSets,
+  laterality,
   resolvedExercise = null,
   onNavigateExercise,
 }) => {
@@ -405,6 +420,18 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
   };
 
   const isBenchmarkTest = exercise.id.startsWith('bench_');
+  const resolvedLaterality: LateralityMode =
+    laterality ?? resolvedExercise?.laterality ?? resolveExerciseLaterality(exercise);
+  const canUsePerSetTracker = Boolean(onUpdateSets && shouldUsePerSetTracker(exercise));
+  const isLegacyRepsLockedForSession =
+    canUsePerSetTracker &&
+    hasLegacyRepsWithoutSets(
+      exercise.id,
+      { [exercise.id]: accumulatedReps },
+      sets ? { [exercise.id]: sets } : undefined
+    );
+  const showStructuredSetTracker = canUsePerSetTracker && !isLegacyRepsLockedForSession;
+
   const effectiveDailyTarget = getEffectiveDailyTarget(exercise);
   const perSetTarget = getPerSetTarget(exercise);
   const showPerSetPills = !isBenchmarkTest && isPerSetAccumulation(exercise) && perSetTarget !== undefined;
@@ -842,9 +869,30 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
             </div>
           )}
 
-          {/* Interactive Rep & Set Accumulation Tracker (Standard Exercises) */}
-          {!isBenchmarkTest && effectiveDailyTarget && onUpdateAccumulatedReps && (
+          {/* Phase 5.3: Structured Per-Set, Load, RIR & Laterality Tracker */}
+          {showStructuredSetTracker && onUpdateSets && (
+            <ExerciseSetTracker
+              exercise={exercise}
+              laterality={resolvedLaterality}
+              sets={sets ?? []}
+              onUpdateSets={onUpdateSets}
+            />
+          )}
+
+          {/* Legacy Rep & Set Accumulation Tracker (Daily Targets, Walking/Steps, or Existing Legacy Session) */}
+          {!isBenchmarkTest && !showStructuredSetTracker && effectiveDailyTarget && onUpdateAccumulatedReps && (
             <div className="bg-slate-950 border border-amber-500/30 rounded-2xl p-4 space-y-3">
+              {isLegacyRepsLockedForSession && (
+                <div
+                  data-testid="legacy-reps-mode-notice"
+                  className="flex items-start gap-2 text-[11px] text-amber-200 bg-amber-950/35 border border-amber-500/35 rounded-xl px-3 py-2 leading-relaxed"
+                >
+                  <AlertCircle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                  <span>
+                    Ova vježba već ima evidentirana ukupna ponavljanja u ovom treningu. Zbog izbjegavanja duplog brojanja ostaje u dosadašnjem brojaču, dok će u čistoj sesiji biti aktivno detaljno praćenje po serijama.
+                  </span>
+                </div>
+              )}
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <span className="text-xs font-bold text-amber-300 uppercase tracking-wide block">

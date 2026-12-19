@@ -4,6 +4,8 @@ import {
   DailyWorkout,
   EquipmentId,
   ExerciseItem,
+  LateralityMode,
+  PerformedSetRecord,
   TataWorkoutMode,
   WorkoutLog,
   WorkoutType,
@@ -17,6 +19,7 @@ import {
 import {
   resolveActiveWorkoutExercises,
   ResolvedWorkoutExercise,
+  summarizePerformedSets,
   summarizeResolvedWorkoutExecution,
 } from '../utils/workoutExecution';
 import { WarmupSection } from './WarmupSection';
@@ -48,6 +51,7 @@ interface DailyWorkoutCardProps {
   workout: DailyWorkout;
   completedExerciseIds: string[];
   exerciseReps: Record<string, number>;
+  exerciseSets?: Record<string, PerformedSetRecord[]>;
   onSelectExercise: (ex: ExerciseItem) => void;
   onToggleExercise: (exId: string) => void;
   onCompleteWorkout: () => void;
@@ -83,6 +87,7 @@ export const DailyWorkoutCard: React.FC<DailyWorkoutCardProps> = ({
   workout,
   completedExerciseIds,
   exerciseReps,
+  exerciseSets,
   onSelectExercise,
   onToggleExercise,
   onCompleteWorkout,
@@ -671,9 +676,11 @@ export const DailyWorkoutCard: React.FC<DailyWorkoutCardProps> = ({
                           <ExerciseRow
                             key={item.exerciseId}
                             exercise={ex}
+                            laterality={item.laterality}
                             isCompleted={item.isCompleted}
                             isSkipped={item.isSkipped}
                             accumulatedReps={exerciseReps[item.exerciseId] || 0}
+                            recordedSets={exerciseSets?.[item.exerciseId]}
                             onSelect={() => onSelectExercise(ex)}
                             onToggle={() => onToggleExercise(item.exerciseId)}
                             onToggleSkip={
@@ -706,9 +713,11 @@ export const DailyWorkoutCard: React.FC<DailyWorkoutCardProps> = ({
                   <ExerciseRow
                     key={item.exerciseId}
                     exercise={ex}
+                    laterality={item.laterality}
                     isCompleted={item.isCompleted}
                     isSkipped={item.isSkipped}
                     accumulatedReps={exerciseReps[item.exerciseId] || 0}
+                    recordedSets={exerciseSets?.[item.exerciseId]}
                     onSelect={() => onSelectExercise(ex)}
                     onToggle={() => onToggleExercise(item.exerciseId)}
                     onToggleSkip={
@@ -944,9 +953,11 @@ export const DailyWorkoutCard: React.FC<DailyWorkoutCardProps> = ({
 
 interface ExerciseRowProps {
   exercise: ExerciseItem;
+  laterality?: LateralityMode;
   isCompleted: boolean;
   isSkipped?: boolean;
   accumulatedReps: number;
+  recordedSets?: PerformedSetRecord[];
   onSelect: () => void;
   onToggle: () => void;
   onToggleSkip?: () => void;
@@ -958,9 +969,11 @@ interface ExerciseRowProps {
 
 const ExerciseRow: React.FC<ExerciseRowProps> = ({
   exercise,
+  laterality = 'bilateral',
   isCompleted,
   isSkipped = false,
   accumulatedReps,
+  recordedSets,
   onSelect,
   onToggle,
   onToggleSkip,
@@ -1024,6 +1037,15 @@ const ExerciseRow: React.FC<ExerciseRowProps> = ({
             {exercise.sets}x {exercise.reps}
           </span>
           {(() => {
+            if (Array.isArray(recordedSets) && recordedSets.length > 0) {
+              const s = summarizePerformedSets(recordedSets, laterality);
+              const doneOrPartial = s.completedSetsCount + s.partialSetsCount;
+              return (
+                <span className="text-[11px] font-mono tabular-nums text-emerald-400">
+                  ({doneOrPartial}/{exercise.sets} ser.)
+                </span>
+              );
+            }
             if (accumulatedReps <= 0) return null;
             if (exercise.id.startsWith('bench_')) {
               return (

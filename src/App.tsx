@@ -32,6 +32,7 @@ import {
   EquipmentId,
   ExerciseExecutionFeedback,
   ExerciseItem, 
+  PerformedSetRecord,
   UserProgression, 
   WorkoutLog, 
   Badge, 
@@ -53,6 +54,7 @@ import { adaptWorkoutForOwnedEquipment } from './utils/trainingQueueEngine';
 import { applyTransparentProgressionToWorkout } from './utils/exerciseProgression';
 import {
   applyExerciseFeedbackToTodayState,
+  applyExerciseSetsToTodayState,
   buildReliableWorkoutLog,
   scopeTodayStateToWorkout,
 } from './utils/workoutLogging';
@@ -1034,6 +1036,18 @@ function TataFitDashboard({
     commitTodayState(updated);
   };
 
+  const handleUpdateExerciseSets = (
+    exId: string,
+    nextSets: PerformedSetRecord[]
+  ) => {
+    const updated = applyExerciseSetsToTodayState(
+      todayStateRef.current,
+      exId,
+      nextSets
+    );
+    commitTodayState(updated);
+  };
+
   const handleToggleExercise = (exId: string) => {
     const base = todayStateRef.current;
     const nextStatuses = toggleExerciseCompletedStatus(
@@ -1813,6 +1827,7 @@ function TataFitDashboard({
                 resolvedExercises={resolvedActiveExercises}
                 completedExerciseIds={todayState.completedExerciseIds}
                 exerciseReps={todayState.exerciseReps}
+                exerciseSets={todayState.exerciseSets}
                 onSelectExercise={ex => {
                   setPreviewExercise(null);
                   setSelectedActiveExerciseId(ex.id);
@@ -1986,6 +2001,9 @@ function TataFitDashboard({
         onSetExerciseResult={handleSetExerciseResult}
         feedback={activeModalExercise ? exerciseFeedback[activeModalExercise.id] : undefined}
         onUpdateFeedback={handleUpdateExerciseFeedback}
+        sets={activeModalExercise ? todayState.exerciseSets?.[activeModalExercise.id] : undefined}
+        onUpdateSets={selectedResolvedExercise ? handleUpdateExerciseSets : undefined}
+        laterality={selectedResolvedExercise?.laterality}
       />
 
       {(() => {

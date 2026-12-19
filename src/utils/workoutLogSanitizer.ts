@@ -113,7 +113,7 @@ export const ALLOWED_PAIN_RATING_SOURCES = new Set<PainRatingSource>([
   'projected_from_pain_events',
 ]);
 
-const MAX_SETS_PER_EXERCISE = 30;
+export const MAX_SETS_PER_EXERCISE = 30;
 const MAX_PAIN_EVENTS_PER_EXERCISE = 20;
 const MAX_TODAY_STATE_EXERCISE_ENTRIES = 60;
 
@@ -164,37 +164,101 @@ function parseIsoTimestampString(val: unknown): string | undefined {
   return trimmed;
 }
 
+export interface LoadValidationResult {
+  valid: boolean;
+  load?: PerformedSetLoad;
+  errorHr?: string;
+}
+
 /**
- * Strictly validates and sanitizes a `PerformedSetLoad`.
- * Returns `undefined` when absent or invalid — NEVER prefills default load.
+ * Strictly validates a `PerformedSetLoad` (Phase 5.3 rules):
+ * - `weight_kg` and `assisted`: REQUIRE positive `valueKg` (> 0 and <= 500). Zero is invalid.
+ * - `bodyweight`: MUST NOT carry `valueKg`.
+ * - `band`: MUST NOT carry `valueKg` (uses optional `label`, max 60 chars).
+ * NEVER prefills defaults.
  */
-export function sanitizePerformedSetLoad(raw: unknown): PerformedSetLoad | undefined {
-  if (!raw || typeof raw !== 'object') return undefined;
+export function validatePerformedSetLoad(raw: unknown): LoadValidationResult {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { valid: false, errorHr: 'Neispravan format opterećenja.' };
+  }
   const obj = raw as Record<string, unknown>;
   if (typeof obj.type !== 'string' || !ALLOWED_LOAD_TYPES.has(obj.type as LoadType)) {
-    return undefined;
+    return { valid: false, errorHr: 'Nepoznata vrsta opterećenja.' };
   }
 
-  const valueKg = parseBoundedDecimal(obj.valueKg, 0, 500, 2);
+  const type = obj.type as LoadType;
   const label =
     typeof obj.label === 'string' && obj.label.trim().length > 0
       ? obj.label.trim().slice(0, 60)
       : undefined;
 
-  return stripUndefinedDeep({
-    type: obj.type as LoadType,
-    valueKg,
-    label,
-  });
+  if (type === 'weight_kg' || type === 'assisted') {
+    const rawKg = obj.valueKg;
+    if (typeof rawKg !== 'number' || !Number.isFinite(rawKg) || rawKg <= 0 || rawKg > 500) {
+      return {
+        valid: false,
+        errorHr:
+          type === 'assisted'
+            ? 'Unesi pozitivnu vrijednost potpore u kilogramima (veću od 0, maks. 500 kg).'
+            : 'Unesi pozitivno opterećenje u kilogramima (veće od 0, maks. 500 kg).',
+      };
+    }
+    const roundedKg = Math.round(rawKg * 100) / 100;
+    if (roundedKg <= 0 || roundedKg > 500) {
+      return {
+        valid: false,
+        errorHr: 'Opterećenje mora biti veće od 0 kg i najviše 500 kg.',
+      };
+    }
+    return {
+      valid: true,
+      load: stripUndefinedDeep({
+        type,
+        valueKg: roundedKg,
+        label,
+      }),
+    };
+  }
+
+  // bodyweight & band MUST NOT carry numeric valueKg
+  if (obj.valueKg !== undefined) {
+    return {
+      valid: false,
+      errorHr:
+        type === 'bodyweight'
+          ? 'Vlastita težina ne prima vrijednost u kilogramima.'
+          : 'Elastična traka koristi oznaku otpora, a ne kilograme.',
+    };
+  }
+
+  return {
+    valid: true,
+    load: stripUndefinedDeep({
+      type,
+      label,
+    }),
+  };
+}
+
+/**
+ * Strictly validates and sanitizes a `PerformedSetLoad`.
+ * Returns `undefined` when absent or invalid — NEVER prefills default load.
+ */
+export function sanitizePerformedSetLoad(raw: unknown): PerformedSetLoad | undefined {
+  const result = validatePerformedSetLoad(raw);
+  return result.valid ? result.load : undefined;
 }
 
 /**
  * Strictly validates and sanitizes a single `PerformedSetRecord`.
- * Rejects invalid `setNumber` or `status`, drops out-of-range optional fields,
- * and NEVER prefills RIR, load, reps, or duration.
+ * - Enforces `setNumber` in `1..MAX_SETS_PER_EXERCISE` (1..30, aligned with Firestore rules).
+ * - Rejects invalid `status` and out-of-range optional fields.
+ * - Rejects contradictory records that mix bilateral and unilateral fields on the same set.
+ * - Strips reps/duration/L-R/RIR on `skipped` sets so skipped sets never carry fabricated work.
+ * - NEVER prefills RIR, load, reps, or duration.
  */
 export function sanitizePerformedSetRecord(raw: unknown): PerformedSetRecord | undefined {
-  if (!raw || typeof raw !== 'object') return undefined;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const obj = raw as Record<string, unknown>;
 
   const setNumber =
@@ -202,13 +266,26 @@ export function sanitizePerformedSetRecord(raw: unknown): PerformedSetRecord | u
     Number.isFinite(obj.setNumber) &&
     Number.isInteger(obj.setNumber) &&
     obj.setNumber >= 1 &&
-    obj.setNumber <= 50
+    obj.setNumber <= MAX_SETS_PER_EXERCISE
       ? obj.setNumber
       : undefined;
   if (setNumber === undefined) return undefined;
 
   if (typeof obj.status !== 'string' || !ALLOWED_SET_STATUSES.has(obj.status as SetStatus)) {
     return undefined;
+  }
+
+  const status = obj.status as SetStatus;
+  const load = sanitizePerformedSetLoad(obj.load);
+  const completedAt = parseIsoTimestampString(obj.completedAt);
+
+  if (status === 'skipped') {
+    return stripUndefinedDeep({
+      setNumber,
+      status,
+      load,
+      completedAt,
+    });
   }
 
   const reps = parseBoundedInt(obj.reps, 0, 10000);
@@ -218,12 +295,22 @@ export function sanitizePerformedSetRecord(raw: unknown): PerformedSetRecord | u
   const leftDurationSeconds = parseBoundedInt(obj.leftDurationSeconds, 0, 86400);
   const rightDurationSeconds = parseBoundedInt(obj.rightDurationSeconds, 0, 86400);
   const rir = parseBoundedDecimal(obj.rir, 0, 10, 1);
-  const load = sanitizePerformedSetLoad(obj.load);
-  const completedAt = parseIsoTimestampString(obj.completedAt);
+
+  const hasBilateral = reps !== undefined || durationSeconds !== undefined;
+  const hasUnilateral =
+    leftReps !== undefined ||
+    rightReps !== undefined ||
+    leftDurationSeconds !== undefined ||
+    rightDurationSeconds !== undefined;
+
+  // Phase 5.3 critical invariant: NEVER allow bilateral and unilateral fields on the same set record.
+  if (hasBilateral && hasUnilateral) {
+    return undefined;
+  }
 
   return stripUndefinedDeep({
     setNumber,
-    status: obj.status as SetStatus,
+    status,
     reps,
     durationSeconds,
     leftReps,
