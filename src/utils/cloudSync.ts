@@ -35,8 +35,11 @@ import {
   ALLOWED_MODES,
   ALLOWED_WORKOUT_TYPES,
   deserializeWorkoutLogFromFirestore,
+  generateWorkoutSessionId,
+  getCanonicalWorkoutLogIdentity,
   makeSafeLogDocId,
   sanitizeWorkoutLogForFirestore,
+  sanitizeWorkoutSessionId,
 } from './workoutLogSanitizer';
 import {
   compactLegacyKeysForStorage,
@@ -44,6 +47,9 @@ import {
   resolveMergedXpMigrationState,
 } from './xpEngine';
 import {
+  mergePushupRegressionCalibrations,
+  parseLegacyUnconfirmedPushupCalibration,
+  preserveStoredOrLegacyPushupCalibration,
   sanitizeBenchmarkHistory,
   sanitizePushupRegressionCalibration,
 } from './benchmarkProgression';
@@ -67,6 +73,7 @@ import {
   DEFAULT_SESSION_READ_PAGE_SIZE,
   DEFAULT_STALE_CLEANUP_MAX_PAGES,
   DEFAULT_STALE_CLEANUP_PAGE_SIZE,
+  getWorkoutLogKey,
   HydratedWorkoutLogsResult,
   hydrateWorkoutLogSnapshotsWithAdapter,
   IncompleteSessionReadError,
@@ -104,6 +111,9 @@ export {
   canSafelyRecoverWritingWorkoutLog,
   computeSafeDiffDeleteIds,
   deserializeWorkoutLogFromFirestore,
+  generateWorkoutSessionId,
+  getCanonicalWorkoutLogIdentity,
+  getWorkoutLogKey,
   hydrateWorkoutLogSnapshotsWithAdapter,
   IncompleteSessionReadError,
   isCloudWorkoutLogIncompleteWriting,
@@ -128,6 +138,7 @@ export {
   resolveSessionIdentity,
   runPaginatedStaleCleanup,
   sanitizeWorkoutLogForFirestore,
+  sanitizeWorkoutSessionId,
   sha256Hex,
   sha256Hex128,
   UNASSIGNED_SESSION_KEY,
@@ -162,7 +173,10 @@ function clampNum(val: unknown, min: number, max: number, fallback: number): num
   return Math.max(min, Math.min(max, n));
 }
 
-export function sanitizeProgressionForFirestore(prog: UserProgression): Record<string, unknown> {
+export function sanitizeProgressionForFirestore(
+  prog: UserProgression,
+  options?: { preserveLegacyCalibration?: boolean }
+): Record<string, unknown> {
   const safeMode = prog.preferences?.activeTataMode && ALLOWED_MODES.has(prog.preferences.activeTataMode)
     ? prog.preferences.activeTataMode
     : 'standard';
@@ -257,6 +271,13 @@ export function sanitizeProgressionForFirestore(prog: UserProgression): Record<s
   );
   if (cleanPushupCalibration) {
     sanitized.pushupRegressionCalibration = stripUndefinedDeep(cleanPushupCalibration);
+  } else if (options?.preserveLegacyCalibration === true) {
+    const untouchedLegacy = parseLegacyUnconfirmedPushupCalibration(
+      prog.pushupRegressionCalibration
+    );
+    if (untouchedLegacy) {
+      sanitized.pushupRegressionCalibration = stripUndefinedDeep(untouchedLegacy);
+    }
   }
 
   if (typeof prog.xpBaseline === 'number' && Number.isFinite(prog.xpBaseline)) {
@@ -658,14 +679,14 @@ export function mergeCloudAndLocalData(
   todayState: TodayState;
 } {
   const localLogMap = new Map<string, WorkoutLog>();
-  localLogs.forEach(l => localLogMap.set(`${l.dateKey}_${l.workoutId}`, l));
+  localLogs.forEach(l => localLogMap.set(getWorkoutLogKey(l), l));
 
   // Phase 5.1.3.1: Cloud records in `detailsStatus: 'writing'` are potentially incomplete and
   // MUST NEVER become authoritative or overwrite a complete local WorkoutLog.
   const incompleteWritingKeys = new Set<string>(options?.incompleteWritingLogKeys || []);
   const completeCloudLogs: WorkoutLog[] = [];
   for (const cl of cloudLogs) {
-    const key = `${cl.dateKey}_${cl.workoutId}`;
+    const key = getWorkoutLogKey(cl);
     if (incompleteWritingKeys.has(key) || isIncompleteWritingCloudLog(cl)) {
       incompleteWritingKeys.add(key);
       continue;
@@ -675,7 +696,7 @@ export function mergeCloudAndLocalData(
 
   const logMap = new Map<string, WorkoutLog>();
   if (options?.authoritativeCloudLogs) {
-    completeCloudLogs.forEach(l => logMap.set(`${l.dateKey}_${l.workoutId}`, l));
+    completeCloudLogs.forEach(l => logMap.set(getWorkoutLogKey(l), l));
     for (const key of incompleteWritingKeys) {
       const localMatch = localLogMap.get(key);
       if (localMatch && !isIncompleteWritingCloudLog(localMatch)) {
@@ -685,12 +706,16 @@ export function mergeCloudAndLocalData(
   } else {
     localLogs.forEach(l => {
       if (!isIncompleteWritingCloudLog(l)) {
-        logMap.set(`${l.dateKey}_${l.workoutId}`, l);
+        logMap.set(getWorkoutLogKey(l), l);
       }
     });
-    completeCloudLogs.forEach(l => logMap.set(`${l.dateKey}_${l.workoutId}`, l));
+    completeCloudLogs.forEach(l => logMap.set(getWorkoutLogKey(l), l));
   }
-  const mergedLogs = Array.from(logMap.values()).sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+  const mergedLogs = Array.from(logMap.values()).sort((a, b) => {
+    const byDate = b.dateKey.localeCompare(a.dateKey);
+    if (byDate !== 0) return byDate;
+    return (b.completedAt || '').localeCompare(a.completedAt || '');
+  });
 
   const cp = cloudProgression || {};
   const benchMap = new Map<string, any>();
@@ -785,21 +810,17 @@ export function mergeCloudAndLocalData(
     },
     benchmarkHistory: sanitizeBenchmarkHistory(Array.from(benchMap.values())),
     ...(() => {
-      const localCal = sanitizePushupRegressionCalibration(
-        localProgression.pushupRegressionCalibration
+      const chosen = mergePushupRegressionCalibrations(
+        localProgression.pushupRegressionCalibration,
+        cp.pushupRegressionCalibration,
+        cloudIsNewer
       );
-      const cloudCal = sanitizePushupRegressionCalibration(cp.pushupRegressionCalibration);
-      const chosen =
-        localCal && cloudCal
-          ? cloudCal.calibratedAt > localCal.calibratedAt
-            ? cloudCal
-            : localCal.calibratedAt > cloudCal.calibratedAt
-              ? localCal
-              : cloudIsNewer
-                ? cloudCal
-                : localCal
-          : localCal || cloudCal;
-      return chosen ? { pushupRegressionCalibration: chosen } : {};
+      return chosen
+        ? {
+            pushupRegressionCalibration:
+              chosen as UserProgression['pushupRegressionCalibration'],
+          }
+        : {};
     })(),
     equipmentInventory: normalizeUserEquipmentInventory(
       cloudIsNewer
@@ -819,7 +840,7 @@ export function mergeCloudAndLocalData(
           backInjuryAwareness: true,
         },
   };
-  if (!sanitizePushupRegressionCalibration(rawMergedProg.pushupRegressionCalibration)) {
+  if (!preserveStoredOrLegacyPushupCalibration(rawMergedProg.pushupRegressionCalibration)) {
     delete rawMergedProg.pushupRegressionCalibration;
   }
 
@@ -1000,9 +1021,29 @@ export async function saveProfileToCloud(
       await commitDeleteRefsInBatches(handoffDeleteRefs);
     }
 
-    // Step 5: Update root `/users/{userId}` LAST (strips legacy inline maps only after subcollections succeed)
+    // Step 5: Update root `/users/{userId}` LAST (strips legacy inline maps only after subcollections succeed).
+    // If existing cloud doc already holds an identical untouched legacy pushup calibration (and no new confirmed
+    // calibration is replacing it), preserve it verbatim so unrelated profile updates never wipe historical data
+    // while strictly honoring Firestore security rules (`incoming == existing && isLegacyPushupRegressionCalibration`).
+    const existingCloudLegacyCal = (
+      snap.data()?.progression as { pushupRegressionCalibration?: unknown } | undefined
+    )?.pushupRegressionCalibration;
+    const incomingHasConfirmedCal = Boolean(
+      sanitizePushupRegressionCalibration(progression.pushupRegressionCalibration)
+    );
+    const shouldPreserveUntouchedCloudLegacy =
+      !incomingHasConfirmedCal &&
+      Boolean(parseLegacyUnconfirmedPushupCalibration(existingCloudLegacyCal)) &&
+      Boolean(parseLegacyUnconfirmedPushupCalibration(progression.pushupRegressionCalibration));
+    const safeProgForUpdate = shouldPreserveUntouchedCloudLegacy
+      ? {
+          ...safeProg,
+          pushupRegressionCalibration: existingCloudLegacyCal,
+        }
+      : safeProg;
+
     await updateDoc(ref, {
-      progression: safeProg,
+      progression: safeProgForUpdate,
       todayState: safeToday,
       updatedAt: serverTimestamp(),
     });

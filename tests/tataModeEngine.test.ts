@@ -118,6 +118,7 @@ function makeMainStrengthLog(
 // Allowed WorkoutLog Firestore document keys mirroring firestore.rules `isValidWorkoutLog`
 const ALLOWED_FIRESTORE_WORKOUT_LOG_KEYS = new Set([
   'ownerId',
+  'sessionId',
   'schemaVersion',
   'dateKey',
   'workoutId',

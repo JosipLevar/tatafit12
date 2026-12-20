@@ -34,6 +34,7 @@ import {
   sanitizePerformedSetLoad,
   sanitizePerformedSetRecord,
   sanitizeWorkoutLogForFirestore,
+  sanitizeWorkoutSessionId,
 } from './workoutLogSanitizer';
 
 /**
@@ -1178,7 +1179,13 @@ export function isCloudWorkoutLogIncompleteWriting(
   return rawDoc.detailsMode === 'normalized' && rawDoc.detailsStatus === 'writing';
 }
 
-export function getWorkoutLogKey(log: Pick<WorkoutLog, 'dateKey' | 'workoutId'>): string {
+export function getWorkoutLogKey(
+  log: Pick<WorkoutLog, 'dateKey' | 'workoutId' | 'sessionId'>
+): string {
+  const cleanSession = sanitizeWorkoutSessionId(log.sessionId);
+  if (cleanSession) {
+    return `${log.dateKey}_${log.workoutId}__${cleanSession}`;
+  }
   return `${log.dateKey}_${log.workoutId}`;
 }
 

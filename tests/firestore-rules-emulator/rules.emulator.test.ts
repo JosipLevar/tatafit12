@@ -1168,15 +1168,16 @@ describe('Benchmark 2.0 Emulator – Eksplicitna potvrda hadExercisePain === fal
     );
   });
 
-  it('6. dopušta spremanje kanonskog polja variantSignature na workoutLogs/{logId}/performedExercises dokumentu', async () => {
+  it('6. dopušta spremanje kanonskog polja variantSignature i valjanog sessionId-a na workoutLogs dokumentu te odbija nevaljan sessionId', async () => {
     await seedOwnerProfile();
     const db = ownerDb();
-    const logId = `${DATE_KEY}__workout_challenge`;
+    const logId = `${DATE_KEY}__workout_challenge__sess_20261218_chal_01`;
     const logRef = doc(db, 'users', OWNER_UID, 'workoutLogs', logId);
 
     const batch = writeBatch(db);
     batch.set(logRef, {
       ownerId: OWNER_UID,
+      sessionId: 'sess_20261218_chal_01',
       dateKey: DATE_KEY,
       workoutId: 'workout_challenge',
       title: 'Dnevni Izazov',
@@ -1212,6 +1213,29 @@ describe('Benchmark 2.0 Emulator – Eksplicitna potvrda hadExercisePain === fal
       }
     );
     await assertSucceeds(batch.commit());
+
+    // Nevaljan sessionId (razmaci / nevaljani znakovi) mora biti odbijen
+    const badLogRef = doc(db, 'users', OWNER_UID, 'workoutLogs', `${DATE_KEY}__workout_challenge_bad`);
+    await assertFails(
+      setDoc(badLogRef, {
+        ownerId: OWNER_UID,
+        sessionId: 'invalid session id!',
+        dateKey: DATE_KEY,
+        workoutId: 'workout_challenge',
+        title: 'Dnevni Izazov',
+        type: 'challenge',
+        status: 'completed',
+        completedAt: '2026-12-18T18:00:00.000Z',
+        durationMinutes: 12,
+        userNotes: '',
+        completedExerciseIds: ['chal_pushups'],
+        schemaVersion: 2,
+        detailsMode: 'normalized',
+        detailsStatus: 'complete',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
   });
 });
 

@@ -16,7 +16,9 @@ import { mergeTodayStatesSafely } from './workoutLogging';
 import {
   sanitizeExerciseFeedbackMap,
   sanitizeExerciseSetsMap,
+  sanitizeWorkoutSessionId,
 } from './workoutLogSanitizer';
+import { getWorkoutLogKey } from './normalizedFirestoreCodec';
 import {
   applyXpReconciliation,
   isXpMigrationInitialized,
@@ -28,8 +30,9 @@ import {
   reconcileChallengesAndXp,
 } from './challengeEngine';
 import {
+  mergePushupRegressionCalibrations,
+  preserveStoredOrLegacyPushupCalibration,
   sanitizeBenchmarkHistory,
-  sanitizePushupRegressionCalibration,
   sortBenchmarkHistory,
 } from './benchmarkProgression';
 
@@ -179,7 +182,9 @@ export function loadProgression(profileId: ProfileId = 'joza'): UserProgression 
     const raw = localStorage.getItem(keys.PROGRESSION);
     if (!raw) return def;
     const parsed = JSON.parse(raw);
-    const cleanCalibration = sanitizePushupRegressionCalibration(parsed.pushupRegressionCalibration);
+    const preservedCalibration = preserveStoredOrLegacyPushupCalibration(
+      parsed.pushupRegressionCalibration
+    );
     const mergedLoaded: UserProgression = {
       ...def,
       ...parsed,
@@ -193,8 +198,9 @@ export function loadProgression(profileId: ProfileId = 'joza'): UserProgression 
         backInjuryAwareness: true,
       },
     };
-    if (cleanCalibration) {
-      mergedLoaded.pushupRegressionCalibration = cleanCalibration;
+    if (preservedCalibration) {
+      mergedLoaded.pushupRegressionCalibration =
+        preservedCalibration as UserProgression['pushupRegressionCalibration'];
     } else {
       delete mergedLoaded.pushupRegressionCalibration;
     }
@@ -207,10 +213,13 @@ export function loadProgression(profileId: ProfileId = 'joza'): UserProgression 
 export function saveProgression(progression: UserProgression, profileId: ProfileId = 'joza'): void {
   try {
     const keys = getProfileKeys(profileId);
-    const cleanCalibration = sanitizePushupRegressionCalibration(progression.pushupRegressionCalibration);
+    const preservedCalibration = preserveStoredOrLegacyPushupCalibration(
+      progression.pushupRegressionCalibration
+    );
     const toStore: UserProgression = { ...progression };
-    if (cleanCalibration) {
-      toStore.pushupRegressionCalibration = cleanCalibration;
+    if (preservedCalibration) {
+      toStore.pushupRegressionCalibration =
+        preservedCalibration as UserProgression['pushupRegressionCalibration'];
     } else {
       delete toStore.pushupRegressionCalibration;
     }
@@ -264,11 +273,30 @@ export function loadWorkoutLogs(profileId: ProfileId = 'joza'): WorkoutLog[] {
 
 export function saveWorkoutLog(log: WorkoutLog, profileId: ProfileId = 'joza'): WorkoutLog[] {
   const currentLogs = loadWorkoutLogs(profileId);
-  // Replace any existing log on the same dateKey with the same workoutId or skipped status
-  const filtered = currentLogs.filter(
-    l => !(l.dateKey === log.dateKey && (l.workoutId === log.workoutId || l.status === 'skipped'))
-  );
-  const updated = [log, ...filtered].sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+  const incomingSessionId = sanitizeWorkoutSessionId(log.sessionId);
+
+  // Deduplicate/update strictly by canonical session identity:
+  // - If incoming log has `sessionId`: replace matching `sessionId` (update/retry) or skipped placeholder on same dateKey,
+  //   while preserving any other completed session with a distinct `sessionId` on the same dateKey + workoutId.
+  // - If incoming log is legacy (no `sessionId`): replace matching legacy log on same (dateKey, workoutId) or skipped status.
+  const filtered = currentLogs.filter(existing => {
+    const existingSessionId = sanitizeWorkoutSessionId(existing.sessionId);
+    if (incomingSessionId) {
+      if (existingSessionId && existingSessionId === incomingSessionId) return false;
+      if (existing.dateKey === log.dateKey && existing.status === 'skipped') return false;
+      return true;
+    }
+    return !(
+      existing.dateKey === log.dateKey &&
+      ((!existingSessionId && existing.workoutId === log.workoutId) || existing.status === 'skipped')
+    );
+  });
+
+  const updated = [log, ...filtered].sort((a, b) => {
+    const byDate = b.dateKey.localeCompare(a.dateKey);
+    if (byDate !== 0) return byDate;
+    return (b.completedAt || '').localeCompare(a.completedAt || '');
+  });
   try {
     const keys = getProfileKeys(profileId);
     localStorage.setItem(keys.LOGS, JSON.stringify(updated));
@@ -522,12 +550,16 @@ export async function syncUserDataWithServer(profileId: ProfileId = 'joza'): Pro
     const serverLogs: WorkoutLog[] = Array.isArray(serverData.workoutLogs) ? serverData.workoutLogs : [];
     const logMap = new Map<string, WorkoutLog>();
     serverLogs.forEach((l: WorkoutLog) => {
-      logMap.set(`${l.dateKey}_${l.workoutId}`, l);
+      logMap.set(getWorkoutLogKey(l), l);
     });
     localLogs.forEach(l => {
-      logMap.set(`${l.dateKey}_${l.workoutId}`, l);
+      logMap.set(getWorkoutLogKey(l), l);
     });
-    const mergedLogs = Array.from(logMap.values()).sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+    const mergedLogs = Array.from(logMap.values()).sort((a, b) => {
+      const byDate = b.dateKey.localeCompare(a.dateKey);
+      if (byDate !== 0) return byDate;
+      return (b.completedAt || '').localeCompare(a.completedAt || '');
+    });
 
     const serverProg: Partial<UserProgression> = serverData.progression || {};
     const benchmarkMap = new Map<string, any>();
@@ -613,23 +645,17 @@ export async function syncUserDataWithServer(profileId: ProfileId = 'joza'): Pro
       },
       benchmarkHistory: sanitizeBenchmarkHistory(Array.from(benchmarkMap.values())),
       ...(() => {
-        const localCal = sanitizePushupRegressionCalibration(
-          localProgression.pushupRegressionCalibration
+        const chosen = mergePushupRegressionCalibrations(
+          localProgression.pushupRegressionCalibration,
+          serverProg.pushupRegressionCalibration,
+          !localIsNewer
         );
-        const serverCal = sanitizePushupRegressionCalibration(
-          serverProg.pushupRegressionCalibration
-        );
-        const chosen =
-          localCal && serverCal
-            ? localCal.calibratedAt > serverCal.calibratedAt
-              ? localCal
-              : serverCal.calibratedAt > localCal.calibratedAt
-                ? serverCal
-                : localIsNewer
-                  ? localCal
-                  : serverCal
-            : localCal || serverCal;
-        return chosen ? { pushupRegressionCalibration: chosen } : {};
+        return chosen
+          ? {
+              pushupRegressionCalibration:
+                chosen as UserProgression['pushupRegressionCalibration'],
+            }
+          : {};
       })(),
       equipmentInventory: normalizeUserEquipmentInventory(
         localIsNewer
@@ -650,7 +676,7 @@ export async function syncUserDataWithServer(profileId: ProfileId = 'joza'): Pro
           },
     };
     if (
-      !sanitizePushupRegressionCalibration(rawMergedProg.pushupRegressionCalibration)
+      !preserveStoredOrLegacyPushupCalibration(rawMergedProg.pushupRegressionCalibration)
     ) {
       delete rawMergedProg.pushupRegressionCalibration;
     }

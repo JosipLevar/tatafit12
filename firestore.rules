@@ -765,6 +765,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'ownerId',
+          'sessionId',
           'dateKey',
           'workoutId',
           'title',
@@ -796,6 +797,7 @@ service cloud.firestore {
         ])
         && isValidId(data.ownerId)
         && data.ownerId == request.auth.uid
+        && (!('sessionId' in data) || isValidId(data.sessionId))
         && isValidDateKey(data.dateKey)
         && isValidCanonicalWorkoutId(data.workoutId)
         && data.title is string

@@ -401,6 +401,8 @@ export interface ReplacedExerciseLogEntry {
 }
 
 export interface WorkoutLog {
+  /** Stable canonical execution identity generated once per newly logged session (preserved on edit/sync; omitted on legacy logs). */
+  sessionId?: string;
   dateKey: string;          // YYYY-MM-DD
   workoutId: string;
   title: string;

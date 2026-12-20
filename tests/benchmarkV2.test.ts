@@ -1,3 +1,5 @@
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -23,6 +25,7 @@ import {
   formatInclineCalibrationSurfaceHr,
   formatInclineLoadLabel,
   getBenchmarkForDate,
+  getCanonicalPushupChallengeSessionKey,
   getEffectiveBenchmarkTestQuality,
   getLatestBenchmark,
   getPreviousBenchmarkBeforeDate,
@@ -33,6 +36,7 @@ import {
   isStopReasonAllowedForValidTest,
   isValidSetRir,
   parseLegacyUnconfirmedPushupCalibration,
+  preserveStoredOrLegacyPushupCalibration,
   PUSHUP_VARIANT_SIGNATURE_DEFAULT,
   PUSHUP_VARIANT_SIGNATURE_HANDLES_MID_HIGH,
   PUSHUP_VARIANT_SIGNATURE_INCLINE_UNCALIBRATED,
@@ -51,6 +55,8 @@ import {
 } from '../src/components/BenchmarkModal';
 import {
   canSubmitCalibrationPainSelection,
+  getCalibrationPainSelectionOnFormToggle,
+  PushupCalibrationCard,
   resolveInitialCalibrationPainSelection,
 } from '../src/components/PushupCalibrationCard';
 import {
@@ -64,7 +70,9 @@ import {
 } from '../src/utils/progressionEngine';
 import {
   deserializeWorkoutLogFromFirestore,
+  makeSafeLogDocId,
   sanitizeWorkoutLogForFirestore,
+  sanitizeWorkoutSessionId,
 } from '../src/utils/workoutLogSanitizer';
 import {
   buildNormalizedWorkoutLogBundle,
@@ -76,7 +84,14 @@ import {
   mergeCloudAndLocalData,
   sanitizeProgressionForFirestore,
 } from '../src/utils/cloudSync';
-import { getDefaultProgression, TodayState } from '../src/utils/storage';
+import {
+  getDefaultProgression,
+  loadProgression,
+  loadWorkoutLogs,
+  saveProgression,
+  saveWorkoutLog,
+  TodayState,
+} from '../src/utils/storage';
 import { shouldUsePerSetTracker } from '../src/utils/workoutExecution';
 import { buildReliableWorkoutLog } from '../src/utils/workoutLogging';
 
@@ -3142,17 +3157,17 @@ describe('Benchmark 2.0 – L. Korekcija 3: Eksplicitna potvrda hadExercisePain 
     assert.equal(sanitizePushupRegressionCalibration({ ...baseDraft, hadExercisePain: 'false' }), undefined);
   });
 
-  it('UI 3-state modeli: inicijalno stanje bez aktivne potvrđene kalibracije je null (neodgovoreno), nikad false', () => {
+  it('UI 3-state modeli: inicijalno stanje je UVIJEK null (neodgovoreno), čak i uz postojeću potvrđenu kalibraciju', () => {
     assert.equal(resolveInitialCalibrationPainSelection(null), null);
     assert.equal(canSubmitCalibrationPainSelection(null), false);
     assert.equal(canSubmitCalibrationPainSelection(true), false);
     assert.equal(canSubmitCalibrationPainSelection(false), true);
 
     const activeValid = makeValidInclineCalibration({ hadExercisePain: false });
-    assert.equal(resolveInitialCalibrationPainSelection(activeValid), false);
+    assert.equal(resolveInitialCalibrationPainSelection(activeValid), null);
   });
 
-  it('legacy zapis bez hadExercisePain prelazi u reconfirmation_needed bez izmišljanja hadExercisePain: false i sigurno se normalizira pri syncu', () => {
+  it('legacy zapis bez hadExercisePain prelazi u reconfirmation_needed bez izmišljanja hadExercisePain: false, čuva se kao povijesni podatak i omogućuje novu eksplicitnu kalibraciju', () => {
     const legacyRawWithoutPain = {
       variant: 'incline_pushup' as const,
       heightPreset: 'counter_table' as const,
@@ -3187,7 +3202,7 @@ describe('Benchmark 2.0 – L. Korekcija 3: Eksplicitna potvrda hadExercisePain 
     assert.equal(scaling.pushupChallengePlan.dailyTarget, 15);
     assert.ok(scaling.pushupReconfirmationReasonHr?.toLowerCase().includes('odsutnosti boli'));
 
-    // Deterministička i idempotentna normalizacija za Firestore: uklanja nepotvrđenu legacy kalibraciju, čuva ostatak profila
+    // Stroga Firestore normalizacija (default za create): ne emitira legacy kalibraciju bez hadExercisePain
     const sanitizedOnce = sanitizeProgressionForFirestore(progWithLegacy);
     assert.equal(sanitizedOnce.pushupRegressionCalibration, undefined);
     assert.equal(sanitizedOnce.xp, 450);
@@ -3197,7 +3212,19 @@ describe('Benchmark 2.0 – L. Korekcija 3: Eksplicitna potvrda hadExercisePain 
     assert.equal(sanitizedTwice.pushupRegressionCalibration, undefined);
     assert.equal(sanitizedTwice.xp, 450);
 
-    // mergeCloudAndLocalData: valjana kalibracija pobjeđuje legacy, a legacy-only se sigurno uklanja bez izmišljanja false
+    // Kad se izričito čuva netaknuti legacy zapis tijekom nepovezanog updatea: ostaje netaknut BEZ hadExercisePain
+    const sanitizedPreserveLegacy = sanitizeProgressionForFirestore(progWithLegacy, {
+      preserveLegacyCalibration: true,
+    });
+    assert.ok(sanitizedPreserveLegacy.pushupRegressionCalibration);
+    assert.equal(
+      'hadExercisePain' in
+        (sanitizedPreserveLegacy.pushupRegressionCalibration as Record<string, unknown>),
+      false
+    );
+
+    // mergeCloudAndLocalData: čuva legacy zapis kao povijesni podatak BEZ pretvaranja u hadExercisePain: false
+    // (ostaje neaktivan u reconfirmation_needed), a nova potvrđena kalibracija ga zamjenjuje
     const dummyToday: TodayState = {
       dateKey: '2026-12-12',
       completedExerciseIds: [],
@@ -3212,7 +3239,19 @@ describe('Benchmark 2.0 – L. Korekcija 3: Eksplicitna potvrda hadExercisePain 
       null,
       { asOfDateKey: '2026-12-12' }
     );
-    assert.equal(mergedLegacyOnly.progression.pushupRegressionCalibration, undefined);
+    assert.ok(mergedLegacyOnly.progression.pushupRegressionCalibration);
+    assert.equal(
+      'hadExercisePain' in
+        (mergedLegacyOnly.progression.pushupRegressionCalibration as unknown as Record<string, unknown>),
+      false
+    );
+    const mergedLegacyScaling = computeBenchmarkScaling(
+      mergedLegacyOnly.progression,
+      [],
+      '2026-12-12'
+    );
+    assert.equal(mergedLegacyScaling.pushupRegressionStatus, 'reconfirmation_needed');
+    assert.equal(mergedLegacyScaling.activePushupCalibration, null);
 
     const validConfirmedCal = makeValidInclineCalibration({
       calibratedAt: '2026-12-12',
@@ -3234,6 +3273,705 @@ describe('Benchmark 2.0 – L. Korekcija 3: Eksplicitna potvrda hadExercisePain 
       mergedValidBeatsLegacy.progression.pushupRegressionCalibration?.calibratedAt,
       '2026-12-12'
     );
+  });
+});
+
+describe('Benchmark 2.0 – M. Calibration UI: nikad automatski ne potvrđuje odsutnost boli', () => {
+  const validDraftBase = {
+    heightPreset: 'counter_table' as const,
+    heightCm: 90,
+    calibratedWorkingReps: 10,
+    calibratedRir: 3,
+    executionQuality: 'clean' as const,
+    calibratedAt: '2026-12-18',
+    benchmarkDateKey: '2026-12-10',
+    benchmarkMaxPushups: 2,
+  };
+
+  it('1–3. inicijalno stanje potvrde boli je uvijek null bez kalibracije, s aktivnom kalibracijom (hadExercisePain: false) i s legacy kalibracijom', () => {
+    const activeCal = makeValidInclineCalibration({
+      calibratedAt: '2026-12-10',
+      benchmarkDateKey: '2026-12-10',
+      benchmarkMaxPushups: 2,
+      hadExercisePain: false,
+    });
+    const legacyCal = {
+      variant: 'incline_pushup' as const,
+      heightPreset: 'counter_table' as const,
+      heightCm: 90,
+      calibratedWorkingReps: 10,
+      calibratedRir: 3,
+      executionQuality: 'clean' as const,
+      calibratedAt: '2026-12-10',
+      benchmarkDateKey: '2026-12-10',
+      benchmarkMaxPushups: 2,
+      variantSignature: 'incline:counter_table:90cm',
+    };
+
+    assert.equal(resolveInitialCalibrationPainSelection(null), null);
+    assert.equal(resolveInitialCalibrationPainSelection(activeCal), null);
+    assert.equal(
+      resolveInitialCalibrationPainSelection(legacyCal as unknown as PushupRegressionCalibration),
+      null
+    );
+
+    // Provjera stvarnog renderiranog React komponentnog HTML-a za sva 3 scenarija
+    const scenarios = [
+      {
+        label: 'uncalibrated',
+        prog: {
+          ...makeBaseProgression(),
+          benchmarkHistory: [makeValidBenchmark('2026-12-10', { maxPushups: 2 })],
+        },
+      },
+      {
+        label: 'active_calibrated_pain_free',
+        prog: {
+          ...makeBaseProgression(),
+          benchmarkHistory: [makeValidBenchmark('2026-12-10', { maxPushups: 2 })],
+          pushupRegressionCalibration: activeCal,
+        },
+      },
+      {
+        label: 'legacy_without_pain_flag',
+        prog: {
+          ...makeBaseProgression(),
+          benchmarkHistory: [makeValidBenchmark('2026-12-10', { maxPushups: 2 })],
+          pushupRegressionCalibration: legacyCal as unknown as PushupRegressionCalibration,
+        },
+      },
+    ];
+
+    for (const sc of scenarios) {
+      const scaling = computeBenchmarkScaling(sc.prog, [], '2026-12-18');
+      const html = renderToStaticMarkup(
+        React.createElement(PushupCalibrationCard, {
+          scaling,
+          todayDateKey: '2026-12-18',
+          onSaveCalibration: () => {},
+          defaultExpanded: true,
+        })
+      );
+      assert.ok(
+        html.includes('data-pain-state="unanswered"'),
+        `${sc.label}: pain confirmation must start as unanswered`
+      );
+      assert.ok(
+        html.includes('data-testid="calibration-pain-free-btn" aria-pressed="false"'),
+        `${sc.label}: "Bez boli" button must NOT be pre-selected`
+      );
+      assert.ok(
+        html.includes('data-testid="calibration-had-pain-btn" aria-pressed="false"'),
+        `${sc.label}: "Osjetio sam bol" button must NOT be pre-selected`
+      );
+      assert.ok(
+        html.includes('data-testid="pushup-calibration-save-btn" disabled=""'),
+        `${sc.label}: Save button must be disabled until user explicitly selects pain-free`
+      );
+    }
+  });
+
+  it('4–6. bez odabira (null) spremanje je onemogućeno; eksplicitni false omogućuje spremanje; eksplicitni true blokira spremanje', () => {
+    // 4. Bez odabira
+    assert.equal(canSubmitCalibrationPainSelection(null), false);
+    assert.equal(
+      validatePushupRegressionCalibration({ ...validDraftBase, hadExercisePain: undefined }).valid,
+      false
+    );
+
+    // 5. Eksplicitni false -> dopušta spremanje i proizvodi valjanu kalibraciju
+    assert.equal(canSubmitCalibrationPainSelection(false), true);
+    const validRes = validatePushupRegressionCalibration({
+      ...validDraftBase,
+      hadExercisePain: false,
+    });
+    assert.equal(validRes.valid, true);
+    assert.equal(validRes.calibration?.hadExercisePain, false);
+
+    // 6. Eksplicitni true -> blokira spremanje valjane kalibracije
+    assert.equal(canSubmitCalibrationPainSelection(true), false);
+    const painRes = validatePushupRegressionCalibration({
+      ...validDraftBase,
+      hadExercisePain: true,
+    });
+    assert.equal(painRes.valid, false);
+  });
+
+  it('7. ponovno otvaranje / reset forme uvijek vraća painSelection na null bez nasljeđivanja prijašnje potvrde', () => {
+    const activeCal = makeValidInclineCalibration({ hadExercisePain: false });
+    assert.equal(getCalibrationPainSelectionOnFormToggle(false, activeCal), null);
+    assert.equal(getCalibrationPainSelectionOnFormToggle(true, activeCal), null);
+    assert.equal(getCalibrationPainSelectionOnFormToggle(true, null), null);
+  });
+});
+
+describe('Benchmark 2.0 – N. Kanonski identitet trening-sesije, deduplikacija i end-to-end persistence', () => {
+  function makeQualifiedFloorLog(params: {
+    sessionId?: string;
+    dateKey: string;
+    workoutId?: string;
+    completedAt?: string;
+    plannedSets?: number;
+    rirs?: number[];
+    quality?: 'clean' | 'solid' | 'compromised';
+    status?: WorkoutLog['status'];
+    setStatuses?: Array<'completed' | 'partial' | 'skipped'>;
+  }): WorkoutLog {
+    const plannedSets = params.plannedSets ?? 5;
+    const rirs = params.rirs ?? Array.from({ length: plannedSets }, () => 4);
+    const statuses = params.setStatuses ?? Array.from({ length: plannedSets }, () => 'completed');
+    const sets = statuses.map((status, idx) => ({
+      setNumber: idx + 1,
+      status,
+      reps: status === 'skipped' ? undefined : 3,
+      rir: rirs[idx],
+      load: { type: 'bodyweight' as const, label: STANDARD_FLOOR_LOAD_LABEL },
+    }));
+    const completedCount = sets.filter(s => s.status === 'completed').length;
+    return {
+      ...(params.sessionId !== undefined ? { sessionId: params.sessionId } : {}),
+      schemaVersion: 2,
+      dateKey: params.dateKey,
+      workoutId: params.workoutId ?? 'workout_challenge',
+      title: 'Dnevni Izazov',
+      type: 'challenge',
+      status: params.status ?? 'completed',
+      completedAt: params.completedAt ?? `${params.dateKey}T10:00:00.000Z`,
+      durationMinutes: 12,
+      userNotes: '',
+      completedExerciseIds: completedCount > 0 ? ['chal_pushups'] : [],
+      performedExercises: [
+        {
+          exerciseId: 'chal_pushups',
+          name: 'Standardni sklekovi na podu kroz dan',
+          status: completedCount > 0 ? 'completed' : 'skipped',
+          plannedSets,
+          completedSets: completedCount,
+          actualCount: completedCount * 3,
+          executionQuality: params.quality ?? 'clean',
+          variantSignature: PUSHUP_VARIANT_SIGNATURE_STANDARD_FLOOR,
+          sets,
+        },
+      ],
+    };
+  }
+
+  function runFloorPlan(logs: WorkoutLog[], asOfDateKey = '2026-12-20') {
+    return computePushupChallengePlan({
+      pushupSubZone: 'low_floor',
+      regressionStatus: 'not_applicable',
+      activeCalibration: null,
+      effectiveMaxPushups: 8,
+      pushWorkingReps: 5,
+      emomPushReps: 4,
+      midHighDailyTarget: 100,
+      workoutLogs: logs,
+      asOfDateKey,
+    });
+  }
+
+  function installMockLocalStorage(): { restore: () => void; store: Map<string, string> } {
+    const prevStorage = (globalThis as Record<string, unknown>).localStorage;
+    const store = new Map<string, string>();
+    const mockStorage = {
+      getItem: (k: string) => (store.has(k) ? store.get(k)! : null),
+      setItem: (k: string, v: string) => {
+        store.set(k, String(v));
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+      clear: () => {
+        store.clear();
+      },
+      key: (idx: number) => Array.from(store.keys())[idx] ?? null,
+      get length() {
+        return store.size;
+      },
+    };
+    (globalThis as Record<string, unknown>).localStorage = mockStorage;
+    // Prevent ensureSeedData from injecting historical seed logs or overwriting progression
+    store.set('tatafit_joza_seed_v1', 'true');
+    store.set('tatafit_joza_back_2026_11_13_v1', 'true');
+    return {
+      store,
+      restore: () => {
+        if (prevStorage === undefined) {
+          delete (globalThis as Record<string, unknown>).localStorage;
+        } else {
+          (globalThis as Record<string, unknown>).localStorage = prevStorage;
+        }
+      },
+    };
+  }
+
+  it('1. isti sessionId zapisan dvaput lokalno računa se samo jednom', () => {
+    const mock = installMockLocalStorage();
+    try {
+      const log = makeQualifiedFloorLog({
+        sessionId: 'sess_20261215_chal_001',
+        dateKey: '2026-12-15',
+      });
+      saveWorkoutLog(log, 'joza');
+      saveWorkoutLog({ ...log }, 'joza');
+      const stored = loadWorkoutLogs('joza');
+      assert.equal(stored.length, 1);
+
+      // Čak i ako se isti sessionId izravno proslijedi dvaput u polju -> računa se jednom
+      const planFromDuplicateInput = runFloorPlan([log, { ...log }], '2026-12-18');
+      assert.equal(planFromDuplicateInput.consecutiveQualifiedSessions, 1);
+      assert.equal(planFromDuplicateInput.volumeStep, 0);
+      assert.equal(planFromDuplicateInput.sets, 5);
+    } finally {
+      mock.restore();
+    }
+  });
+
+  it('2. isti sessionId prisutan lokalno i u cloudu računa se samo jednom', () => {
+    const localLog = makeQualifiedFloorLog({
+      sessionId: 'sess_20261215_chal_shared',
+      dateKey: '2026-12-15',
+      completedAt: '2026-12-15T10:00:00.000Z',
+    });
+    const cloudLog = makeQualifiedFloorLog({
+      sessionId: 'sess_20261215_chal_shared',
+      dateKey: '2026-12-15',
+      completedAt: '2026-12-15T10:00:00.000Z',
+    });
+    const baseProg = {
+      ...makeBaseProgression(),
+      benchmarkHistory: [makeValidBenchmark('2026-12-10', { maxPushups: 8 })],
+    };
+    const dummyToday: TodayState = {
+      dateKey: '2026-12-15',
+      completedExerciseIds: [],
+      exerciseReps: {},
+    };
+
+    const merged = mergeCloudAndLocalData(baseProg, [localLog], dummyToday, baseProg, [cloudLog], null, {
+      asOfDateKey: '2026-12-18',
+    });
+    assert.equal(merged.workoutLogs.length, 1);
+    assert.equal(merged.workoutLogs[0].sessionId, 'sess_20261215_chal_shared');
+
+    const plan = runFloorPlan(merged.workoutLogs, '2026-12-18');
+    assert.equal(plan.consecutiveQualifiedSessions, 1);
+    assert.equal(plan.volumeStep, 0);
+  });
+
+  it('3. ažuriranje postojećeg loga s istim sessionId-om ne stvara novu kvalificiranu sesiju', () => {
+    const original = makeQualifiedFloorLog({
+      sessionId: 'sess_20261215_chal_edit',
+      dateKey: '2026-12-15',
+      completedAt: '2026-12-15T10:00:00.000Z',
+    });
+    const updated = {
+      ...original,
+      userNotes: 'Dodana bilješka naknadno',
+      durationMinutes: 14,
+      completedAt: '2026-12-15T10:05:00.000Z',
+    };
+
+    assert.equal(makeSafeLogDocId(original), makeSafeLogDocId(updated));
+    assert.equal(
+      getCanonicalPushupChallengeSessionKey(original),
+      getCanonicalPushupChallengeSessionKey(updated)
+    );
+
+    const plan = runFloorPlan([original, updated], '2026-12-18');
+    assert.equal(plan.consecutiveQualifiedSessions, 1);
+    assert.equal(plan.volumeStep, 0);
+    assert.equal(plan.sets, 5);
+  });
+
+  it('4. dvije različite kvalificirane sesije istog dana s istim workoutId i različitim sessionId računaju se obje', () => {
+    const mock = installMockLocalStorage();
+    try {
+      const morningSession = makeQualifiedFloorLog({
+        sessionId: 'sess_20261215_chal_morning',
+        dateKey: '2026-12-15',
+        workoutId: 'workout_challenge',
+        completedAt: '2026-12-15T08:30:00.000Z',
+      });
+      const eveningSession = makeQualifiedFloorLog({
+        sessionId: 'sess_20261215_chal_evening',
+        dateKey: '2026-12-15',
+        workoutId: 'workout_challenge',
+        completedAt: '2026-12-15T18:45:00.000Z',
+      });
+
+      assert.notEqual(makeSafeLogDocId(morningSession), makeSafeLogDocId(eveningSession));
+      assert.notEqual(
+        getCanonicalPushupChallengeSessionKey(morningSession),
+        getCanonicalPushupChallengeSessionKey(eveningSession)
+      );
+
+      saveWorkoutLog(morningSession, 'joza');
+      const afterBoth = saveWorkoutLog(eveningSession, 'joza');
+      assert.equal(afterBoth.length, 2);
+
+      const baseProg = {
+        ...makeBaseProgression(),
+        benchmarkHistory: [makeValidBenchmark('2026-12-10', { maxPushups: 8 })],
+      };
+      const dummyToday: TodayState = {
+        dateKey: '2026-12-15',
+        completedExerciseIds: [],
+        exerciseReps: {},
+      };
+      const merged = mergeCloudAndLocalData(
+        baseProg,
+        [morningSession],
+        dummyToday,
+        baseProg,
+        [eveningSession],
+        null,
+        { asOfDateKey: '2026-12-18' }
+      );
+      assert.equal(merged.workoutLogs.length, 2);
+
+      const plan = runFloorPlan(merged.workoutLogs, '2026-12-18');
+      assert.equal(plan.volumeStep, 1);
+      assert.equal(plan.sets, 6);
+      assert.equal(plan.volumeAction, 'increase');
+      // Nakon povećanja volumena (+1 serija), brojač za sljedeći korak resetira se na 0
+      assert.equal(plan.consecutiveQualifiedSessions, 0);
+    } finally {
+      mock.restore();
+    }
+  });
+
+  it('5. dvije sesije na različite datume s različitim sessionId računaju se odvojeno', () => {
+    const day1 = makeQualifiedFloorLog({
+      sessionId: 'sess_20261214_chal_a',
+      dateKey: '2026-12-14',
+    });
+    const day2 = makeQualifiedFloorLog({
+      sessionId: 'sess_20261216_chal_b',
+      dateKey: '2026-12-16',
+    });
+
+    const plan = runFloorPlan([day1, day2], '2026-12-18');
+    assert.equal(plan.volumeStep, 1);
+    assert.equal(plan.sets, 6);
+    assert.equal(plan.volumeAction, 'increase');
+    assert.equal(plan.consecutiveQualifiedSessions, 0);
+  });
+
+  it('6. legacy log bez sessionId ima deterministički ključ bez izmišljanja ID-a i nikad ne stvara lažne nove sesije', () => {
+    const legacyLog = makeQualifiedFloorLog({
+      dateKey: '2026-12-14',
+      workoutId: 'workout_challenge',
+    });
+    assert.equal(legacyLog.sessionId, undefined);
+    assert.equal(makeSafeLogDocId(legacyLog), '2026-12-14__workout_challenge');
+
+    const key1 = getCanonicalPushupChallengeSessionKey(legacyLog);
+    const key2 = getCanonicalPushupChallengeSessionKey(legacyLog);
+    assert.equal(key1, 'legacy::2026-12-14__workout_challenge');
+    assert.equal(key1, key2);
+
+    // Firestore roundtrip NE smije izmisliti sessionId za legacy zapis
+    const sanitized = sanitizeWorkoutLogForFirestore(legacyLog, 'owner_legacy');
+    assert.equal('sessionId' in sanitized, false);
+    const deserialized = deserializeWorkoutLogFromFirestore(sanitized);
+    assert.equal(deserialized.sessionId, undefined);
+
+    // Duplikat istog legacy loga ili ažuriranje legacy loga NE smije stvoriti 2 sesije
+    const legacyEdited = { ...legacyLog, userNotes: 'Uređeni legacy zapis', completedAt: '2026-12-14T12:00:00.000Z' };
+    const plan = runFloorPlan([legacyLog, deserialized, legacyEdited], '2026-12-18');
+    assert.equal(plan.consecutiveQualifiedSessions, 1);
+    assert.equal(plan.volumeStep, 0);
+  });
+
+  it('7. ponovljeni cloud sync bez promjene podataka je potpuno idempotentan i ne mijenja streak', () => {
+    const session = makeQualifiedFloorLog({
+      sessionId: 'sess_20261215_chal_sync',
+      dateKey: '2026-12-15',
+    });
+    const baseProg = {
+      ...makeBaseProgression(),
+      benchmarkHistory: [makeValidBenchmark('2026-12-10', { maxPushups: 8 })],
+    };
+    const dummyToday: TodayState = {
+      dateKey: '2026-12-15',
+      completedExerciseIds: [],
+      exerciseReps: {},
+    };
+
+    let currentProg: UserProgression = baseProg;
+    let currentLogs = [session];
+    for (let i = 0; i < 3; i++) {
+      const merged = mergeCloudAndLocalData(
+        currentProg,
+        currentLogs,
+        dummyToday,
+        currentProg,
+        [session],
+        null,
+        { asOfDateKey: '2026-12-18' }
+      );
+      currentProg = merged.progression;
+      currentLogs = merged.workoutLogs;
+    }
+
+    assert.equal(currentLogs.length, 1);
+    const plan = runFloorPlan(currentLogs, '2026-12-18');
+    assert.equal(plan.consecutiveQualifiedSessions, 1);
+    assert.equal(plan.volumeStep, 0);
+  });
+
+  it('8. nepotpuna, preskočena ili nekvalitetna sesija s novim sessionId ne povećava streak', () => {
+    const qualified1 = makeQualifiedFloorLog({
+      sessionId: 'sess_20261214_good',
+      dateKey: '2026-12-14',
+    });
+    const incompleteSession = makeQualifiedFloorLog({
+      sessionId: 'sess_20261215_incomplete',
+      dateKey: '2026-12-15',
+      plannedSets: 5,
+      setStatuses: ['completed', 'completed', 'completed', 'completed', 'skipped'],
+      rirs: [4, 4, 4, 4, 4],
+    });
+    const skippedSession = makeQualifiedFloorLog({
+      sessionId: 'sess_20261216_skipped',
+      dateKey: '2026-12-16',
+      status: 'skipped',
+    });
+    const compromisedSession = makeQualifiedFloorLog({
+      sessionId: 'sess_20261217_compromised',
+      dateKey: '2026-12-17',
+      quality: 'compromised',
+    });
+
+    const planIncomplete = runFloorPlan([qualified1, incompleteSession], '2026-12-18');
+    assert.equal(planIncomplete.volumeStep, 0);
+    assert.equal(planIncomplete.consecutiveQualifiedSessions, 0);
+
+    const planSkipped = runFloorPlan([qualified1, skippedSession], '2026-12-18');
+    assert.equal(planSkipped.volumeStep, 0);
+    assert.equal(planSkipped.consecutiveQualifiedSessions, 1);
+
+    const planCompromised = runFloorPlan([qualified1, compromisedSession], '2026-12-18');
+    assert.equal(planCompromised.volumeStep, -1);
+    assert.equal(planCompromised.consecutiveQualifiedSessions, 0);
+    assert.equal(planCompromised.volumeAction, 'regress_tolerance');
+  });
+
+  it('9. End-to-end tok: workout execution -> buildReliableWorkoutLog -> localStorage -> cloud normalized sync -> merge -> computePushupChallengePlan', () => {
+    const mock = installMockLocalStorage();
+    try {
+      const prog: UserProgression = {
+        ...makeBaseProgression(),
+        benchmarkHistory: [makeValidBenchmark('2026-12-10', { maxPushups: 8 })],
+      };
+      const dbWorkouts = getWorkoutDatabase(prog, [], '2026-12-15');
+      const challengeWorkout = dbWorkouts.find(w => w.type === 'challenge')!;
+      assert.ok(challengeWorkout);
+
+      const makeTodayForChallenge = (dateKey: string): TodayState => ({
+        dateKey,
+        workoutId: challengeWorkout.id,
+        completedExerciseIds: ['chal_pushups', 'chal_wt'],
+        exerciseReps: {},
+        exerciseSets: {
+          chal_pushups: [1, 2, 3, 4, 5].map(setNumber => ({
+            setNumber,
+            status: 'completed' as const,
+            reps: 3,
+            rir: 4,
+            load: { type: 'bodyweight' as const, label: STANDARD_FLOOR_LOAD_LABEL },
+          })),
+        },
+        exerciseFeedback: {
+          chal_pushups: {
+            executionQuality: 'clean',
+            explicitPainFreeConfirmed: true,
+          },
+        },
+      });
+
+      // Sesija 1: izvršavanje -> buildReliableWorkoutLog -> localStorage
+      const today1 = makeTodayForChallenge('2026-12-15');
+      const executedLog1 = buildReliableWorkoutLog({
+        dateKey: '2026-12-15',
+        plannedWorkout: challengeWorkout,
+        activeWorkout: challengeWorkout,
+        modeUsed: 'standard',
+        isVolumeReduced: false,
+        isRetroactiveDate: false,
+        todayState: today1,
+        difficulty: 'just_right',
+        painRating: 1,
+        userNotes: 'Prva sesija',
+        durationMinutes: 12,
+      });
+
+      assert.ok(sanitizeWorkoutSessionId(executedLog1.sessionId), 'New execution must get a canonical sessionId');
+      saveWorkoutLog(executedLog1, 'joza');
+      const localAfter1 = loadWorkoutLogs('joza');
+      assert.equal(localAfter1.length, 1);
+      assert.equal(localAfter1[0].sessionId, executedLog1.sessionId);
+
+      // Cloud sync roundtrip (normalized bundle + subcollection reassembly)
+      const bundle1 = buildNormalizedWorkoutLogBundle(localAfter1[0], 'uid_e2e');
+      assert.equal(bundle1.parentDoc.sessionId, executedLog1.sessionId);
+      const cloudHydrated1 = reassembleWorkoutLogFromSubcollections(bundle1.parentDoc, {
+        performedExercises: bundle1.performedExercises.map(d => d.data as unknown as Record<string, unknown>),
+        sets: bundle1.sets.map(d => d.data as unknown as Record<string, unknown>),
+        painEvents: bundle1.painEvents.map(d => d.data as unknown as Record<string, unknown>),
+      });
+      assert.equal(cloudHydrated1.sessionId, executedLog1.sessionId);
+
+      // Merge local + cloud za istu sesiju -> mora ostati 1 sesija, streak = 1
+      const merged1 = mergeCloudAndLocalData(prog, localAfter1, today1, prog, [cloudHydrated1], null, {
+        asOfDateKey: '2026-12-18',
+      });
+      assert.equal(merged1.workoutLogs.length, 1);
+      const planAfter1 = computeBenchmarkScaling(merged1.progression, merged1.workoutLogs, '2026-12-18').pushupChallengePlan;
+      assert.equal(planAfter1.consecutiveQualifiedSessions, 1);
+      assert.equal(planAfter1.volumeStep, 0);
+
+      // Uređivanje postojeće sesije (update_existing) -> čuva ISTI sessionId i NE povećava streak
+      const editedLog1 = buildReliableWorkoutLog({
+        dateKey: '2026-12-15',
+        plannedWorkout: challengeWorkout,
+        activeWorkout: challengeWorkout,
+        modeUsed: 'standard',
+        isVolumeReduced: false,
+        isRetroactiveDate: false,
+        todayState: today1,
+        difficulty: 'just_right',
+        painRating: 1,
+        userNotes: 'Ažurirana bilješka',
+        durationMinutes: 15,
+        existingCompletedLog: localAfter1[0],
+      });
+      assert.equal(editedLog1.sessionId, executedLog1.sessionId);
+      assert.equal(makeSafeLogDocId(editedLog1), makeSafeLogDocId(executedLog1));
+      saveWorkoutLog(editedLog1, 'joza');
+      const localAfterEdit = loadWorkoutLogs('joza');
+      assert.equal(localAfterEdit.length, 1);
+      const mergedAfterEdit = mergeCloudAndLocalData(
+        prog,
+        localAfterEdit,
+        today1,
+        prog,
+        [cloudHydrated1],
+        null,
+        { asOfDateKey: '2026-12-18' }
+      );
+      assert.equal(mergedAfterEdit.workoutLogs.length, 1);
+      assert.equal(
+        computeBenchmarkScaling(mergedAfterEdit.progression, mergedAfterEdit.workoutLogs, '2026-12-18')
+          .pushupChallengePlan.consecutiveQualifiedSessions,
+        1
+      );
+
+      // Sesija 2: druga zasebna izvedba ISTOG DANA s istim workoutId -> dobiva novi sessionId -> obje se čuvaju i obje broje!
+      const executedLog2 = buildReliableWorkoutLog({
+        dateKey: '2026-12-15',
+        plannedWorkout: challengeWorkout,
+        activeWorkout: challengeWorkout,
+        modeUsed: 'standard',
+        isVolumeReduced: false,
+        isRetroactiveDate: false,
+        todayState: today1,
+        difficulty: 'just_right',
+        painRating: 1,
+        userNotes: 'Druga zasebna sesija istog dana',
+        durationMinutes: 12,
+      });
+      assert.ok(sanitizeWorkoutSessionId(executedLog2.sessionId));
+      assert.notEqual(executedLog2.sessionId, executedLog1.sessionId);
+
+      saveWorkoutLog(executedLog2, 'joza');
+      const localAfter2 = loadWorkoutLogs('joza');
+      assert.equal(localAfter2.length, 2);
+
+      const bundle2 = buildNormalizedWorkoutLogBundle(executedLog2, 'uid_e2e');
+      assert.notEqual(bundle2.logId, bundle1.logId);
+      const cloudHydrated2 = reassembleWorkoutLogFromSubcollections(bundle2.parentDoc, {
+        performedExercises: bundle2.performedExercises.map(d => d.data as unknown as Record<string, unknown>),
+        sets: bundle2.sets.map(d => d.data as unknown as Record<string, unknown>),
+        painEvents: bundle2.painEvents.map(d => d.data as unknown as Record<string, unknown>),
+      });
+
+      const merged2 = mergeCloudAndLocalData(
+        prog,
+        localAfter2,
+        today1,
+        prog,
+        [cloudHydrated1, cloudHydrated2],
+        null,
+        { asOfDateKey: '2026-12-18' }
+      );
+      assert.equal(merged2.workoutLogs.length, 2);
+      const planAfter2 = computeBenchmarkScaling(merged2.progression, merged2.workoutLogs, '2026-12-18').pushupChallengePlan;
+      assert.equal(planAfter2.volumeStep, 1);
+      assert.equal(planAfter2.sets, 6);
+      assert.equal(planAfter2.volumeAction, 'increase');
+      assert.equal(planAfter2.consecutiveQualifiedSessions, 0);
+    } finally {
+      mock.restore();
+    }
+  });
+
+  it('10. localStorage čuva netaknutu legacy kalibraciju kao povijesni podatak (bez pretvaranja u hadExercisePain: false) i odbacuje bolnu/nevaljanu kalibraciju', () => {
+    const mock = installMockLocalStorage();
+    try {
+      const legacyRaw = {
+        variant: 'incline_pushup' as const,
+        heightPreset: 'counter_table' as const,
+        heightCm: 90,
+        calibratedWorkingReps: 10,
+        calibratedRir: 3,
+        executionQuality: 'clean' as const,
+        calibratedAt: '2026-12-10',
+        benchmarkDateKey: '2026-12-10',
+        benchmarkMaxPushups: 2,
+        variantSignature: 'incline:counter_table:90cm',
+      };
+      const progWithLegacy: UserProgression = {
+        ...makeBaseProgression(),
+        benchmarkHistory: [makeValidBenchmark('2026-12-10', { maxPushups: 2 })],
+        pushupRegressionCalibration: legacyRaw as unknown as PushupRegressionCalibration,
+      };
+      saveProgression(progWithLegacy, 'joza');
+      const reloaded = loadProgression('joza');
+      assert.ok(reloaded.pushupRegressionCalibration);
+      assert.equal(
+        'hadExercisePain' in
+          (reloaded.pushupRegressionCalibration as unknown as Record<string, unknown>),
+        false
+      );
+      assert.equal(
+        preserveStoredOrLegacyPushupCalibration({ ...legacyRaw, hadExercisePain: true }),
+        undefined
+      );
+
+      // Aktivni scaling tretira je isključivo kao neaktivnu legacy kalibraciju (reconfirmation_needed)
+      const scaling = computeBenchmarkScaling(reloaded, [], '2026-12-18');
+      assert.equal(scaling.pushupRegressionStatus, 'reconfirmation_needed');
+      assert.equal(scaling.activePushupCalibration, null);
+      assert.ok(scaling.legacyUnconfirmedPushupCalibration);
+
+      // Spremanje nove eksplicitne kalibracije s hadExercisePain: false čisto je zamjenjuje
+      const confirmed = makeValidInclineCalibration({
+        calibratedAt: '2026-12-18',
+        benchmarkDateKey: '2026-12-10',
+        benchmarkMaxPushups: 2,
+        hadExercisePain: false,
+      });
+      saveProgression({ ...reloaded, pushupRegressionCalibration: confirmed }, 'joza');
+      const reloadedConfirmed = loadProgression('joza');
+      assert.equal(reloadedConfirmed.pushupRegressionCalibration?.hadExercisePain, false);
+      const scalingConfirmed = computeBenchmarkScaling(reloadedConfirmed, [], '2026-12-18');
+      assert.equal(scalingConfirmed.pushupRegressionStatus, 'calibrated');
+      assert.equal(scalingConfirmed.activePushupCalibration?.hadExercisePain, false);
+    } finally {
+      mock.restore();
+    }
   });
 });
 

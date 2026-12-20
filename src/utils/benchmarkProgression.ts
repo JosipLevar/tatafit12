@@ -14,7 +14,10 @@ import {
   WorkoutLog,
 } from '../types/workout';
 import type { TodayState } from './storage';
-import { sanitizeExercisePainEvent } from './workoutLogSanitizer';
+import {
+  getCanonicalWorkoutLogIdentity,
+  sanitizeExercisePainEvent,
+} from './workoutLogSanitizer';
 
 // ============================================================================
 // Benchmark 2.0 Constants, Protocol Metadata & Labels
@@ -1235,6 +1238,69 @@ export function parseLegacyUnconfirmedPushupCalibration(
 }
 
 /**
+ * Preserves either a strictly valid confirmed calibration (`hadExercisePain === false`)
+ * OR an untouched historical legacy calibration (strictly absent `hadExercisePain`).
+ * - NEVER fabricates `hadExercisePain: false` on legacy records.
+ * - Rejects/drops malformed records and any record with `hadExercisePain === true` or non-boolean pain flags.
+ * - Legacy records returned here remain strictly INACTIVE in `evaluatePushupRegressionCalibrationStatus()`.
+ */
+export function preserveStoredOrLegacyPushupCalibration(
+  raw: unknown
+): PushupRegressionCalibration | LegacyUnconfirmedPushupCalibration | undefined {
+  const validConfirmed = sanitizePushupRegressionCalibration(raw);
+  if (validConfirmed) return validConfirmed;
+  const legacyUnconfirmed = parseLegacyUnconfirmedPushupCalibration(raw);
+  if (legacyUnconfirmed) return legacyUnconfirmed;
+  return undefined;
+}
+
+/**
+ * Merges two calibration candidates safely:
+ * - Any confirmed valid calibration (`hadExercisePain === false`) ALWAYS wins over legacy records.
+ * - If neither is confirmed, preserves a valid untouched legacy calibration as historical data
+ *   (strictly WITHOUT fabricating `hadExercisePain: false`, remaining inactive until re-confirmed).
+ * - Malformed records or `hadExercisePain === true` are always discarded.
+ */
+export function mergePushupRegressionCalibrations(
+  primaryRaw: unknown,
+  secondaryRaw: unknown,
+  preferSecondaryOnTie: boolean
+): PushupRegressionCalibration | LegacyUnconfirmedPushupCalibration | undefined {
+  const primaryConfirmed = sanitizePushupRegressionCalibration(primaryRaw);
+  const secondaryConfirmed = sanitizePushupRegressionCalibration(secondaryRaw);
+
+  if (primaryConfirmed || secondaryConfirmed) {
+    if (primaryConfirmed && secondaryConfirmed) {
+      if (secondaryConfirmed.calibratedAt > primaryConfirmed.calibratedAt) {
+        return secondaryConfirmed;
+      }
+      if (primaryConfirmed.calibratedAt > secondaryConfirmed.calibratedAt) {
+        return primaryConfirmed;
+      }
+      return preferSecondaryOnTie ? secondaryConfirmed : primaryConfirmed;
+    }
+    return primaryConfirmed || secondaryConfirmed;
+  }
+
+  const primaryLegacy = parseLegacyUnconfirmedPushupCalibration(primaryRaw);
+  const secondaryLegacy = parseLegacyUnconfirmedPushupCalibration(secondaryRaw);
+  if (primaryLegacy || secondaryLegacy) {
+    if (primaryLegacy && secondaryLegacy) {
+      if (secondaryLegacy.calibratedAt > primaryLegacy.calibratedAt) {
+        return secondaryLegacy;
+      }
+      if (primaryLegacy.calibratedAt > secondaryLegacy.calibratedAt) {
+        return primaryLegacy;
+      }
+      return preferSecondaryOnTie ? secondaryLegacy : primaryLegacy;
+    }
+    return primaryLegacy || secondaryLegacy || undefined;
+  }
+
+  return undefined;
+}
+
+/**
  * Sanitizes persisted `PushupRegressionCalibration` safely; returns `undefined` if absent,
  * invalid, or missing explicit `hadExercisePain === false`.
  * Deterministic & idempotent: NEVER fabricates `hadExercisePain: false` for legacy records.
@@ -1494,13 +1560,16 @@ function classifyChallengeExercisePain(
   return 'none';
 }
 
-function canonicalChallengeSessionKey(log: WorkoutLog): string {
-  const cleanDate = typeof log.dateKey === 'string' ? log.dateKey.trim() : '';
-  const cleanWorkoutId =
-    typeof log.workoutId === 'string' && log.workoutId.trim().length > 0
-      ? log.workoutId.trim()
-      : 'session';
-  return `${cleanDate}__${cleanWorkoutId}`;
+/**
+ * Canonical deduplication identity for Pushup Challenge sessions:
+ * - When `log.sessionId` is present (all newly logged sessions), keys by `session::<sessionId>`,
+ *   so duplicate saves/syncs/updates of the same execution ALWAYS collapse to 1 session while
+ *   two distinct executions on the same date + workoutId remain distinct.
+ * - When `log.sessionId` is absent (legacy logs), deterministically keys by `legacy::<dateKey>__<workoutId>`
+ *   without ever generating random IDs on load or fabricating new sessions.
+ */
+export function getCanonicalPushupChallengeSessionKey(log: WorkoutLog): string {
+  return getCanonicalWorkoutLogIdentity(log);
 }
 
 export function computePushupChallengePlan(params: {
@@ -1626,8 +1695,10 @@ export function computePushupChallengePlan(params: {
       : STANDARD_FLOOR_LOAD_LABEL,
   };
 
-  // Deduplicate completed challenge logs by canonical session identity (dateKey__workoutId)
-  // so duplicate saves or repeated syncs NEVER count the same session twice.
+  // Deduplicate completed challenge logs by canonical session identity
+  // (`session::<sessionId>` for new logs, deterministic `legacy::<dateKey>__<workoutId>` for legacy logs)
+  // so duplicate saves, updates, or repeated syncs NEVER count the same session twice,
+  // while two genuinely distinct sessions with different sessionIds on the same day remain separate.
   const deduplicatedBySession = new Map<string, WorkoutLog>();
   for (const log of workoutLogs) {
     if (!log || log.status !== 'completed') continue;
@@ -1635,15 +1706,22 @@ export function computePushupChallengePlan(params: {
     if (asOfDateKey && log.dateKey > asOfDateKey) continue;
     if (isCalibratedIncline && log.dateKey < activeCalibration!.calibratedAt) continue;
 
-    const sessionKey = canonicalChallengeSessionKey(log);
+    const sessionKey = getCanonicalPushupChallengeSessionKey(log);
     const existing = deduplicatedBySession.get(sessionKey);
     if (!existing) {
       deduplicatedBySession.set(sessionKey, log);
     } else {
       const existingTs = existing.completedAt || '';
       const incomingTs = log.completedAt || '';
-      if (incomingTs >= existingTs) {
+      if (incomingTs > existingTs) {
         deduplicatedBySession.set(sessionKey, log);
+      } else if (incomingTs === existingTs) {
+        // Deterministically prefer richer v2 structured record when timestamps tie
+        const existingHasPerformed = Array.isArray(existing.performedExercises) && existing.performedExercises.length > 0;
+        const incomingHasPerformed = Array.isArray(log.performedExercises) && log.performedExercises.length > 0;
+        if (incomingHasPerformed || !existingHasPerformed) {
+          deduplicatedBySession.set(sessionKey, log);
+        }
       }
     }
   }
@@ -1651,7 +1729,11 @@ export function computePushupChallengePlan(params: {
   const relevantLogs = Array.from(deduplicatedBySession.values()).sort((a, b) => {
     const byDate = a.dateKey.localeCompare(b.dateKey);
     if (byDate !== 0) return byDate;
-    return (a.completedAt || '').localeCompare(b.completedAt || '');
+    const byCompletedAt = (a.completedAt || '').localeCompare(b.completedAt || '');
+    if (byCompletedAt !== 0) return byCompletedAt;
+    return getCanonicalPushupChallengeSessionKey(a).localeCompare(
+      getCanonicalPushupChallengeSessionKey(b)
+    );
   });
 
   const referenceDate =

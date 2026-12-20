@@ -20,11 +20,13 @@ import {
   summarizePerformedSets,
 } from './workoutExecution';
 import {
+  generateWorkoutSessionId,
   sanitizeExerciseExecutionFeedback,
   sanitizeExerciseFeedbackMap,
   sanitizeExercisePainEvents,
   sanitizeExerciseSetsMap,
   sanitizePerformedSetRecords,
+  sanitizeWorkoutSessionId,
   validatePerformedSetLoad,
 } from './workoutLogSanitizer';
 import { unlinkDeletedSetsFromFeedback } from './painTracking';
@@ -258,6 +260,8 @@ export interface ReliableLogExtras {
 }
 
 export interface BuildReliableWorkoutLogParams {
+  /** Optional explicit canonical sessionId (defaults to generated unique ID on new log creation; ignored when updating existingCompletedLog). */
+  sessionId?: string;
   dateKey: string;
   plannedWorkout: DailyWorkout;
   activeWorkout: DailyWorkout;
@@ -444,6 +448,7 @@ export function classifyWorkoutLogExecution(log: WorkoutLog): WorkoutLogExecutio
  */
 export function buildReliableWorkoutLog(params: BuildReliableWorkoutLogParams): WorkoutLog {
   const {
+    sessionId: explicitSessionId,
     dateKey,
     plannedWorkout,
     activeWorkout,
@@ -747,7 +752,12 @@ export function buildReliableWorkoutLog(params: BuildReliableWorkoutLogParams): 
     });
   }
 
+  const canonicalSessionId =
+    sanitizeWorkoutSessionId(explicitSessionId) ??
+    generateWorkoutSessionId(dateKey, activeWorkout.id);
+
   return {
+    sessionId: canonicalSessionId,
     schemaVersion: 2,
     dateKey,
     workoutId: activeWorkout.id,

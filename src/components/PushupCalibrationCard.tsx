@@ -30,13 +30,14 @@ export type CalibrationPainSelection = null | false | true;
 
 /**
  * Resolves the initial 3-state pain selection.
- * Pre-selects `false` ONLY when editing an already-active calibration that explicitly has `hadExercisePain === false`.
- * For uncalibrated, stale, or legacy records, ALWAYS starts as `null` (unanswered).
+ * ALWAYS returns `null` (unanswered) on every form open/re-open/reset,
+ * even when an active calibration previously had `hadExercisePain: false`.
+ * Previous pain-free state MUST NEVER be carried over as current pain status.
  */
 export function resolveInitialCalibrationPainSelection(
-  activeCalibration: PushupRegressionCalibration | null
+  _activeCalibration: PushupRegressionCalibration | null
 ): CalibrationPainSelection {
-  return activeCalibration && activeCalibration.hadExercisePain === false ? false : null;
+  return null;
 }
 
 /**
@@ -44,6 +45,17 @@ export function resolveInitialCalibrationPainSelection(
  */
 export function canSubmitCalibrationPainSelection(selection: CalibrationPainSelection): boolean {
   return selection === false;
+}
+
+/**
+ * Pure state transition helper for opening/closing/resetting the calibration form.
+ * Guarantees that every open/re-open starts with painSelection = null.
+ */
+export function getCalibrationPainSelectionOnFormToggle(
+  _nextExpanded: boolean,
+  _activeCalibration: PushupRegressionCalibration | null
+): CalibrationPainSelection {
+  return resolveInitialCalibrationPainSelection(_activeCalibration);
 }
 
 const CALIBRATION_RIR_OPTIONS = [0, 1, 2, 3, 4, 5, 6] as const;
@@ -111,11 +123,33 @@ export const PushupCalibrationCard: React.FC<PushupCalibrationCardProps> = ({
 
   const benchmarkDateKey = scaling.pushupsSource.sourceDateKey || todayDateKey;
   const benchmarkMaxPushups = scaling.pushupsSource.rawValue ?? scaling.effectiveMaxPushups;
+  const canSubmitWithPain = canSubmitCalibrationPainSelection(painSelection);
+
+  const handleToggleExpanded = () => {
+    setIsExpanded(prev => {
+      const next = !prev;
+      setPainSelection(getCalibrationPainSelectionOnFormToggle(next, activeCal));
+      setErrorHr(null);
+      if (next) {
+        setSavedNotice(false);
+      }
+      return next;
+    });
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setErrorHr(null);
     setSavedNotice(false);
+
+    if (!canSubmitCalibrationPainSelection(painSelection)) {
+      setErrorHr(
+        painSelection === true
+          ? 'Prijavljena je bol tijekom izvođenja. Ne spremaj ovu visinu kao radnu — podigni površinu ili prekini izvođenje.'
+          : 'Potvrdi je li tijekom kalibracije bilo boli prije spremanja.'
+      );
+      return;
+    }
 
     const parsedReps = repsText.trim() === '' ? Number.NaN : Number.parseInt(repsText.trim(), 10);
     const parsedHeightCm =
@@ -129,7 +163,7 @@ export const PushupCalibrationCard: React.FC<PushupCalibrationCardProps> = ({
       calibratedWorkingReps: parsedReps,
       calibratedRir: rir ?? Number.NaN,
       executionQuality,
-      hadExercisePain: painSelection === null ? undefined : painSelection,
+      hadExercisePain: painSelection,
       calibratedAt: todayDateKey,
       benchmarkDateKey,
       benchmarkMaxPushups,
@@ -142,6 +176,7 @@ export const PushupCalibrationCard: React.FC<PushupCalibrationCardProps> = ({
 
     onSaveCalibration(validation.calibration);
     setSavedNotice(true);
+    setPainSelection(resolveInitialCalibrationPainSelection(null));
     setIsExpanded(false);
   };
 
@@ -204,7 +239,8 @@ export const PushupCalibrationCard: React.FC<PushupCalibrationCardProps> = ({
 
         <button
           type="button"
-          onClick={() => setIsExpanded(prev => !prev)}
+          data-testid="pushup-calibration-toggle-btn"
+          onClick={handleToggleExpanded}
           className="px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 hover:border-slate-500 text-[11px] font-bold text-slate-200 inline-flex items-center gap-1 shrink-0 cursor-pointer"
         >
           <span>{isExpanded ? 'Sakrij' : status === 'calibrated' ? 'Promijeni' : 'Kalibriraj'}</span>
@@ -395,6 +431,14 @@ export const PushupCalibrationCard: React.FC<PushupCalibrationCardProps> = ({
                 Odaberi jednu opciju iznad — spremanje zahtijeva eksplicitnu potvrdu da nije bilo boli.
               </p>
             )}
+            {painSelection === true && (
+              <p
+                data-testid="calibration-pain-reported-warning"
+                className="text-[11px] text-rose-300 font-medium"
+              >
+                Prijavljena je bol tijekom izvođenja — ova visina se ne može spremiti kao valjana kalibracija. Podigni površinu ili prekini izvođenje.
+              </p>
+            )}
           </div>
 
           {errorHr && (
@@ -410,7 +454,13 @@ export const PushupCalibrationCard: React.FC<PushupCalibrationCardProps> = ({
           <button
             type="submit"
             data-testid="pushup-calibration-save-btn"
-            className="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs transition-colors cursor-pointer"
+            disabled={!canSubmitWithPain}
+            aria-disabled={!canSubmitWithPain}
+            className={`w-full py-2.5 rounded-xl font-extrabold text-xs transition-colors ${
+              canSubmitWithPain
+                ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 cursor-pointer'
+                : 'bg-slate-800 text-slate-400 border border-slate-700 cursor-not-allowed'
+            }`}
           >
             Potvrdi i spremi kalibraciju povišenih sklekova
           </button>

@@ -496,12 +496,92 @@ export function sanitizeExerciseFeedbackMap(
   return result;
 }
 
+const VALID_SESSION_ID_PATTERN = /^[a-zA-Z0-9_\-]{1,128}$/;
+
+let fallbackSessionCounter = 0;
+
+/**
+ * Validates an existing WorkoutLog `sessionId`.
+ * Returns a trimmed Firestore-safe ID (`^[a-zA-Z0-9_\-]{1,128}$`), or `undefined` if absent/invalid.
+ * NEVER fabricates a `sessionId` for legacy logs.
+ */
+export function sanitizeWorkoutSessionId(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || !VALID_SESSION_ID_PATTERN.test(trimmed)) return undefined;
+  return trimmed;
+}
+
+/**
+ * Generates a unique, stable, Firestore-safe canonical session ID for a newly created WorkoutLog.
+ * Called ONCE on creation; NEVER called on read/deserialization/merge.
+ */
+export function generateWorkoutSessionId(dateKey: string, workoutId?: string): string {
+  const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(dateKey)
+    ? dateKey.replace(/-/g, '')
+    : getZagrebDateString().replace(/-/g, '');
+  const tsPart = Date.now().toString(36);
+  fallbackSessionCounter = (fallbackSessionCounter + 1) % 1679616;
+  const seqPart = fallbackSessionCounter.toString(36).padStart(4, '0');
+  let randPart = '';
+  try {
+    if (typeof globalThis !== 'undefined' && globalThis.crypto?.getRandomValues) {
+      const bytes = new Uint8Array(4);
+      globalThis.crypto.getRandomValues(bytes);
+      randPart = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+    }
+  } catch {
+    // fallback below
+  }
+  if (!randPart) {
+    randPart = Math.floor(Math.random() * 0xffffffff)
+      .toString(16)
+      .padStart(8, '0');
+  }
+  const tag = (workoutId || 'w')
+    .replace(/[^a-zA-Z0-9_\-]/g, '_')
+    .slice(0, 16);
+  return `sess_${cleanDate}_${tag}_${tsPart}_${seqPart}_${randPart}`.slice(0, 128);
+}
+
+/**
+ * Canonical identity key for deduplicating WorkoutLog records:
+ * - New logs with `sessionId` -> `session::<sessionId>` (distinguishes two legitimate sessions on the same date + workoutId)
+ * - Legacy logs without `sessionId` -> deterministic `legacy::<dateKey>__<workoutId>` (never fabricates random IDs on load)
+ */
+export function getCanonicalWorkoutLogIdentity(
+  log: Pick<WorkoutLog, 'dateKey' | 'workoutId' | 'sessionId'>
+): string {
+  const cleanSession = sanitizeWorkoutSessionId(log.sessionId);
+  if (cleanSession) {
+    return `session::${cleanSession}`;
+  }
+  const cleanDate = typeof log.dateKey === 'string' ? log.dateKey.trim() : '';
+  const cleanWorkoutId =
+    typeof log.workoutId === 'string' && log.workoutId.trim().length > 0
+      ? log.workoutId.trim()
+      : 'session';
+  return `legacy::${cleanDate}__${cleanWorkoutId}`;
+}
+
 export function makeSafeLogDocId(log: WorkoutLog): string {
   const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(log.dateKey) ? log.dateKey : getZagrebDateString();
   const cleanWorkout = (log.workoutId || 'workout')
     .replace(/[^a-zA-Z0-9_\-]/g, '_')
-    .slice(0, 100);
-  return `${cleanDate}__${cleanWorkout || 'session'}`.slice(0, 128);
+    .slice(0, 100) || 'session';
+  const cleanSession = sanitizeWorkoutSessionId(log.sessionId);
+  if (cleanSession) {
+    // Preserve full sessionId suffix within 128-char Firestore ID bound so two sessions
+    // on the same dateKey + workoutId NEVER collide in Firestore while remaining stable on edits.
+    const prefix = `${cleanDate}__`;
+    const suffix = `__${cleanSession}`;
+    const maxWorkoutLen = Math.max(0, 128 - prefix.length - suffix.length);
+    if (maxWorkoutLen > 0) {
+      return `${prefix}${cleanWorkout.slice(0, maxWorkoutLen)}${suffix}`.slice(0, 128);
+    }
+    return `${prefix}${cleanSession}`.slice(0, 128);
+  }
+  return `${cleanDate}__${cleanWorkout}`.slice(0, 128);
 }
 
 /**
@@ -546,6 +626,11 @@ export function sanitizeWorkoutLogForFirestore(
     userNotes: (log.userNotes || '').slice(0, 1000),
     completedExerciseIds,
   };
+
+  const cleanSessionId = sanitizeWorkoutSessionId(log.sessionId);
+  if (cleanSessionId) {
+    docData.sessionId = cleanSessionId;
+  }
 
   if (typeof log.painRating === 'number' && Number.isFinite(log.painRating)) {
     docData.painRating = clampNum(log.painRating, 0, 10, 1);
@@ -822,7 +907,10 @@ export function deserializeWorkoutLogFromFirestore(d: Record<string, unknown>): 
       })
     : undefined;
 
+  const cleanSessionId = sanitizeWorkoutSessionId(d.sessionId);
+
   return {
+    ...(cleanSessionId ? { sessionId: cleanSessionId } : {}),
     dateKey: String(d.dateKey || ''),
     workoutId: String(d.workoutId || ''),
     title: String(d.title || ''),
