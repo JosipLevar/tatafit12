@@ -5,7 +5,13 @@ import {
   BenchmarkTestAssessment,
   BenchmarkTestId,
   BenchmarkTestQuality,
+  InclineHeightPreset,
+  PerformedExerciseRecord,
+  PerformedSetLoad,
+  PushupCalibrationExecutionQuality,
+  PushupRegressionCalibration,
   UserProgression,
+  WorkoutLog,
 } from '../types/workout';
 import type { TodayState } from './storage';
 import { sanitizeExercisePainEvent } from './workoutLogSanitizer';
@@ -742,6 +748,56 @@ export function buildBenchmarkComparison(
 
 export type BenchmarkScalingZone = 'none' | 'low' | 'mid' | 'high';
 
+export type PushupSubZone =
+  | 'default_no_benchmark'
+  | 'low_incline'
+  | 'low_floor'
+  | 'mid'
+  | 'high';
+
+export type PushupRegressionStatus =
+  | 'not_applicable'
+  | 'uncalibrated'
+  | 'reconfirmation_needed'
+  | 'calibrated';
+
+export type PushupChallengeMode =
+  | 'calibration_temporary'
+  | 'calibrated_incline'
+  | 'standard_floor'
+  | 'standard_mid_high';
+
+export type PushupChallengeVolumeAction =
+  | 'calibration_hold'
+  | 'maintain'
+  | 'increase'
+  | 'regress_tolerance'
+  | 'regress_pain_stop';
+
+export interface PushupChallengePlan {
+  mode: PushupChallengeMode;
+  /** False during temporary pre-calibration 3x5 phase; true only for normal confirmed challenge dosing. */
+  isConfirmedNormalChallenge: boolean;
+  sets: number;
+  repsPerSet: number;
+  dailyTarget: number;
+  baseSets: number;
+  minSets: number;
+  maxSets: number;
+  volumeStep: number;
+  volumeAction: PushupChallengeVolumeAction;
+  /** Consecutive verified sessions meeting ALL increase rules (clean/solid, pain-free, >=90% target, explicit min RIR >= 4). */
+  consecutiveQualifiedSessions: number;
+  /** True when user reached top of calibrated incline challenge and should consider lowering elevation. */
+  suggestLowerElevation: boolean;
+  /** True when moderate/severe exercise-attributed pain occurred on recent session. */
+  painStopRecommended: boolean;
+  variantLabel: string;
+  variantSignature: string;
+  loadMetadata?: PerformedSetLoad;
+  explanationHr: string;
+}
+
 export interface BenchmarkTestScalingSource {
   testId: BenchmarkTestId;
   rawValue: number | null;
@@ -767,19 +823,35 @@ export interface BenchmarkScaling {
   /** Tracked for longitudinal comparison only — Prone W-Hold does NOT auto-scale workout exercises. */
   upperBackSource: BenchmarkTestScalingSource;
 
-  // 1. Pushups (ONLY standard pushups, close horizontal push variants, pushup EMOM, pushup pyramid, pushup challenge)
+  // 1. Pushups (ONLY standard pushups, calibrated incline regression for 1–4, floor for 5–10, mid/high for 11+)
   effectiveMaxPushups: number;
   pushTier: 1 | 2 | 3 | 4;
-  pushWorkingReps: number;      // Low (1-10): conservative <= max; Mid (11-29): ~55% (6-16); High (30+): 16-22
-  emomPushReps: number;         // Low (1-10): 1-5 (<= working); Mid (11-29): ~45% (5-13); High (30+): 13-16
-  pyramidPeak: number;          // Low (1-10): 1-4 (never > max); Mid (11-29): 5-8; High (30+): 8
-  pyramidSetsCount: number;     // 2 * peak - 1
-  pyramidTotalReps: number;     // peak * peak
-  pyramidSequenceLabel: string; // e.g. "1-2-3-4-5-6-5-4-3-2-1"
+  pushupSubZone: PushupSubZone;
+  pushupRegressionStatus: PushupRegressionStatus;
+  /** Active validated calibration ONLY when status === 'calibrated' (null when uncalibrated, reconfirmation_needed, or >= 5). */
+  activePushupCalibration: PushupRegressionCalibration | null;
+  /** Stale calibration preserved for UI reconfirmation prompt ONLY when status === 'reconfirmation_needed'. */
+  stalePushupCalibration: PushupRegressionCalibration | null;
+  pushupReconfirmationReasonHr: string | null;
+  /** Short human-readable label of active working pushup variant & height (never assumes height before calibration). */
+  pushupVariantLabel: string;
+  /** Canonical variant signature for progression matching. */
+  pushupVariantSignature: string;
+  /** Propagated into PerformedSetRecord.load when not overridden by the user. */
+  pushLoadMetadata?: PerformedSetLoad;
+  pushWorkingReps: number;
+  /** Tempo pushups with 1s bottom pause (Trening C). */
+  strengthCPushReps: number;
+  emomPushReps: number;
+  pyramidPeak: number;
+  pyramidSetsCount: number;
+  pyramidTotalReps: number;
+  pyramidSequenceLabel: string;
   pushVariationName: string;
   pushVariationTip: string;
   pushTempo: string;
   pushupChallengeDailyTarget: number;
+  pushupChallengePlan: PushupChallengePlan;
 
   // 2. Wall Sit (ONLY direct Wall Sit holds & Wall Sit EMOM — NEVER squats, split squats, glute bridges)
   effectiveWallSitSec: number;
@@ -811,7 +883,674 @@ export type BenchmarkScalingInput = Pick<
   UserProgression,
   'calisthenicsLevel' | 'benchmarkHistory'
 > &
-  Partial<Pick<UserProgression, 'animalFlowLevel' | 'shadowBoxingLevel' | 'challengePushups'>>;
+  Partial<
+    Pick<
+      UserProgression,
+      'animalFlowLevel' | 'shadowBoxingLevel' | 'challengePushups' | 'pushupRegressionCalibration'
+    >
+  >;
+
+// ============================================================================
+// Low-Zone Pushup Regression Calibration (Benchmark 1–4) & Daily Challenge Plan
+// ============================================================================
+
+export const INCLINE_HEIGHT_PRESETS: readonly InclineHeightPreset[] = [
+  'wall_high',
+  'counter_table',
+  'couch_bench',
+  'low_step',
+  'custom',
+] as const;
+
+export const INCLINE_HEIGHT_PRESET_LABELS_HR: Record<InclineHeightPreset, string> = {
+  wall_high: 'Zid / vrlo visoko povišenje',
+  counter_table: 'Kuhinjski pult / stabilan stol',
+  couch_bench: 'Rub kauča / klupica',
+  low_step: 'Niska stepenica / 2 yoga bloka',
+  custom: 'Vlastita površina',
+};
+
+const VALID_INCLINE_PRESETS = new Set<string>(INCLINE_HEIGHT_PRESETS);
+const VALID_CAL_QUALITIES = new Set<string>(['clean', 'solid', 'compromised']);
+const DATE_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
+export function buildInclineVariantSignature(
+  heightPreset: InclineHeightPreset,
+  heightCm?: number,
+  surfaceLabel?: string
+): string {
+  const heightPart =
+    typeof heightCm === 'number' && Number.isFinite(heightCm) && heightCm >= 10 && heightCm <= 180
+      ? `${Math.round(heightCm)}cm`
+      : 'unspecified';
+  if (heightPreset === 'custom') {
+    const slug = (surfaceLabel || 'custom')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9čćžšđ]+/gi, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 24);
+    return `incline:custom:${slug || 'surface'}:${heightPart}`.slice(0, 80);
+  }
+  return `incline:${heightPreset}:${heightPart}`.slice(0, 80);
+}
+
+export function formatInclineCalibrationSurfaceHr(
+  cal: Pick<PushupRegressionCalibration, 'heightPreset' | 'heightCm' | 'surfaceLabel'>
+): string {
+  const baseLabel =
+    cal.surfaceLabel && cal.surfaceLabel.trim().length > 0
+      ? cal.surfaceLabel.trim()
+      : INCLINE_HEIGHT_PRESET_LABELS_HR[cal.heightPreset];
+  if (typeof cal.heightCm === 'number' && Number.isFinite(cal.heightCm) && cal.heightCm > 0) {
+    return `${baseLabel} · ${Math.round(cal.heightCm)} cm`;
+  }
+  return baseLabel;
+}
+
+export function formatInclineLoadLabel(
+  cal: Pick<PushupRegressionCalibration, 'heightPreset' | 'heightCm' | 'surfaceLabel'>
+): string {
+  const surface = formatInclineCalibrationSurfaceHr(cal);
+  return `Povišeno: ${surface}`.slice(0, 60);
+}
+
+export interface PushupCalibrationValidationResult {
+  valid: boolean;
+  errorHr?: string;
+  calibration?: PushupRegressionCalibration;
+}
+
+export interface PushupCalibrationCandidateInput {
+  heightPreset: InclineHeightPreset;
+  heightCm?: number;
+  surfaceLabel?: string;
+  calibratedWorkingReps: number;
+  calibratedRir: number;
+  executionQuality: PushupCalibrationExecutionQuality;
+  hadExercisePain?: boolean;
+  calibratedAt: string;
+  benchmarkDateKey: string;
+  benchmarkMaxPushups: number;
+}
+
+/**
+ * Strictly validates an individual incline push-up calibration candidate.
+ * Does NOT trust RIR alone: requires reps in 8..12, RIR in 2..4, clean/solid quality,
+ * and no exercise-attributed pain. Rejects compromised form or excessive effort.
+ */
+export function validatePushupRegressionCalibration(
+  raw: unknown
+): PushupCalibrationValidationResult {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { valid: false, errorHr: 'Neispravan zapis kalibracije povišenih sklekova.' };
+  }
+  const obj = raw as Record<string, unknown>;
+
+  if (obj.variant !== undefined && obj.variant !== 'incline_pushup') {
+    return { valid: false, errorHr: 'Podržana je samo kalibracija povišenih sklekova.' };
+  }
+  if (typeof obj.heightPreset !== 'string' || !VALID_INCLINE_PRESETS.has(obj.heightPreset)) {
+    return { valid: false, errorHr: 'Odaberi stabilnu povišenu površinu.' };
+  }
+  const heightPreset = obj.heightPreset as InclineHeightPreset;
+
+  const surfaceLabel =
+    typeof obj.surfaceLabel === 'string' && obj.surfaceLabel.trim().length > 0
+      ? obj.surfaceLabel.trim().slice(0, 60)
+      : undefined;
+
+  if (heightPreset === 'custom' && !surfaceLabel) {
+    return { valid: false, errorHr: 'Za vlastitu površinu upiši kratki naziv (npr. rub stola).' };
+  }
+
+  let heightCm: number | undefined;
+  if (obj.heightCm !== undefined && obj.heightCm !== null && obj.heightCm !== '') {
+    const parsedCm = typeof obj.heightCm === 'number' ? obj.heightCm : Number(obj.heightCm);
+    if (!Number.isFinite(parsedCm) || parsedCm < 10 || parsedCm > 180) {
+      return { valid: false, errorHr: 'Visina povišenja mora biti između 10 i 180 cm.' };
+    }
+    heightCm = Math.round(parsedCm);
+  }
+
+  if (obj.hadExercisePain === true) {
+    return {
+      valid: false,
+      errorHr:
+        'Kalibracija nije prihvaćena zbog boli tijekom vježbe. Odaberi višu površinu ili pričekaj smirivanje simptoma.',
+    };
+  }
+
+  if (typeof obj.executionQuality !== 'string' || !VALID_CAL_QUALITIES.has(obj.executionQuality)) {
+    return { valid: false, errorHr: 'Označi kvalitetu izvedbe kalibracijske serije.' };
+  }
+  if (obj.executionQuality === 'compromised') {
+    return {
+      valid: false,
+      errorHr:
+        'Kalibracija nije prihvaćena jer je kvaliteta izvedbe kompromitirana. Podigni ruke na višu površinu za čist pokret.',
+    };
+  }
+  const executionQuality = obj.executionQuality as 'clean' | 'solid';
+
+  const reps =
+    typeof obj.calibratedWorkingReps === 'number'
+      ? Math.round(obj.calibratedWorkingReps)
+      : Number.NaN;
+  if (!Number.isFinite(reps) || reps < 8) {
+    return {
+      valid: false,
+      errorHr:
+        'Premalo ponavljanja za radnu kalibraciju (cilj je 8–12 čistih ponavljanja uz 2–3 RIR). Odaberi višu površinu.',
+    };
+  }
+  if (reps > 12) {
+    return {
+      valid: false,
+      errorHr:
+        'Više od 12 ponavljanja ukazuje da je površina previsoka. Odaberi nešto nižu površinu da uđeš u raspon 8–12 pon. uz 2–3 RIR.',
+    };
+  }
+
+  const rir = typeof obj.calibratedRir === 'number' ? Math.round(obj.calibratedRir) : Number.NaN;
+  if (!Number.isFinite(rir) || rir < 2) {
+    return {
+      valid: false,
+      errorHr:
+        'Napor je previsok (RIR < 2). Odaberi višu površinu kako bi ostalo barem 2–3 ponavljanja u rezervi.',
+    };
+  }
+  if (rir > 4) {
+    return {
+      valid: false,
+      errorHr:
+        'Rezerva je prevelika (RIR > 4) za radnu kalibraciju. Odaberi nešto nižu površinu tako da ciljaš 2–3 RIR.',
+    };
+  }
+
+  const calibratedAt =
+    typeof obj.calibratedAt === 'string' && DATE_KEY_PATTERN.test(obj.calibratedAt)
+      ? obj.calibratedAt
+      : '';
+  const benchmarkDateKey =
+    typeof obj.benchmarkDateKey === 'string' && DATE_KEY_PATTERN.test(obj.benchmarkDateKey)
+      ? obj.benchmarkDateKey
+      : '';
+  if (!calibratedAt || !benchmarkDateKey) {
+    return { valid: false, errorHr: 'Nedostaje valjani datum kalibracije ili benchmarka.' };
+  }
+
+  const benchmarkMaxPushups =
+    typeof obj.benchmarkMaxPushups === 'number' ? Math.round(obj.benchmarkMaxPushups) : Number.NaN;
+  if (!Number.isFinite(benchmarkMaxPushups) || benchmarkMaxPushups < 1 || benchmarkMaxPushups > 4) {
+    return {
+      valid: false,
+      errorHr: 'Kalibracija povišenih sklekova vrijedi isključivo za benchmark zonu 1–4 skleka.',
+    };
+  }
+
+  const variantSignature = buildInclineVariantSignature(heightPreset, heightCm, surfaceLabel);
+
+  return {
+    valid: true,
+    calibration: {
+      variant: 'incline_pushup',
+      heightPreset,
+      ...(heightCm !== undefined ? { heightCm } : {}),
+      ...(surfaceLabel ? { surfaceLabel } : {}),
+      calibratedWorkingReps: reps,
+      calibratedRir: rir,
+      executionQuality,
+      hadExercisePain: false,
+      calibratedAt,
+      benchmarkDateKey,
+      benchmarkMaxPushups,
+      variantSignature,
+    },
+  };
+}
+
+/**
+ * Sanitizes persisted `PushupRegressionCalibration` safely; returns `undefined` if absent or invalid.
+ */
+export function sanitizePushupRegressionCalibration(
+  raw: unknown
+): PushupRegressionCalibration | undefined {
+  if (!raw) return undefined;
+  const res = validatePushupRegressionCalibration(raw);
+  return res.valid ? res.calibration : undefined;
+}
+
+/**
+ * Determines whether a stored incline push-up calibration is active, needs reconfirmation,
+ * or is not applicable for the current benchmark state.
+ *
+ * Lifecycle rules:
+ * - Active ONLY when current usable pushup benchmark is in zone 1–4.
+ * - Inactive (`not_applicable`) when benchmark >= 5 or no pushup benchmark exists.
+ * - Any newer benchmark in 1–4 (different dateKey or value) requires reconfirmation (`reconfirmation_needed`).
+ * - Returning to 1–4 after ANY intermediate benchmark >= 5 ALWAYS requires reconfirmation (`reconfirmation_needed`).
+ */
+export function evaluatePushupRegressionCalibrationStatus(params: {
+  pushupsSource: BenchmarkTestScalingSource;
+  sortedHistoryAsc: BenchmarkResult[];
+  storedCalibration?: PushupRegressionCalibration;
+}): {
+  status: PushupRegressionStatus;
+  activeCalibration: PushupRegressionCalibration | null;
+  staleCalibration: PushupRegressionCalibration | null;
+  reconfirmationReasonHr: string | null;
+} {
+  const { pushupsSource, sortedHistoryAsc, storedCalibration } = params;
+
+  if (pushupsSource.sourceQuality === 'none' || pushupsSource.effectiveValue > 4) {
+    return {
+      status: 'not_applicable',
+      activeCalibration: null,
+      staleCalibration: null,
+      reconfirmationReasonHr: null,
+    };
+  }
+
+  const cleanCal = sanitizePushupRegressionCalibration(storedCalibration);
+  if (!cleanCal) {
+    return {
+      status: 'uncalibrated',
+      activeCalibration: null,
+      staleCalibration: null,
+      reconfirmationReasonHr: null,
+    };
+  }
+
+  // Check if user ever reached >= 5 AFTER this calibration was bound
+  const reachedFiveOrMoreAfterCalibration = sortedHistoryAsc.some(entry => {
+    if (entry.dateKey <= cleanCal.benchmarkDateKey) return false;
+    if (!isBenchmarkTestUsableForScaling(entry, 'bench_max_pushups')) return false;
+    const rawVal = getBenchmarkTestValue(entry, 'bench_max_pushups');
+    const q = getEffectiveBenchmarkTestQuality(entry, 'bench_max_pushups');
+    const eff = q === 'legacy_unverified' ? Math.max(1, Math.round(rawVal * 0.9)) : rawVal;
+    return eff >= 5;
+  });
+
+  if (reachedFiveOrMoreAfterCalibration) {
+    return {
+      status: 'reconfirmation_needed',
+      activeCalibration: null,
+      staleCalibration: cleanCal,
+      reconfirmationReasonHr:
+        'Nakon ranijeg prelaska na standardne sklekove (≥5) vratio si se u zonu 1–4. Potrebno je ponovno potvrditi ili kalibrirati visinu povišenja prije nastavka.',
+    };
+  }
+
+  if (
+    pushupsSource.sourceDateKey !== cleanCal.benchmarkDateKey ||
+    pushupsSource.rawValue !== cleanCal.benchmarkMaxPushups
+  ) {
+    return {
+      status: 'reconfirmation_needed',
+      activeCalibration: null,
+      staleCalibration: cleanCal,
+      reconfirmationReasonHr:
+        'Spremljen je novi benchmark u zoni 1–4. Provjeri i ponovno potvrdi odgovara li dosadašnja visina povišenja (8–12 čistih pon. uz 2–3 RIR).',
+    };
+  }
+
+  return {
+    status: 'calibrated',
+    activeCalibration: cleanCal,
+    staleCalibration: null,
+    reconfirmationReasonHr: null,
+  };
+}
+
+function diffCalendarDays(laterDateKey: string, earlierDateKey: string): number {
+  const [y1, m1, d1] = laterDateKey.split('-').map(Number);
+  const [y2, m2, d2] = earlierDateKey.split('-').map(Number);
+  if (!y1 || !m1 || !d1 || !y2 || !m2 || !d2) return 0;
+  return Math.max(0, Math.round((Date.UTC(y1, m1 - 1, d1) - Date.UTC(y2, m2 - 1, d2)) / 86400000));
+}
+
+function doesChallengeRecordMatchActiveVariant(
+  rec: PerformedExerciseRecord,
+  mode: 'calibrated_incline' | 'standard_floor',
+  expectedLoadLabel: string,
+  activeCalibration: PushupRegressionCalibration | null
+): boolean {
+  const setLabels = (rec.sets || [])
+    .map(s => s.load?.label?.trim() || '')
+    .filter(Boolean);
+  const nameLower = (rec.name || '').toLowerCase();
+
+  if (mode === 'calibrated_incline') {
+    if (!activeCalibration) return false;
+    const expectedLower = expectedLoadLabel.toLowerCase();
+    const surfaceLower = formatInclineCalibrationSurfaceHr(activeCalibration).toLowerCase();
+    if (setLabels.some(l => l.toLowerCase() === expectedLower)) return true;
+    if (nameLower.includes('povišen') && nameLower.includes(surfaceLower)) return true;
+    return false;
+  }
+
+  // standard_floor: MUST NOT match incline sessions or old handle deficit sessions
+  const isInclineLabel = setLabels.some(l => l.toLowerCase().includes('povišen'));
+  if (isInclineLabel || nameLower.includes('povišen')) return false;
+  return true;
+}
+
+function classifyChallengeExercisePain(
+  rec: PerformedExerciseRecord
+): 'none' | 'mild' | 'moderate_or_severe' {
+  let maxAttributedIntensity = 0;
+  let hasExplicitPainEvents = false;
+
+  if (Array.isArray(rec.painEvents) && rec.painEvents.length > 0) {
+    hasExplicitPainEvents = true;
+    for (const ev of rec.painEvents) {
+      if (!ev) continue;
+      // Phase 5.5 rule: pre-existing pain is NEVER attributed to this exercise
+      if (ev.onset === 'before_exercise') continue;
+      if (typeof ev.intensity === 'number' && Number.isFinite(ev.intensity)) {
+        if (ev.intensity > maxAttributedIntensity) {
+          maxAttributedIntensity = ev.intensity;
+        }
+      }
+    }
+  }
+
+  if (maxAttributedIntensity >= 4) return 'moderate_or_severe';
+  if (maxAttributedIntensity >= 2) return 'mild';
+
+  // Fallback to legacy per-exercise painRating only when not explicitly projected from before_exercise-only events
+  if (!hasExplicitPainEvents && typeof rec.painRating === 'number' && Number.isFinite(rec.painRating)) {
+    if (rec.painRating >= 3) return 'moderate_or_severe';
+    if (rec.painRating >= 2) return 'mild';
+  }
+
+  return 'none';
+}
+
+export function computePushupChallengePlan(params: {
+  pushupSubZone: PushupSubZone;
+  regressionStatus: PushupRegressionStatus;
+  activeCalibration: PushupRegressionCalibration | null;
+  effectiveMaxPushups: number;
+  pushWorkingReps: number;
+  emomPushReps: number;
+  midHighDailyTarget: number;
+  workoutLogs?: WorkoutLog[];
+  asOfDateKey?: string;
+}): PushupChallengePlan {
+  const {
+    pushupSubZone,
+    regressionStatus,
+    activeCalibration,
+    effectiveMaxPushups,
+    pushWorkingReps,
+    emomPushReps,
+    midHighDailyTarget,
+    workoutLogs = [],
+    asOfDateKey,
+  } = params;
+
+  // 1. Temporary pre-calibration phase (benchmark 1–4 without confirmed active calibration)
+  if (pushupSubZone === 'low_incline' && regressionStatus !== 'calibrated') {
+    const isReconfirm = regressionStatus === 'reconfirmation_needed';
+    return {
+      mode: 'calibration_temporary',
+      isConfirmedNormalChallenge: false,
+      sets: 3,
+      repsPerSet: 5,
+      dailyTarget: 15,
+      baseSets: 3,
+      minSets: 3,
+      maxSets: 3,
+      volumeStep: 0,
+      volumeAction: 'calibration_hold',
+      consecutiveQualifiedSessions: 0,
+      suggestLowerElevation: false,
+      painStopRecommended: false,
+      variantLabel: isReconfirm
+        ? 'Povišeni sklekovi (potrebna ponovna potvrda visine)'
+        : 'Povišeni sklekovi (privremena kalibracija visine)',
+      variantSignature: 'incline:uncalibrated',
+      loadMetadata: {
+        type: 'bodyweight',
+        label: isReconfirm
+          ? 'Povišeni sklekovi (potvrdi visinu)'
+          : 'Povišeni sklekovi (kalibracija)',
+      },
+      explanationHr: isReconfirm
+        ? 'Privremeni kalibracijski volumen (3×5 = 15) dok ponovno ne potvrdiš visinu povišenja (8–12 čistih pon. @ 2–3 RIR). Ne tretira se kao normalni Dnevni izazov.'
+        : 'Privremeni kalibracijski volumen (3×5 = 15) za pronalazak stabilne visine povišenja (8–12 čistih pon. @ 2–3 RIR). Normalno doziranje Dnevnog izazova kreće nakon potvrde kalibracije.',
+    };
+  }
+
+  // 2. Mid / High / No benchmark: existing daily target with strictly consistent dynamic sets
+  if (
+    pushupSubZone === 'mid' ||
+    pushupSubZone === 'high' ||
+    pushupSubZone === 'default_no_benchmark'
+  ) {
+    const repsPerSet = clamp(Math.min(pushWorkingReps, emomPushReps), 5, 15);
+    const sets = Math.max(1, Math.ceil(midHighDailyTarget / repsPerSet));
+    return {
+      mode: 'standard_mid_high',
+      isConfirmedNormalChallenge: true,
+      sets,
+      repsPerSet,
+      dailyTarget: midHighDailyTarget,
+      baseSets: sets,
+      minSets: Math.max(1, sets - 2),
+      maxSets: sets + 2,
+      volumeStep: 0,
+      volumeAction: 'maintain',
+      consecutiveQualifiedSessions: 0,
+      suggestLowerElevation: false,
+      painStopRecommended: false,
+      variantLabel:
+        pushupSubZone === 'default_no_benchmark'
+          ? 'Sklekovi na ručkama ili podu'
+          : 'Duboki sklekovi na ručkama',
+      variantSignature:
+        pushupSubZone === 'default_no_benchmark' ? 'standard:default' : 'standard:handles_mid_high',
+      explanationHr: `Cilj kroz dan: ${midHighDailyTarget} ponavljanja u čistim serijama (~${repsPerSet} pon., RIR ≥ 4).`,
+    };
+  }
+
+  // 3. Low zone: either calibrated incline (1–4) or standard floor (5–10)
+  const isCalibratedIncline = pushupSubZone === 'low_incline' && activeCalibration !== null;
+  const mode: 'calibrated_incline' | 'standard_floor' = isCalibratedIncline
+    ? 'calibrated_incline'
+    : 'standard_floor';
+
+  const repsPerSet = isCalibratedIncline
+    ? clamp(Math.round(activeCalibration!.calibratedWorkingReps * 0.5), 4, 6)
+    : clamp(Math.floor(effectiveMaxPushups * 0.4), 2, 4);
+
+  const baseSets = isCalibratedIncline ? 4 : 5;
+  const minSets = isCalibratedIncline ? 3 : 4;
+  const maxSets = isCalibratedIncline
+    ? 6
+    : effectiveMaxPushups <= 6
+      ? 8
+      : effectiveMaxPushups <= 9
+        ? 9
+        : 10;
+
+  const variantLabel = isCalibratedIncline
+    ? `Povišeni sklekovi (${formatInclineCalibrationSurfaceHr(activeCalibration!)})`
+    : 'Standardni sklekovi na podu';
+  const variantSignature = isCalibratedIncline
+    ? activeCalibration!.variantSignature
+    : 'standard:floor_low';
+  const loadMetadata: PerformedSetLoad = {
+    type: 'bodyweight',
+    label: isCalibratedIncline
+      ? formatInclineLoadLabel(activeCalibration!)
+      : 'Standardni sklekovi na podu',
+  };
+
+  // Evaluate verified historical chal_pushups logs strictly matching THIS variant & height
+  const relevantLogs = [...workoutLogs]
+    .filter(log => {
+      if (log.status !== 'completed') return false;
+      if (log.sessionConfirmedWithoutExerciseTracking === true) return false;
+      if (asOfDateKey && log.dateKey > asOfDateKey) return false;
+      if (isCalibratedIncline && log.dateKey < activeCalibration!.calibratedAt) return false;
+      return true;
+    })
+    .sort((a, b) => a.dateKey.localeCompare(b.dateKey));
+
+  const referenceDate =
+    asOfDateKey ||
+    (relevantLogs.length > 0 ? relevantLogs[relevantLogs.length - 1].dateKey : undefined);
+
+  let step = 0;
+  const minStep = minSets - baseSets; // -1
+  const maxStep = maxSets - baseSets;
+  let consecutiveQualified = 0;
+  let lastAction: PushupChallengeVolumeAction = 'maintain';
+  let painStopRecommended = false;
+
+  for (const log of relevantLogs) {
+    if (referenceDate && diffCalendarDays(referenceDate, log.dateKey) > 28) continue;
+    if (!Array.isArray(log.performedExercises)) continue;
+
+    const rec = log.performedExercises.find(
+      p => p.exerciseId === 'chal_pushups' && p.status === 'completed'
+    );
+    if (!rec) continue;
+    if (!doesChallengeRecordMatchActiveVariant(rec, mode, loadMetadata.label!, activeCalibration)) {
+      continue;
+    }
+
+    const painLevel = classifyChallengeExercisePain(rec);
+    const quality = rec.executionQuality ?? null;
+
+    // Extract explicit per-set RIR samples and achieved volume
+    const activeSets = (rec.sets || []).filter(
+      s => s.status === 'completed' || s.status === 'partial'
+    );
+    const rirSamples = activeSets
+      .map(s => s.rir)
+      .filter((r): r is number => typeof r === 'number' && Number.isFinite(r));
+    const hasConfirmedRir = rirSamples.length > 0;
+    const minRir = hasConfirmedRir ? Math.min(...rirSamples) : null;
+
+    const setsTotalReps = activeSets.reduce((acc, s) => acc + (s.reps || 0), 0);
+    const achievedReps =
+      setsTotalReps > 0
+        ? setsTotalReps
+        : typeof rec.actualCount === 'number' && rec.actualCount > 0
+          ? rec.actualCount
+          : 0;
+    const plannedSetsForLog =
+      typeof rec.plannedSets === 'number' && rec.plannedSets > 0
+        ? rec.plannedSets
+        : clamp(baseSets + step, minSets, maxSets);
+    const expectedTargetForLog = plannedSetsForLog * repsPerSet;
+    const metTargetVolume =
+      achievedReps >= Math.ceil(expectedTargetForLog * 0.9) ||
+      (activeSets.length >= plannedSetsForLog &&
+        activeSets.every(s => s.status === 'completed') &&
+        achievedReps >= Math.ceil(expectedTargetForLog * 0.9));
+
+    // 1. Moderate/severe exercise-attributed pain -> immediate stop/regress to minSets
+    if (painLevel === 'moderate_or_severe') {
+      consecutiveQualified = 0;
+      step = minStep;
+      lastAction = 'regress_pain_stop';
+      painStopRecommended = true;
+      continue;
+    }
+
+    // 2. Mild pain, compromised quality, too_hard, or confirmed low RIR (<= 1) -> step down 1 set
+    if (
+      painLevel === 'mild' ||
+      quality === 'compromised' ||
+      log.difficultyFeedback === 'too_hard' ||
+      (minRir !== null && minRir <= 1)
+    ) {
+      consecutiveQualified = 0;
+      step = Math.max(minStep, step - 1);
+      lastAction = 'regress_tolerance';
+      painStopRecommended = false;
+      continue;
+    }
+
+    painStopRecommended = false;
+
+    // 3. Strict increase eligibility:
+    //    - completed >= 90% target volume
+    //    - no exercise-attributed pain
+    //    - explicit clean or solid executionQuality
+    //    - EXPLICIT confirmed RIR >= 4 (missing RIR NEVER auto-increases volume!)
+    const qualifiesForIncrease =
+      metTargetVolume &&
+      (quality === 'clean' || quality === 'solid') &&
+      hasConfirmedRir &&
+      minRir !== null &&
+      minRir >= 4;
+
+    if (qualifiesForIncrease) {
+      consecutiveQualified += 1;
+      if (consecutiveQualified >= 2 && step < maxStep) {
+        step += 1;
+        consecutiveQualified = 0;
+        lastAction = 'increase';
+      } else {
+        lastAction = 'maintain';
+      }
+    } else {
+      // Missing RIR, RIR 2-3, or incomplete volume -> hold safely without increasing
+      consecutiveQualified = 0;
+      lastAction = 'maintain';
+    }
+  }
+
+  const finalSets = clamp(baseSets + step, minSets, maxSets);
+  const dailyTarget = finalSets * repsPerSet;
+  const suggestLowerElevation =
+    isCalibratedIncline &&
+    finalSets >= maxSets &&
+    activeCalibration!.calibratedWorkingReps >= 12 &&
+    !painStopRecommended &&
+    lastAction !== 'regress_tolerance' &&
+    lastAction !== 'regress_pain_stop';
+
+  let explanationHr: string;
+  if (lastAction === 'regress_pain_stop') {
+    explanationHr =
+      'Volumen je smanjen na minimum zbog umjerene/jače boli na zadnjoj sesiji. Preporučuje se viša površina (lakša regresija) ili preskakanje potisaka dok se simptomi ne smire.';
+  } else if (lastAction === 'regress_tolerance') {
+    explanationHr = `Volumen je privremeno smanjen na ${finalSets}×${repsPerSet} (${dailyTarget}) zbog pada kvalitete ili nelagode na zadnjoj sesiji. Fokus na čistu tehniku i RIR ≥ 4.`;
+  } else if (suggestLowerElevation) {
+    explanationHr = `Dosegnut je gornji volumen u ovoj povišenoj varijanti (${finalSets}×${repsPerSet} = ${dailyTarget}). Sljedeći korak je spuštanje visine površine i kratka rekalibracija.`;
+  } else if (lastAction === 'increase') {
+    explanationHr = `Volumen povećan na ${finalSets}×${repsPerSet} (${dailyTarget}) nakon 2 uzastopne čiste, bezbolne sesije s potvrđenim RIR ≥ 4 u istoj varijanti.`;
+  } else {
+    explanationHr = `Konzervativni submaksimalni volumen: ${finalSets} serija × ${repsPerSet} pon. (${dailyTarget} ukupno, cilj RIR ≥ 4). Povećanje (+1 serija) tek nakon 2 uzastopne čiste sesije bez boli s evidentiranim RIR ≥ 4.`;
+  }
+
+  return {
+    mode,
+    isConfirmedNormalChallenge: true,
+    sets: finalSets,
+    repsPerSet,
+    dailyTarget,
+    baseSets,
+    minSets,
+    maxSets,
+    volumeStep: step,
+    volumeAction: lastAction,
+    consecutiveQualifiedSessions: consecutiveQualified,
+    suggestLowerElevation,
+    painStopRecommended,
+    variantLabel,
+    variantSignature,
+    loadMetadata,
+    explanationHr,
+  };
+}
 
 const LEGACY_CONSERVATIVE_FACTOR = 0.9;
 
@@ -881,61 +1620,114 @@ function resolveTestScalingSource(
 }
 
 /**
- * Computes Pushups working targets across Low (1-10), Mid (11-29), and High (30+) zones.
- * Invariant: when a benchmark exists, `pushWorkingReps`, `emomPushReps`, and `pyramidPeak`
- * NEVER exceed `effectiveMaxPushups`.
+ * Computes Pushups working targets across:
+ * - No benchmark: conservative default from calisthenicsLevel
+ * - Low Incline (1–4): individual incline calibration (temporary calibration targets before calibration; calibrated W=8..12 after)
+ * - Low Floor (5–10): standard floor pushups (NO deep handles!), strictly submaximal (< max)
+ * - Mid (11–29) & High (30+): existing mid/high scaling with deep handles / deficit / decline
  */
-function computePushupTargets(
-  effectiveMaxPushups: number,
-  sourceQuality: 'valid' | 'legacy_unverified' | 'none',
-  fallbackChallengePushups?: number
-): {
+function computePushupTargets(params: {
+  effectiveMaxPushups: number;
+  sourceQuality: 'valid' | 'legacy_unverified' | 'none';
+  regressionStatus: PushupRegressionStatus;
+  activeCalibration: PushupRegressionCalibration | null;
+  fallbackChallengePushups?: number;
+}): {
   pushTier: 1 | 2 | 3 | 4;
+  pushupSubZone: PushupSubZone;
   pushWorkingReps: number;
+  strengthCPushReps: number;
   emomPushReps: number;
   pyramidPeak: number;
-  pushupChallengeDailyTarget: number;
+  midHighDailyTarget: number;
 } {
-  let pushTier: 1 | 2 | 3 | 4 = 1;
-  if (effectiveMaxPushups >= 30) pushTier = 4;
-  else if (effectiveMaxPushups >= 20) pushTier = 3;
-  else if (effectiveMaxPushups >= 12) pushTier = 2;
+  const {
+    effectiveMaxPushups,
+    sourceQuality,
+    regressionStatus,
+    activeCalibration,
+    fallbackChallengePushups,
+  } = params;
 
-  if (effectiveMaxPushups <= 10) {
-    // Low zone (1..10): strictly conservative submaximal reps, NEVER exceeding measured max
-    const pushWorkingReps =
-      effectiveMaxPushups <= 2
-        ? 1
-        : Math.min(effectiveMaxPushups - 1, Math.max(2, Math.round(effectiveMaxPushups * 0.6)));
-    const emomPushReps =
-      effectiveMaxPushups <= 2
-        ? 1
-        : Math.min(pushWorkingReps, Math.max(1, Math.round(effectiveMaxPushups * 0.45)));
-    const pyramidPeak =
-      effectiveMaxPushups <= 2
-        ? 1
-        : effectiveMaxPushups <= 4
-          ? 2
-          : effectiveMaxPushups <= 7
-            ? 3
-            : 4;
-    const pushupChallengeDailyTarget =
-      sourceQuality !== 'none'
-        ? clamp(Math.round((effectiveMaxPushups * 3) / 5) * 5, 5, 50)
-        : fallbackChallengePushups || 100;
-
+  if (sourceQuality === 'none') {
+    const pushWorkingReps = clamp(Math.round(effectiveMaxPushups * 0.55), 8, 14);
+    const strengthCPushReps = Math.max(6, Math.round(pushWorkingReps * 0.85));
+    const emomPushReps = clamp(Math.round(effectiveMaxPushups * 0.45), 5, 11);
+    const pyramidPeak = effectiveMaxPushups >= 14 ? 6 : 5;
     return {
       pushTier: 1,
+      pushupSubZone: 'default_no_benchmark',
       pushWorkingReps,
+      strengthCPushReps,
       emomPushReps,
       pyramidPeak,
-      pushupChallengeDailyTarget,
+      midHighDailyTarget: fallbackChallengePushups || 100,
     };
   }
 
+  // Low Incline sub-zone (benchmark 1–4): NEVER use standard floor 1RM attempts or deep handles
+  if (effectiveMaxPushups <= 4) {
+    if (regressionStatus === 'calibrated' && activeCalibration) {
+      const W = clamp(activeCalibration.calibratedWorkingReps, 8, 12);
+      return {
+        pushTier: 1,
+        pushupSubZone: 'low_incline',
+        pushWorkingReps: W,
+        strengthCPushReps: clamp(Math.round(W * 0.8), 6, 10),
+        emomPushReps: clamp(Math.round(W * 0.6), 5, 7),
+        pyramidPeak: W >= 10 ? 4 : 3,
+        midHighDailyTarget: 20,
+      };
+    }
+
+    // Temporary pre-calibration state ('uncalibrated' or 'reconfirmation_needed')
+    return {
+      pushTier: 1,
+      pushupSubZone: 'low_incline',
+      pushWorkingReps: 8,
+      strengthCPushReps: 6,
+      emomPushReps: 5,
+      pyramidPeak: 3,
+      midHighDailyTarget: 15,
+    };
+  }
+
+  // Low Floor sub-zone (benchmark 5–10): standard floor pushups, NO deep handles, strictly submaximal
+  if (effectiveMaxPushups <= 10) {
+    const pushWorkingReps = Math.min(
+      effectiveMaxPushups - 1,
+      Math.max(3, Math.round(effectiveMaxPushups * 0.6))
+    );
+    const strengthCPushReps = Math.max(
+      2,
+      Math.min(pushWorkingReps - 1, Math.round(pushWorkingReps * 0.8))
+    );
+    const emomPushReps = Math.min(
+      pushWorkingReps,
+      Math.max(2, Math.floor(effectiveMaxPushups * 0.4))
+    );
+    const pyramidPeak =
+      effectiveMaxPushups <= 5 ? 2 : effectiveMaxPushups <= 7 ? 3 : 4;
+
+    return {
+      pushTier: 1,
+      pushupSubZone: 'low_floor',
+      pushWorkingReps,
+      strengthCPushReps,
+      emomPushReps,
+      pyramidPeak,
+      midHighDailyTarget: clamp(Math.round((effectiveMaxPushups * 3) / 5) * 5, 10, 40),
+    };
+  }
+
+  // Mid zone (11..29): standard ~55% working reps, ~45% EMOM reps
   if (effectiveMaxPushups < 30) {
-    // Mid zone (11..29): standard ~55% working reps, ~45% EMOM reps
+    let pushTier: 1 | 2 | 3 | 4 = 1;
+    if (effectiveMaxPushups >= 20) pushTier = 3;
+    else if (effectiveMaxPushups >= 12) pushTier = 2;
+
     const pushWorkingReps = clamp(Math.round(effectiveMaxPushups * 0.55), 6, 16);
+    const strengthCPushReps = Math.max(6, Math.round(Math.min(15, pushWorkingReps) * 0.85));
     const emomPushReps = clamp(Math.round(effectiveMaxPushups * 0.45), 5, 13);
     const pyramidPeak =
       effectiveMaxPushups >= 28
@@ -945,35 +1737,34 @@ function computePushupTargets(
           : effectiveMaxPushups >= 14
             ? 6
             : 5;
-    const pushupChallengeDailyTarget =
-      sourceQuality !== 'none'
-        ? clamp(Math.round((effectiveMaxPushups * 4) / 10) * 10, 40, 120)
-        : fallbackChallengePushups || 100;
+    const midHighDailyTarget = clamp(Math.round((effectiveMaxPushups * 4) / 10) * 10, 40, 120);
 
     return {
       pushTier,
+      pushupSubZone: 'mid',
       pushWorkingReps,
+      strengthCPushReps,
       emomPushReps,
       pyramidPeak,
-      pushupChallengeDailyTarget,
+      midHighDailyTarget,
     };
   }
 
   // High zone (30+): cap rep volume and shift stimulus to tempo/deficit/decline
   const pushWorkingReps = clamp(Math.round(effectiveMaxPushups * 0.55), 16, 22);
+  const strengthCPushReps = Math.max(6, Math.round(Math.min(15, pushWorkingReps) * 0.85));
   const emomPushReps = clamp(Math.round(effectiveMaxPushups * 0.45), 13, 16);
   const pyramidPeak = 8;
-  const pushupChallengeDailyTarget =
-    sourceQuality !== 'none'
-      ? clamp(Math.round((effectiveMaxPushups * 4) / 10) * 10, 120, 150)
-      : fallbackChallengePushups || 100;
+  const midHighDailyTarget = clamp(Math.round((effectiveMaxPushups * 4) / 10) * 10, 120, 150);
 
   return {
     pushTier: 4,
+    pushupSubZone: 'high',
     pushWorkingReps,
+    strengthCPushReps,
     emomPushReps,
     pyramidPeak,
-    pushupChallengeDailyTarget,
+    midHighDailyTarget,
   };
 }
 
@@ -1053,7 +1844,11 @@ function computePlankTargets(effectivePlankSec: number): {
  * 4. Only scales directly tied exercises (Pushups, Wall Sit, Front Plank). Prone W-Hold is tracked
  *    for longitudinal progress comparison ONLY and does NOT auto-scale workout exercises.
  */
-export function computeBenchmarkScaling(progression: BenchmarkScalingInput): BenchmarkScaling {
+export function computeBenchmarkScaling(
+  progression: BenchmarkScalingInput,
+  workoutLogs: WorkoutLog[] = [],
+  asOfDateKey?: string
+): BenchmarkScaling {
   const sortedAsc = sortBenchmarkHistory(progression.benchmarkHistory);
   const latest = sortedAsc.length > 0 ? sortedAsc[sortedAsc.length - 1] : null;
   const previous = sortedAsc.length > 1 ? sortedAsc[sortedAsc.length - 2] : null;
@@ -1085,43 +1880,110 @@ export function computeBenchmarkScaling(progression: BenchmarkScalingInput): Ben
 
   // --- 1. PUSHUPS (horizontal push only) ---
   const effectiveMaxPushups = pushupsSource.effectiveValue;
+  const calibrationEval = evaluatePushupRegressionCalibrationStatus({
+    pushupsSource,
+    sortedHistoryAsc: sortedAsc,
+    storedCalibration: progression.pushupRegressionCalibration,
+  });
+
   const {
     pushTier,
+    pushupSubZone,
     pushWorkingReps,
+    strengthCPushReps,
     emomPushReps,
     pyramidPeak,
-    pushupChallengeDailyTarget,
-  } = computePushupTargets(
+    midHighDailyTarget,
+  } = computePushupTargets({
     effectiveMaxPushups,
-    pushupsSource.sourceQuality,
-    progression.challengePushups
-  );
+    sourceQuality: pushupsSource.sourceQuality,
+    regressionStatus: calibrationEval.status,
+    activeCalibration: calibrationEval.activeCalibration,
+    fallbackChallengePushups: progression.challengePushups,
+  });
+
+  const pushupChallengePlan = computePushupChallengePlan({
+    pushupSubZone,
+    regressionStatus: calibrationEval.status,
+    activeCalibration: calibrationEval.activeCalibration,
+    effectiveMaxPushups,
+    pushWorkingReps,
+    emomPushReps,
+    midHighDailyTarget,
+    workoutLogs,
+    asOfDateKey,
+  });
+
+  const pushupChallengeDailyTarget = pushupChallengePlan.dailyTarget;
   const pyramidSetsCount = pyramidPeak * 2 - 1;
   const pyramidTotalReps = pyramidPeak * pyramidPeak;
   const pyramidSequenceLabel = buildPyramidSequence(pyramidPeak);
 
-  const isLowPushupZone = pushupsSource.scalingZone === 'low';
-  const pushVariationName =
-    pushTier === 4
-      ? 'Duboki sklekovi na ručkama s podignutim stopalima (Decline / 3-1-1 tempo)'
-      : pushTier === 3
-        ? 'Duboki sklekovi na ručkama s 1s pauzom na dnu (Deficit Pause)'
-        : pushTier === 2
-          ? 'Duboki sklekovi na ručkama (pun opseg pokreta)'
-          : isLowPushupZone
-            ? 'Povišeni sklekovi (ruke na rubu kauča ili ručkama) – gradnja čiste baze'
-            : 'Kontrolirani sklekovi na ručkama ili s blagog povišenja';
+  let pushVariationName: string;
+  let pushVariationTip: string;
+  let pushupVariantLabel: string;
+  let pushLoadMetadata: PerformedSetLoad | undefined;
 
-  const pushVariationTip =
-    pushTier === 4
-      ? 'Stopala osloni na yoga blokove ili rub kauča uz ručke za veći stimulans prsa i gornjeg dijela tijela.'
-      : pushTier === 3
-        ? 'Koristi obje ručke za sklekove i spusti prsa ispod razine dlanova uz 1 sekundu mrtve pauze na dnu (bez odbijanja).'
-        : pushTier === 2
-          ? 'Ručke za sklekove čuvaju zapešća u neutralnom položaju i daju dublje istezanje prsnih mišića.'
-          : isLowPushupZone
-            ? 'Niski benchmark rezultat — cilj je strogo prilagođen stvarnom kapacitetu; za dodatnu kontrolu podigni dlanove na rub kauča.'
-            : 'Ručke za sklekove na podu ili dlanovi na rubu kauča za čistu formu bez propadanja donjih leđa.';
+  if (pushupSubZone === 'low_incline') {
+    if (calibrationEval.status === 'calibrated' && calibrationEval.activeCalibration) {
+      const surfaceHr = formatInclineCalibrationSurfaceHr(calibrationEval.activeCalibration);
+      pushupVariantLabel = `Povišeni sklekovi (${surfaceHr})`;
+      pushVariationName = `Povišeni sklekovi (${surfaceHr})`;
+      pushVariationTip = `Individualno kalibrirana povišena varijanta (${surfaceHr}; baza ${calibrationEval.activeCalibration.calibratedWorkingReps} pon. @ ${calibrationEval.activeCalibration.calibratedRir} RIR). Zadrži ravnu liniju tijela i čisti pokret bez propadanja lumbalnog dijela.`;
+      pushLoadMetadata = {
+        type: 'bodyweight',
+        label: formatInclineLoadLabel(calibrationEval.activeCalibration),
+      };
+    } else if (calibrationEval.status === 'reconfirmation_needed') {
+      pushupVariantLabel = 'Povišeni sklekovi (potrebna potvrda visine)';
+      pushVariationName = 'Povišeni sklekovi – ponovna potvrda visine (kalibracija)';
+      pushVariationTip =
+        calibrationEval.reconfirmationReasonHr ||
+        'Ponovno potvrdi visinu povišenja na kojoj možeš izvesti 8–12 tehnički čistih ponavljanja uz 2–3 RIR bez boli.';
+      pushLoadMetadata = {
+        type: 'bodyweight',
+        label: 'Povišeni sklekovi (potvrdi visinu)',
+      };
+    } else {
+      pushupVariantLabel = 'Povišeni sklekovi (kalibracija visine)';
+      pushVariationName = 'Povišeni sklekovi – individualna kalibracija visine';
+      pushVariationTip =
+        'Benchmark je 1–4 standardna skleka: odaberi stabilnu povišenu površinu (zid, kuhinjski pult, stol ili kauč) na kojoj možeš napraviti 8–12 tehnički čistih ponavljanja uz 2–3 RIR i spremi kalibraciju. Duboki deficit se ne koristi u ovoj zoni.';
+      pushLoadMetadata = {
+        type: 'bodyweight',
+        label: 'Povišeni sklekovi (kalibracija)',
+      };
+    }
+  } else if (pushupSubZone === 'low_floor') {
+    pushupVariantLabel = 'Standardni sklekovi na podu';
+    pushVariationName = 'Standardni sklekovi na podu (submaksimalna gradnja snage)';
+    pushVariationTip =
+      'Benchmark je 5–10 standardnih sklekova: radi isključivo standardne sklekove na podu u submaksimalnim serijama (bez dodatnog deficita dok benchmark ne prijeđe 10).';
+    pushLoadMetadata = {
+      type: 'bodyweight',
+      label: 'Standardni sklekovi na podu',
+    };
+  } else if (pushTier === 4) {
+    pushupVariantLabel = 'Duboki sklekovi na ručkama (Decline)';
+    pushVariationName = 'Duboki sklekovi na ručkama s podignutim stopalima (Decline / 3-1-1 tempo)';
+    pushVariationTip =
+      'Stopala osloni na yoga blokove ili rub kauča uz ručke za veći stimulans prsa i gornjeg dijela tijela.';
+  } else if (pushTier === 3) {
+    pushupVariantLabel = 'Duboki sklekovi na ručkama (Deficit Pause)';
+    pushVariationName = 'Duboki sklekovi na ručkama s 1s pauzom na dnu (Deficit Pause)';
+    pushVariationTip =
+      'Koristi obje ručke za sklekove i spusti prsa ispod razine dlanova uz 1 sekundu mrtve pauze na dnu (bez odbijanja).';
+  } else if (pushTier === 2) {
+    pushupVariantLabel = 'Duboki sklekovi na ručkama';
+    pushVariationName = 'Duboki sklekovi na ručkama (pun opseg pokreta)';
+    pushVariationTip =
+      'Ručke za sklekove čuvaju zapešća u neutralnom položaju i daju dublje istezanje prsnih mišića.';
+  } else {
+    pushupVariantLabel = 'Kontrolirani sklekovi na ručkama ili podu';
+    pushVariationName = 'Kontrolirani sklekovi na ručkama ili s blagog povišenja';
+    pushVariationTip =
+      'Ručke za sklekove na podu ili dlanovi na rubu kauča za čistu formu bez propadanja donjih leđa.';
+  }
 
   const pushTempo =
     pushTier >= 3
@@ -1141,10 +2003,18 @@ export function computeBenchmarkScaling(progression: BenchmarkScalingInput): Ben
 
   const activeParts: string[] = [];
   if (pushupsSource.sourceQuality !== 'none') {
+    const pushDetail =
+      pushupSubZone === 'low_incline'
+        ? calibrationEval.status === 'calibrated' && calibrationEval.activeCalibration
+          ? `Sklekovi ${pushupsSource.rawValue} → Povišeni (${formatInclineCalibrationSurfaceHr(
+              calibrationEval.activeCalibration
+            )}) ${pushWorkingReps} pon.`
+          : `Sklekovi ${pushupsSource.rawValue} → Povišeni (čeka kalibraciju visine)`
+        : pushupSubZone === 'low_floor'
+          ? `Sklekovi ${pushupsSource.rawValue} → Standardni na podu ${pushWorkingReps} pon.`
+          : `Sklekovi ${pushupsSource.rawValue} → rad ${pushWorkingReps} pon. / Piramida 1-${pyramidPeak}-1`;
     activeParts.push(
-      `Sklekovi ${pushupsSource.rawValue} → rad ${pushWorkingReps} pon. / Piramida 1-${pyramidPeak}-1${
-        pushupsSource.sourceQuality === 'legacy_unverified' ? ' (stari zapis)' : ''
-      }`
+      `${pushDetail}${pushupsSource.sourceQuality === 'legacy_unverified' ? ' (stari zapis)' : ''}`
     );
   }
   if (wallSitSource.sourceQuality !== 'none') {
@@ -1183,13 +2053,24 @@ export function computeBenchmarkScaling(progression: BenchmarkScalingInput): Ben
     return `${label}=${s.rawValue}${unit} [${tag}] → ${work}`;
   };
 
+  const pushAiWorkLabel =
+    pushupSubZone === 'low_incline'
+      ? calibrationEval.status === 'calibrated' && calibrationEval.activeCalibration
+        ? `povišeni sklekovi (${formatInclineCalibrationSurfaceHr(
+            calibrationEval.activeCalibration
+          )}) ${pushWorkingReps} pon., Dnevni izazov ${pushupChallengePlan.sets}×${pushupChallengePlan.repsPerSet}`
+        : 'povišeni sklekovi — potrebna kalibracija visine (8–12 čistih pon. @ 2–3 RIR)'
+      : pushupSubZone === 'low_floor'
+        ? `standardni sklekovi na podu ${pushWorkingReps} pon. (bez dubokih ručki), Dnevni izazov ${pushupChallengePlan.sets}×${pushupChallengePlan.repsPerSet}`
+        : `radni sklekovi ~${pushWorkingReps} pon., Piramida 1-${pyramidPeak}-1`;
+
   const aiPromptSummary =
     hasAnyScalingBenchmark || upperBackSource.sourceQuality !== 'none'
       ? `Izravno Benchmark skaliranje (ne primjenjuje se na nepovezane vježbe): ${formatAiSource(
           pushupsSource,
           'Max Sklekovi',
           '',
-          `radni sklekovi ~${pushWorkingReps} pon., Piramida 1-${pyramidPeak}-1`
+          pushAiWorkLabel
         )} | ${formatAiSource(
           wallSitSource,
           'Wall Sit',
@@ -1221,7 +2102,13 @@ export function computeBenchmarkScaling(progression: BenchmarkScalingInput): Ben
     upperBackSource,
     effectiveMaxPushups,
     pushTier,
+    pushupSubZone,
+    pushupRegressionStatus: calibrationEval.status,
+    activePushupCalibration: calibrationEval.activeCalibration,
+    stalePushupCalibration: calibrationEval.staleCalibration,
+    pushupReconfirmationReasonHr: calibrationEval.reconfirmationReasonHr,
     pushWorkingReps,
+    strengthCPushReps,
     emomPushReps,
     pyramidPeak,
     pyramidSetsCount,
@@ -1229,8 +2116,12 @@ export function computeBenchmarkScaling(progression: BenchmarkScalingInput): Ben
     pyramidSequenceLabel,
     pushVariationName,
     pushVariationTip,
+    pushupVariantLabel,
+    pushupVariantSignature: pushupChallengePlan.variantSignature,
+    pushLoadMetadata,
     pushTempo,
     pushupChallengeDailyTarget,
+    pushupChallengePlan,
     effectiveWallSitSec,
     wallSitWorkSec,
     emomWallSitSec,

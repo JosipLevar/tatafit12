@@ -759,7 +759,7 @@ export function computeAdaptiveRecommendation(
   const balanceReport = computeTrainingBalance(priorLogs, dateKey, ownedEquipment);
   const queueState = computeStrengthQueueState(priorLogs, dateKey, balanceReport);
 
-  const database = getWorkoutDatabase(progression);
+  const database = getWorkoutDatabase(progression, priorLogs, dateKey);
   const topUnderrepresentedAreas = buildTopUnderrepresentedSummary(balanceReport);
 
   const isVolumeAdjustedForRecovery =

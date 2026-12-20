@@ -251,6 +251,11 @@ export const ExerciseSetTracker: React.FC<ExerciseSetTrackerProps> = ({
         }
         parsedLoad = loadValidation.load;
       }
+    } else if (exercise.defaultLoadMetadata) {
+      const defaultLoadCheck = validatePerformedSetLoad(exercise.defaultLoadMetadata);
+      if (defaultLoadCheck.valid && defaultLoadCheck.load) {
+        parsedLoad = defaultLoadCheck.load;
+      }
     }
 
     // Validate rep / duration inputs strictly matching exercise laterality & isTimed
@@ -369,6 +374,14 @@ export const ExerciseSetTracker: React.FC<ExerciseSetTrackerProps> = ({
               <span className="text-sky-300 font-semibold"> · Lijeva / Desna strana</span>
             )}
           </p>
+          {exercise.defaultLoadMetadata?.label && (
+            <p
+              data-testid="set-tracker-variant-label"
+              className="text-[11px] text-emerald-300/90 mt-1 font-medium"
+            >
+              Varijanta: {exercise.defaultLoadMetadata.label}
+            </p>
+          )}
         </div>
 
         <div className="text-right shrink-0">

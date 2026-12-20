@@ -25,6 +25,7 @@ import {
   sanitizeExercisePainEvents,
   sanitizeExerciseSetsMap,
   sanitizePerformedSetRecords,
+  validatePerformedSetLoad,
 } from './workoutLogSanitizer';
 import { unlinkDeletedSetsFromFeedback } from './painTracking';
 import type { TodayState } from './storage';
@@ -622,7 +623,18 @@ export function buildReliableWorkoutLog(params: BuildReliableWorkoutLogParams): 
     const originalPlanned = replacementByNewId.get(ex.id);
     const meta = getExerciseMetadata(ex);
     const laterality = resolveExerciseLaterality(ex);
-    const cleanSets = sanitizePerformedSetRecords(effectiveSetsSource?.[ex.id]);
+    const rawCleanSets = sanitizePerformedSetRecords(effectiveSetsSource?.[ex.id]);
+    const validDefaultLoad = ex.defaultLoadMetadata
+      ? validatePerformedSetLoad(ex.defaultLoadMetadata)
+      : null;
+    const cleanSets =
+      rawCleanSets && validDefaultLoad?.valid && validDefaultLoad.load
+        ? rawCleanSets.map(s =>
+            (s.status === 'completed' || s.status === 'partial') && !s.load
+              ? { ...s, load: validDefaultLoad.load }
+              : s
+          )
+        : rawCleanSets;
     const hasRecordedSets = Boolean(cleanSets && cleanSets.length > 0);
     const setsSummary = summarizePerformedSets(cleanSets, laterality);
 

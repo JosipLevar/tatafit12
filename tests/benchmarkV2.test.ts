@@ -5,6 +5,8 @@ import {
   BenchmarkStopReason,
   BenchmarkTestQuality,
   DailyReadiness,
+  ExercisePainEvent,
+  PushupRegressionCalibration,
   UserProgression,
   WorkoutLog,
 } from '../src/types/workout';
@@ -13,8 +15,12 @@ import {
   BENCHMARK_TEST_IDS,
   buildBenchmarkComparison,
   computeBenchmarkScaling,
+  computePushupChallengePlan,
   countUsableBenchmarkTests,
   countValidBenchmarkTests,
+  evaluatePushupRegressionCalibrationStatus,
+  formatInclineCalibrationSurfaceHr,
+  formatInclineLoadLabel,
   getBenchmarkForDate,
   getEffectiveBenchmarkTestQuality,
   getLatestBenchmark,
@@ -27,6 +33,8 @@ import {
   resolveConfirmedTodayBenchmarkValues,
   resolveQualityWithStopReason,
   sanitizeBenchmarkHistory,
+  sanitizePushupRegressionCalibration,
+  validatePushupRegressionCalibration,
 } from '../src/utils/benchmarkProgression';
 import { getAdaptiveDailyPlan } from '../src/utils/dailyWorkoutGenerator';
 import {
@@ -57,6 +65,8 @@ import {
   sanitizeProgressionForFirestore,
 } from '../src/utils/cloudSync';
 import { getDefaultProgression, TodayState } from '../src/utils/storage';
+import { shouldUsePerSetTracker } from '../src/utils/workoutExecution';
+import { buildReliableWorkoutLog } from '../src/utils/workoutLogging';
 
 function makeValidBenchmark(
   dateKey: string,
@@ -1055,8 +1065,9 @@ describe('Benchmark 2.0 – E. WorkoutLog, XP, progresija, sanitizer i Firestore
 // F. DONJE GRANICE, ZONE SKALIRANJA (LOW / MID / HIGH) I MONOTONOST
 // ============================================================================
 describe('Benchmark 2.0 – F. Donje granice, zone skaliranja (low / mid / high) i monotonost', () => {
-  it('ekstremno niski valjani sklekovi (1, 2, 3, 5, 8, 10) nikada ne podižu radni cilj iznad izmjerene sposobnosti ni u workouts.ts ni u phase3Programs.ts', () => {
-    for (const maxPushups of [1, 2, 3, 5, 8, 10]) {
+  it('niska zona sklekova (1–4 povišeni / 5–10 pod) nikad ne propisuje duboke sklekove na ručkama ni maksimalne 1RM pokušaje na podu', () => {
+    // 1–4: low_incline (bez kalibracije -> privremeni povišeni ciljevi, ne podni 1RM pokušaji)
+    for (const maxPushups of [1, 2, 3, 4]) {
       const bench = makeValidBenchmark('2026-12-10', {
         wallSitSeconds: 60,
         plankSeconds: 60,
@@ -1065,10 +1076,17 @@ describe('Benchmark 2.0 – F. Donje granice, zone skaliranja (low / mid / high)
       });
       const scale = computeBenchmarkScaling({ calisthenicsLevel: 2, benchmarkHistory: [bench] });
       assert.equal(scale.pushupsSource.scalingZone, 'low');
-      assert.ok(scale.pushWorkingReps >= 1 && scale.pushWorkingReps <= maxPushups);
-      assert.ok(scale.emomPushReps >= 1 && scale.emomPushReps <= scale.pushWorkingReps);
-      assert.ok(scale.pyramidPeak >= 1 && scale.pyramidPeak <= maxPushups);
-      assert.ok(scale.pushupChallengeDailyTarget >= 5 && scale.pushupChallengeDailyTarget <= 50);
+      assert.equal(scale.pushupSubZone, 'low_incline');
+      assert.equal(scale.pushupRegressionStatus, 'uncalibrated');
+      assert.equal(scale.pushWorkingReps, 8);
+      assert.equal(scale.strengthCPushReps, 6);
+      assert.equal(scale.emomPushReps, 5);
+      assert.equal(scale.pyramidPeak, 3);
+      assert.equal(scale.pushupChallengePlan.mode, 'calibration_temporary');
+      assert.equal(scale.pushupChallengePlan.isConfirmedNormalChallenge, false);
+      assert.equal(scale.pushupChallengePlan.sets, 3);
+      assert.equal(scale.pushupChallengePlan.repsPerSet, 5);
+      assert.equal(scale.pushupChallengeDailyTarget, 15);
 
       const prog = makeScalingProgression([bench], 2);
       const calPush = findExercise(prog, 'upper_deep_pushups_handles', 'calisthenics');
@@ -1077,37 +1095,53 @@ describe('Benchmark 2.0 – F. Donje granice, zone skaliranja (low / mid / high)
       const emomPush = findExercise(prog, 'emom_pushups_minute', 'emom');
       const challengePush = findExercise(prog, 'chal_pushups', 'challenge');
 
-      assert.ok(
-        (calPush.targetCount ?? 0) <= maxPushups,
-        `calisthenics pushups (${calPush.targetCount}) ne smiju premašiti max=${maxPushups}`
-      );
-      assert.ok(
-        (strBPush.targetCount ?? 0) <= maxPushups,
-        `strength_b pushups (${strBPush.targetCount}) ne smiju premašiti max=${maxPushups}`
-      );
-      assert.ok(
-        (strCPush.targetCount ?? 0) >= 1 && (strCPush.targetCount ?? 0) <= maxPushups,
-        `strength_c tempo pushups (${strCPush.targetCount}) moraju biti 1..${maxPushups}`
-      );
-      assert.ok(
-        (emomPush.targetCount ?? 0) <= maxPushups,
-        `emom pushups (${emomPush.targetCount}) ne smiju premašiti max=${maxPushups}`
-      );
-      assert.equal(challengePush.targetCount, scale.pushupChallengeDailyTarget);
-      assert.ok(
-        (challengePush.targetCount ?? 0) <= 50,
-        `challenge pushups (${challengePush.targetCount}) ne smiju skočiti na 100 za max=${maxPushups}`
-      );
+      assert.equal(calPush.targetCount, 8);
+      assert.equal(strBPush.targetCount, 8);
+      assert.equal(strCPush.targetCount, 6);
+      assert.equal(emomPush.targetCount, 5);
+      assert.equal(challengePush.targetCount, 15);
+      assert.equal(challengePush.sets, 3);
+      assert.ok(strBPush.name.toLowerCase().includes('povišeni'));
+      assert.ok(challengePush.name.toLowerCase().includes('povišeni'));
     }
 
-    // Konkretna provjera za maxPushups = 1: radni cilj 1, Trening B 1, Trening C 1, EMOM 1, izazov 5
-    const oneRepProg = makeScalingProgression([
-      makeValidBenchmark('2026-12-10', { maxPushups: 1 }),
-    ]);
-    assert.equal(findExercise(oneRepProg, 'upper_deep_pushups_handles', 'strength_b').targetCount, 1);
-    assert.equal(findExercise(oneRepProg, 'upper_deep_pushups_handles', 'strength_c').targetCount, 1);
-    assert.equal(findExercise(oneRepProg, 'emom_pushups_minute', 'emom').targetCount, 1);
-    assert.equal(findExercise(oneRepProg, 'chal_pushups', 'challenge').targetCount, 5);
+    // 5–10: low_floor (standardni sklekovi na podu, strogo submaksimalni < max, bez ručki)
+    for (const maxPushups of [5, 6, 8, 10]) {
+      const bench = makeValidBenchmark('2026-12-10', {
+        wallSitSeconds: 60,
+        plankSeconds: 60,
+        maxPushups,
+        upperBackHoldSeconds: 40,
+      });
+      const scale = computeBenchmarkScaling({ calisthenicsLevel: 2, benchmarkHistory: [bench] });
+      assert.equal(scale.pushupsSource.scalingZone, 'low');
+      assert.equal(scale.pushupSubZone, 'low_floor');
+      assert.equal(scale.pushupRegressionStatus, 'not_applicable');
+      assert.ok(scale.pushWorkingReps >= 3 && scale.pushWorkingReps < maxPushups);
+      assert.ok(scale.strengthCPushReps >= 2 && scale.strengthCPushReps < maxPushups);
+      assert.ok(scale.emomPushReps >= 2 && scale.emomPushReps <= scale.pushWorkingReps);
+      assert.ok(scale.pyramidPeak >= 2 && scale.pyramidPeak < maxPushups);
+      assert.equal(
+        scale.pushupChallengePlan.sets * scale.pushupChallengePlan.repsPerSet,
+        scale.pushupChallengeDailyTarget
+      );
+
+      const prog = makeScalingProgression([bench], 2);
+      const calPush = findExercise(prog, 'upper_deep_pushups_handles', 'calisthenics');
+      const strBPush = findExercise(prog, 'upper_deep_pushups_handles', 'strength_b');
+      const strCPush = findExercise(prog, 'upper_deep_pushups_handles', 'strength_c');
+      const emomPush = findExercise(prog, 'emom_pushups_minute', 'emom');
+      const challengePush = findExercise(prog, 'chal_pushups', 'challenge');
+
+      assert.ok((calPush.targetCount ?? 0) < maxPushups);
+      assert.ok((strBPush.targetCount ?? 0) < maxPushups);
+      assert.ok((strCPush.targetCount ?? 0) < maxPushups);
+      assert.ok((emomPush.targetCount ?? 0) < maxPushups);
+      assert.equal(challengePush.targetCount, scale.pushupChallengeDailyTarget);
+      assert.equal(challengePush.sets, scale.pushupChallengePlan.sets);
+      assert.ok(strBPush.name.toLowerCase().includes('podu'));
+      assert.equal(strBPush.name.toLowerCase().includes('ručkama'), false);
+    }
   });
 
   it('ekstremno niski valjani Wall Sit i Plank (1s, 5s, 10s, 14s, 20s, 40s) nikada ne skaču na 30s niti iznad izmjerenog rezultata', () => {
@@ -1192,15 +1226,18 @@ describe('Benchmark 2.0 – F. Donje granice, zone skaliranja (low / mid / high)
     assert.equal(pl116.plankWorkSec, 80);
     assert.equal(pl116.emomPlankWorkSec, 45);
 
-    // Full monotonicity sweep: pushups 1..70
-    let prevPush = computeBenchmarkScaling({ calisthenicsLevel: 1, benchmarkHistory: [makeValidBenchmark('2026-12-01', { maxPushups: 1 })] });
-    for (let v = 2; v <= 70; v++) {
+    // Full monotonicity sweep for standard floor -> mid -> high (5..70)
+    // (1..4 je povišena regresija s individualnom kalibracijom, pa nije usporediva s podnim brojem ponavljanja)
+    let prevPush = computeBenchmarkScaling({ calisthenicsLevel: 1, benchmarkHistory: [makeValidBenchmark('2026-12-01', { maxPushups: 5 })] });
+    assert.equal(prevPush.pushupSubZone, 'low_floor');
+    assert.ok(prevPush.pushWorkingReps < 5);
+    for (let v = 6; v <= 70; v++) {
       const cur = computeBenchmarkScaling({ calisthenicsLevel: 1, benchmarkHistory: [makeValidBenchmark('2026-12-01', { maxPushups: v })] });
       assert.ok(cur.pushWorkingReps >= prevPush.pushWorkingReps, `pushWorkingReps pad na ${v}`);
       assert.ok(cur.emomPushReps >= prevPush.emomPushReps, `emomPushReps pad na ${v}`);
       assert.ok(cur.pyramidPeak >= prevPush.pyramidPeak, `pyramidPeak pad na ${v}`);
       assert.ok(cur.pushupChallengeDailyTarget >= prevPush.pushupChallengeDailyTarget, `challenge pad na ${v}`);
-      assert.ok(cur.pushWorkingReps <= v, `pushWorkingReps > ${v}`);
+      assert.ok(cur.pushWorkingReps < v, `pushWorkingReps >= ${v}`);
       prevPush = cur;
     }
 
@@ -1218,7 +1255,7 @@ describe('Benchmark 2.0 – F. Donje granice, zone skaliranja (low / mid / high)
     }
   });
 
-  it('niski legacy rezultat bez testAssessments ostaje ispod izmjerene vrijednosti uz 0.9 konzervativni faktor', () => {
+  it('niski legacy rezultat bez testAssessments primjenjuje 0.9 konzervativni faktor i ispravno ulazi u low_incline za sklekove ≤ 4', () => {
     const lowLegacy: BenchmarkResult = {
       id: 'bench_low_legacy',
       dateKey: '2026-07-01',
@@ -1232,7 +1269,9 @@ describe('Benchmark 2.0 – F. Donje granice, zone skaliranja (low / mid / high)
     assert.equal(scale.pushupsSource.sourceQuality, 'legacy_unverified');
     assert.equal(scale.wallSitSource.sourceQuality, 'legacy_unverified');
     assert.equal(scale.plankSource.sourceQuality, 'legacy_unverified');
-    assert.ok(scale.pushWorkingReps <= 2);
+    assert.equal(scale.pushupSubZone, 'low_incline');
+    assert.equal(scale.pushupRegressionStatus, 'uncalibrated');
+    assert.equal(scale.pushWorkingReps, 8);
     assert.ok(scale.wallSitWorkSec <= 9);
     assert.ok(scale.plankWorkSec <= 9);
   });
@@ -1524,7 +1563,7 @@ describe('Benchmark 2.0 – H. Neovisnost disciplina i generiranje treninga za g
     assert.equal(greenPlan.workout.description.includes('bonus XP'), false);
     assert.equal(greenPlan.workout.description.includes('do 120 XP'), true);
 
-    // 2. YELLOW + benchmark due -> benchmark se odgađa, Rolling Queue nastavlja na strength_b i poštuje niske sklekove (<= 3)
+    // 2. YELLOW + benchmark due -> benchmark se odgađa, Rolling Queue nastavlja na strength_b i koristi povišene sklekove za max=3
     const lowPushDueProgression = makeBaseProgression({
       totalWorkoutsCompleted: 10,
       calisthenicsLevel: 2,
@@ -1548,7 +1587,9 @@ describe('Benchmark 2.0 – H. Neovisnost disciplina i generiranje treninga za g
     assert.equal(yellowPlan.workout.type, 'strength_b');
     const pushEx = yellowPlan.workout.exercises.find(e => e.id === 'upper_deep_pushups_handles');
     assert.ok(pushEx);
-    assert.ok((pushEx!.targetCount ?? 99) <= 3, 'yellow strength_b ne smije podići sklekove iznad max=3');
+    assert.ok(pushEx!.name.toLowerCase().includes('povišeni'));
+    assert.equal(pushEx!.name.toLowerCase().includes('ručkama'), false);
+    assert.equal(pushEx!.targetCount, 8);
 
     // 3. RED + benchmark due -> recovery_choice, never benchmark
     const redPlan = getAdaptiveDailyPlan(
@@ -1560,7 +1601,7 @@ describe('Benchmark 2.0 – H. Neovisnost disciplina i generiranje treninga za g
     );
     assert.equal(redPlan.workout.type, 'recovery_choice');
 
-    // 4. GREEN + recent benchmark (< 28 days) -> Rolling Queue stays untouched (strength_b after strength_a)
+    // 4. GREEN + recent benchmark (< 28 days) u low_floor zoni (max=6) -> standardni sklekovi na podu (< 6, bez ručki)
     const recentBenchProg = makeBaseProgression({
       totalWorkoutsCompleted: 10,
       calisthenicsLevel: 2,
@@ -1568,7 +1609,7 @@ describe('Benchmark 2.0 – H. Neovisnost disciplina i generiranje treninga za g
         makeValidBenchmark('2026-12-10', {
           wallSitSeconds: 10,
           plankSeconds: 10,
-          maxPushups: 3,
+          maxPushups: 6,
           upperBackHoldSeconds: 30,
         }),
       ],
@@ -1583,7 +1624,695 @@ describe('Benchmark 2.0 – H. Neovisnost disciplina i generiranje treninga za g
     assert.equal(greenNormalPlan.workout.type, 'strength_b');
     const greenPushEx = greenNormalPlan.workout.exercises.find(e => e.id === 'upper_deep_pushups_handles');
     assert.ok(greenPushEx);
-    assert.ok((greenPushEx!.targetCount ?? 99) <= 3);
+    assert.ok(greenPushEx!.name.toLowerCase().includes('podu'));
+    assert.equal(greenPushEx!.name.toLowerCase().includes('ručkama'), false);
+    assert.ok((greenPushEx!.targetCount ?? 99) < 6);
   });
 });
+
+// ============================================================================
+// I. LOW PUSHUP ZONE (1–4 POVIŠENI / 5–10 POD), KALIBRACIJA I DINAMIČKI IZAZOV
+// ============================================================================
+function makeValidInclineCalibration(
+  overrides: Partial<PushupRegressionCalibration> = {}
+): PushupRegressionCalibration {
+  const heightPreset = overrides.heightPreset ?? 'counter_table';
+  const heightCm = overrides.heightCm ?? 90;
+  const surfaceLabel = overrides.surfaceLabel;
+  const validated = validatePushupRegressionCalibration({
+    variant: 'incline_pushup',
+    heightPreset,
+    heightCm,
+    surfaceLabel,
+    calibratedWorkingReps: overrides.calibratedWorkingReps ?? 10,
+    calibratedRir: overrides.calibratedRir ?? 3,
+    executionQuality: overrides.executionQuality ?? 'clean',
+    hadExercisePain: overrides.hadExercisePain ?? false,
+    calibratedAt: overrides.calibratedAt ?? '2026-12-10',
+    benchmarkDateKey: overrides.benchmarkDateKey ?? '2026-12-10',
+    benchmarkMaxPushups: overrides.benchmarkMaxPushups ?? 2,
+  });
+  if (!validated.valid || !validated.calibration) {
+    throw new Error(`Helper makeValidInclineCalibration failed: ${validated.errorHr}`);
+  }
+  return validated.calibration;
+}
+
+function makeChallengePushupLog(params: {
+  dateKey: string;
+  loadLabel: string;
+  exerciseName?: string;
+  plannedSets: number;
+  repsPerSet: number;
+  rir?: number;
+  executionQuality?: 'clean' | 'solid' | 'compromised';
+  painEvents?: ExercisePainEvent[];
+  difficultyFeedback?: WorkoutLog['difficultyFeedback'];
+}): WorkoutLog {
+  const sets = Array.from({ length: params.plannedSets }, (_, i) => ({
+    setNumber: i + 1,
+    status: 'completed' as const,
+    reps: params.repsPerSet,
+    ...(params.rir !== undefined ? { rir: params.rir } : {}),
+    load: { type: 'bodyweight' as const, label: params.loadLabel },
+  }));
+  return {
+    dateKey: params.dateKey,
+    workoutId: 'workout_challenge',
+    title: 'Dnevni izazov',
+    type: 'challenge',
+    status: 'completed',
+    completedAt: `${params.dateKey}T18:00:00.000Z`,
+    durationMinutes: 15,
+    userNotes: '',
+    difficultyFeedback: params.difficultyFeedback,
+    completedExerciseIds: ['chal_pushups'],
+    performedExercises: [
+      {
+        exerciseId: 'chal_pushups',
+        name: params.exerciseName ?? `Sklekovi: ${params.loadLabel}`,
+        status: 'completed',
+        plannedSets: params.plannedSets,
+        actualCount: params.plannedSets * params.repsPerSet,
+        executionQuality: params.executionQuality,
+        ...(params.painEvents ? { painEvents: params.painEvents } : {}),
+        sets,
+      },
+    ],
+  };
+}
+
+describe('Benchmark 2.0 – I. Low Pushup Zone (1–4 povišeni / 5–10 pod), kalibracija i dinamički Dnevni izazov', () => {
+  it('1. stroga validacija kalibracije: zahtijeva 8–12 pon., RIR 2–4, clean/solid i bez boli; odbija kompromitiranu tehniku, bol i previsok napor', () => {
+    const ok = validatePushupRegressionCalibration({
+      heightPreset: 'counter_table',
+      heightCm: 90,
+      calibratedWorkingReps: 10,
+      calibratedRir: 3,
+      executionQuality: 'clean',
+      hadExercisePain: false,
+      calibratedAt: '2026-12-10',
+      benchmarkDateKey: '2026-12-10',
+      benchmarkMaxPushups: 2,
+    });
+    assert.equal(ok.valid, true);
+    assert.ok(ok.calibration);
+    assert.equal(ok.calibration!.variant, 'incline_pushup');
+    assert.equal(ok.calibration!.variantSignature, 'incline:counter_table:90cm');
+
+    // Odbija kompromitiranu izvedbu čak i uz dobar RIR i ponavljanja
+    const compromised = validatePushupRegressionCalibration({
+      heightPreset: 'counter_table',
+      calibratedWorkingReps: 10,
+      calibratedRir: 3,
+      executionQuality: 'compromised',
+      hadExercisePain: false,
+      calibratedAt: '2026-12-10',
+      benchmarkDateKey: '2026-12-10',
+      benchmarkMaxPushups: 2,
+    });
+    assert.equal(compromised.valid, false);
+
+    // Odbija bol tijekom kalibracije
+    const painful = validatePushupRegressionCalibration({
+      heightPreset: 'counter_table',
+      calibratedWorkingReps: 10,
+      calibratedRir: 3,
+      executionQuality: 'clean',
+      hadExercisePain: true,
+      calibratedAt: '2026-12-10',
+      benchmarkDateKey: '2026-12-10',
+      benchmarkMaxPushups: 2,
+    });
+    assert.equal(painful.valid, false);
+
+    // Odbija RIR < 2 i RIR > 4
+    const tooHardRir = validatePushupRegressionCalibration({
+      heightPreset: 'counter_table',
+      calibratedWorkingReps: 10,
+      calibratedRir: 1,
+      executionQuality: 'clean',
+      hadExercisePain: false,
+      calibratedAt: '2026-12-10',
+      benchmarkDateKey: '2026-12-10',
+      benchmarkMaxPushups: 2,
+    });
+    assert.equal(tooHardRir.valid, false);
+
+    const tooEasyRir = validatePushupRegressionCalibration({
+      heightPreset: 'counter_table',
+      calibratedWorkingReps: 10,
+      calibratedRir: 5,
+      executionQuality: 'clean',
+      hadExercisePain: false,
+      calibratedAt: '2026-12-10',
+      benchmarkDateKey: '2026-12-10',
+      benchmarkMaxPushups: 2,
+    });
+    assert.equal(tooEasyRir.valid, false);
+
+    // Odbija reps < 8 ili > 12
+    const tooFewReps = validatePushupRegressionCalibration({
+      heightPreset: 'couch_bench',
+      calibratedWorkingReps: 7,
+      calibratedRir: 3,
+      executionQuality: 'solid',
+      hadExercisePain: false,
+      calibratedAt: '2026-12-10',
+      benchmarkDateKey: '2026-12-10',
+      benchmarkMaxPushups: 4,
+    });
+    assert.equal(tooFewReps.valid, false);
+
+    const tooManyReps = validatePushupRegressionCalibration({
+      heightPreset: 'wall_high',
+      calibratedWorkingReps: 13,
+      calibratedRir: 3,
+      executionQuality: 'clean',
+      hadExercisePain: false,
+      calibratedAt: '2026-12-10',
+      benchmarkDateKey: '2026-12-10',
+      benchmarkMaxPushups: 1,
+    });
+    assert.equal(tooManyReps.valid, false);
+
+    // Custom preset bez naziva površine se odbija
+    const missingCustomLabel = validatePushupRegressionCalibration({
+      heightPreset: 'custom',
+      calibratedWorkingReps: 10,
+      calibratedRir: 2,
+      executionQuality: 'solid',
+      hadExercisePain: false,
+      calibratedAt: '2026-12-10',
+      benchmarkDateKey: '2026-12-10',
+      benchmarkMaxPushups: 3,
+    });
+    assert.equal(missingCustomLabel.valid, false);
+
+    // Benchmark izvan 1–4 se odbija
+    const outOfZone = validatePushupRegressionCalibration({
+      heightPreset: 'couch_bench',
+      calibratedWorkingReps: 10,
+      calibratedRir: 3,
+      executionQuality: 'clean',
+      hadExercisePain: false,
+      calibratedAt: '2026-12-10',
+      benchmarkDateKey: '2026-12-10',
+      benchmarkMaxPushups: 5,
+    });
+    assert.equal(outOfZone.valid, false);
+    assert.equal(sanitizePushupRegressionCalibration({ invalid: true }), undefined);
+  });
+
+  it('2. životni ciklus kalibracije: uncalibrated -> calibrated -> novi benchmark u 1–4 (reconfirmation) -> ≥5 (not_applicable) -> povratak u 1–4 (NE aktivira staru kalibraciju automatski)', () => {
+    const b1 = makeValidBenchmark('2026-10-01', { maxPushups: 2 });
+    const cal1 = makeValidInclineCalibration({
+      benchmarkDateKey: '2026-10-01',
+      calibratedAt: '2026-10-01',
+      benchmarkMaxPushups: 2,
+      heightPreset: 'counter_table',
+      heightCm: 90,
+      calibratedWorkingReps: 10,
+    });
+
+    // a) Bez kalibracije -> uncalibrated (privremeni 3×5 = 15, nije normalni Dnevni izazov)
+    const sUncal = computeBenchmarkScaling({ calisthenicsLevel: 1, benchmarkHistory: [b1] });
+    assert.equal(sUncal.pushupSubZone, 'low_incline');
+    assert.equal(sUncal.pushupRegressionStatus, 'uncalibrated');
+    assert.equal(sUncal.activePushupCalibration, null);
+    assert.equal(sUncal.pushupChallengePlan.isConfirmedNormalChallenge, false);
+    assert.equal(sUncal.pushupChallengePlan.mode, 'calibration_temporary');
+    assert.equal(sUncal.pushupChallengePlan.dailyTarget, 15);
+
+    // b) S potvrđenom kalibracijom -> calibrated (W=10, B=10, C=8, EMOM=6, Izazov 4×5 = 20)
+    const sCal = computeBenchmarkScaling({
+      calisthenicsLevel: 1,
+      benchmarkHistory: [b1],
+      pushupRegressionCalibration: cal1,
+    });
+    assert.equal(sCal.pushupRegressionStatus, 'calibrated');
+    assert.equal(sCal.activePushupCalibration?.variantSignature, cal1.variantSignature);
+    assert.equal(sCal.pushWorkingReps, 10);
+    assert.equal(sCal.strengthCPushReps, 8);
+    assert.equal(sCal.emomPushReps, 6);
+    assert.equal(sCal.pyramidPeak, 4);
+    assert.equal(sCal.pushupChallengePlan.isConfirmedNormalChallenge, true);
+    assert.equal(sCal.pushupChallengePlan.mode, 'calibrated_incline');
+    assert.equal(sCal.pushupChallengePlan.sets, 4);
+    assert.equal(sCal.pushupChallengePlan.repsPerSet, 5);
+    assert.equal(sCal.pushupChallengePlan.dailyTarget, 20);
+
+    // c) Novi benchmark u 1–4 (2 -> 3 na noviji datum) -> reconfirmation_needed (vraća u privremeni način)
+    const b2 = makeValidBenchmark('2026-11-01', { maxPushups: 3 });
+    const sNewInZone = computeBenchmarkScaling({
+      calisthenicsLevel: 1,
+      benchmarkHistory: [b1, b2],
+      pushupRegressionCalibration: cal1,
+    });
+    assert.equal(sNewInZone.pushupSubZone, 'low_incline');
+    assert.equal(sNewInZone.pushupRegressionStatus, 'reconfirmation_needed');
+    assert.equal(sNewInZone.activePushupCalibration, null);
+    assert.equal(sNewInZone.stalePushupCalibration?.variantSignature, cal1.variantSignature);
+    assert.ok(sNewInZone.pushupReconfirmationReasonHr);
+    assert.equal(sNewInZone.pushupChallengePlan.isConfirmedNormalChallenge, false);
+    assert.equal(sNewInZone.pushupChallengePlan.dailyTarget, 15);
+
+    // d) Prelazak na benchmark >= 5 -> not_applicable (low_floor, standardni sklekovi na podu)
+    const b3 = makeValidBenchmark('2026-11-20', { maxPushups: 6 });
+    const sFloor = computeBenchmarkScaling({
+      calisthenicsLevel: 1,
+      benchmarkHistory: [b1, b2, b3],
+      pushupRegressionCalibration: cal1,
+    });
+    assert.equal(sFloor.pushupSubZone, 'low_floor');
+    assert.equal(sFloor.pushupRegressionStatus, 'not_applicable');
+    assert.equal(sFloor.activePushupCalibration, null);
+    assert.equal(sFloor.pushWorkingReps, 4);
+
+    // e) Kasniji povratak u zonu 1–4 nakon što je korisnik bio na >= 5 -> OBAVEZNA ponovna potvrda
+    const b4 = makeValidBenchmark('2026-12-15', { maxPushups: 2 });
+    const sReturned = computeBenchmarkScaling({
+      calisthenicsLevel: 1,
+      benchmarkHistory: [b1, b3, b4],
+      pushupRegressionCalibration: cal1,
+    });
+    assert.equal(sReturned.pushupSubZone, 'low_incline');
+    assert.equal(sReturned.pushupRegressionStatus, 'reconfirmation_needed');
+    assert.equal(sReturned.activePushupCalibration, null);
+    assert.ok(sReturned.pushupReconfirmationReasonHr?.includes('≥5'));
+    assert.equal(sReturned.pushupChallengePlan.isConfirmedNormalChallenge, false);
+
+    // Direktna provjera evaluatePushupRegressionCalibrationStatus za slučaj kad se vrati na isti datum/vrijednost nakon >= 5
+    const evalRes = evaluatePushupRegressionCalibrationStatus({
+      pushupsSource: sReturned.pushupsSource,
+      sortedHistoryAsc: [b1, b3, b4],
+      storedCalibration: cal1,
+    });
+    assert.equal(evalRes.status, 'reconfirmation_needed');
+    assert.equal(evalRes.activeCalibration, null);
+  });
+
+  it('3. NULA spomena dubokih sklekova na ručkama / mini paralettama u svih 6 predložaka (i mikro verzijama) za benchmarke 1, 4, 5 i 10', () => {
+    const templates = ['strength_b', 'strength_c', 'calisthenics', 'emom', 'pyramid', 'challenge'] as const;
+    const forbiddenFragments = ['duboki sklekovi na ručkama', 'na ručkama', 'mini paralett'];
+
+    const cases: Array<{ label: string; maxPushups: number; calibration?: PushupRegressionCalibration }> = [
+      { label: 'max=1 uncalibrated', maxPushups: 1 },
+      {
+        label: 'max=1 calibrated',
+        maxPushups: 1,
+        calibration: makeValidInclineCalibration({
+          benchmarkMaxPushups: 1,
+          heightPreset: 'counter_table',
+          heightCm: 90,
+          calibratedWorkingReps: 10,
+        }),
+      },
+      {
+        label: 'max=4 calibrated',
+        maxPushups: 4,
+        calibration: makeValidInclineCalibration({
+          benchmarkMaxPushups: 4,
+          heightPreset: 'couch_bench',
+          heightCm: 45,
+          calibratedWorkingReps: 10,
+        }),
+      },
+      { label: 'max=5 floor', maxPushups: 5 },
+      { label: 'max=10 floor', maxPushups: 10 },
+    ];
+
+    for (const c of cases) {
+      const bench = makeValidBenchmark('2026-12-10', { maxPushups: c.maxPushups });
+      const prog = makeBaseProgression({
+        calisthenicsLevel: 2,
+        benchmarkHistory: [bench],
+        ...(c.calibration ? { pushupRegressionCalibration: c.calibration } : {}),
+      });
+      const db = getWorkoutDatabase(prog, [], '2026-12-15');
+
+      for (const tplKey of templates) {
+        const w = db.find(item => item.type === tplKey);
+        assert.ok(w, `${c.label}: nedostaje predložak ${tplKey}`);
+
+        const textsToCheck: Array<{ where: string; text: string }> = [
+          { where: `${tplKey}.title`, text: w.title },
+          { where: `${tplKey}.tagline`, text: w.tagline },
+          { where: `${tplKey}.description`, text: w.description },
+        ];
+        for (const ex of [...w.exercises, ...(w.microExercises || [])]) {
+          textsToCheck.push(
+            { where: `${tplKey}.${ex.id}.name`, text: ex.name },
+            { where: `${tplKey}.${ex.id}.croatianName`, text: ex.croatianName || '' },
+            { where: `${tplKey}.${ex.id}.description`, text: ex.description }
+          );
+        }
+
+        for (const item of textsToCheck) {
+          const lower = item.text.toLowerCase();
+          for (const forbidden of forbiddenFragments) {
+            assert.equal(
+              lower.includes(forbidden),
+              false,
+              `[${c.label}] ${item.where} sadrži zabranjeni pojam "${forbidden}": "${item.text}"`
+            );
+          }
+        }
+      }
+    }
+  });
+
+  it('4. dinamički Dnevni izazov: zahtijeva 2 uzastopne sesije s RIR >= 4 u istoj visini; nedostajući RIR ili RIR 2–3 nikad ne povećavaju volumen; promjena visine resetira niz; bol i pad kvalitete spuštaju volumen; pre-existing bol (before_exercise) se ignorira', () => {
+    const bench = makeValidBenchmark('2026-12-01', { maxPushups: 2 });
+    const calCounter = makeValidInclineCalibration({
+      benchmarkDateKey: '2026-12-01',
+      calibratedAt: '2026-12-01',
+      benchmarkMaxPushups: 2,
+      heightPreset: 'counter_table',
+      heightCm: 90,
+      calibratedWorkingReps: 10, // repsPerSet = 5, baseSets = 4 -> 20
+    });
+    const counterLoad = formatInclineLoadLabel(calCounter);
+
+    // a) 3 čiste bezbolne sesije BEZ unesenog RIR-a -> NIKAD ne povećava volumen
+    const logsNoRir = [
+      makeChallengePushupLog({ dateKey: '2026-12-02', loadLabel: counterLoad, plannedSets: 4, repsPerSet: 5, executionQuality: 'clean' }),
+      makeChallengePushupLog({ dateKey: '2026-12-04', loadLabel: counterLoad, plannedSets: 4, repsPerSet: 5, executionQuality: 'clean' }),
+      makeChallengePushupLog({ dateKey: '2026-12-06', loadLabel: counterLoad, plannedSets: 4, repsPerSet: 5, executionQuality: 'clean' }),
+    ];
+    const scaleNoRir = computeBenchmarkScaling(
+      { calisthenicsLevel: 1, benchmarkHistory: [bench], pushupRegressionCalibration: calCounter },
+      logsNoRir,
+      '2026-12-07'
+    );
+    assert.equal(scaleNoRir.pushupChallengePlan.sets, 4);
+    assert.equal(scaleNoRir.pushupChallengePlan.dailyTarget, 20);
+    assert.equal(scaleNoRir.pushupChallengePlan.volumeAction, 'maintain');
+
+    // b) 3 čiste bezbolne sesije s RIR = 3 (ispod praga RIR >= 4) -> NIKAD ne povećava volumen
+    const logsRir3 = [
+      makeChallengePushupLog({ dateKey: '2026-12-02', loadLabel: counterLoad, plannedSets: 4, repsPerSet: 5, rir: 3, executionQuality: 'clean' }),
+      makeChallengePushupLog({ dateKey: '2026-12-04', loadLabel: counterLoad, plannedSets: 4, repsPerSet: 5, rir: 3, executionQuality: 'clean' }),
+      makeChallengePushupLog({ dateKey: '2026-12-06', loadLabel: counterLoad, plannedSets: 4, repsPerSet: 5, rir: 3, executionQuality: 'solid' }),
+    ];
+    const scaleRir3 = computeBenchmarkScaling(
+      { calisthenicsLevel: 1, benchmarkHistory: [bench], pushupRegressionCalibration: calCounter },
+      logsRir3,
+      '2026-12-07'
+    );
+    assert.equal(scaleRir3.pushupChallengePlan.sets, 4);
+    assert.equal(scaleRir3.pushupChallengePlan.volumeAction, 'maintain');
+
+    // c) 1 kvalificirana sesija (RIR >= 4, clean) -> još ne povećava (consecutive = 1)
+    const logQ1 = makeChallengePushupLog({
+      dateKey: '2026-12-02',
+      loadLabel: counterLoad,
+      plannedSets: 4,
+      repsPerSet: 5,
+      rir: 4,
+      executionQuality: 'clean',
+    });
+    const scale1Q = computeBenchmarkScaling(
+      { calisthenicsLevel: 1, benchmarkHistory: [bench], pushupRegressionCalibration: calCounter },
+      [logQ1],
+      '2026-12-03'
+    );
+    assert.equal(scale1Q.pushupChallengePlan.sets, 4);
+    assert.equal(scale1Q.pushupChallengePlan.consecutiveQualifiedSessions, 1);
+    assert.equal(scale1Q.pushupChallengePlan.volumeAction, 'maintain');
+
+    // d) 2 uzastopne kvalificirane sesije (RIR >= 4) + pre-existing bol (before_exercise) koja SE IGNORIRA -> povećava na 5×5 = 25!
+    const logQ2WithPreExistingPain = makeChallengePushupLog({
+      dateKey: '2026-12-04',
+      loadLabel: counterLoad,
+      plannedSets: 4,
+      repsPerSet: 5,
+      rir: 5,
+      executionQuality: 'solid',
+      painEvents: [
+        {
+          location: 'shoulder',
+          side: 'left',
+          intensity: 6,
+          onset: 'before_exercise',
+          note: 'Stara ukočenost od spavanja',
+        },
+      ],
+    });
+    const scale2Q = computeBenchmarkScaling(
+      { calisthenicsLevel: 1, benchmarkHistory: [bench], pushupRegressionCalibration: calCounter },
+      [logQ1, logQ2WithPreExistingPain],
+      '2026-12-05'
+    );
+    assert.equal(scale2Q.pushupChallengePlan.sets, 5);
+    assert.equal(scale2Q.pushupChallengePlan.repsPerSet, 5);
+    assert.equal(scale2Q.pushupChallengePlan.dailyTarget, 25);
+    assert.equal(scale2Q.pushupChallengePlan.volumeAction, 'increase');
+
+    // e) Promjena visine/površine -> stare sesije na staroj visini NE smiju se brojati za novu visinu!
+    const calBenchHeight = makeValidInclineCalibration({
+      benchmarkDateKey: '2026-12-01',
+      calibratedAt: '2026-12-01',
+      benchmarkMaxPushups: 2,
+      heightPreset: 'couch_bench',
+      heightCm: 45,
+      calibratedWorkingReps: 10,
+    });
+    const scaleNewHeight = computeBenchmarkScaling(
+      { calisthenicsLevel: 1, benchmarkHistory: [bench], pushupRegressionCalibration: calBenchHeight },
+      [logQ1, logQ2WithPreExistingPain],
+      '2026-12-05'
+    );
+    assert.equal(scaleNewHeight.pushupChallengePlan.sets, 4);
+    assert.equal(scaleNewHeight.pushupChallengePlan.dailyTarget, 20);
+    assert.equal(scaleNewHeight.pushupChallengePlan.volumeAction, 'maintain');
+
+    // f) Blaga bol tijekom vježbe (intensity: 2, during_exercise) spušta volumen za -1 seriju
+    const logMildPain = makeChallengePushupLog({
+      dateKey: '2026-12-06',
+      loadLabel: counterLoad,
+      plannedSets: 5,
+      repsPerSet: 5,
+      rir: 4,
+      executionQuality: 'solid',
+      painEvents: [
+        {
+          location: 'shoulder',
+          side: 'right',
+          intensity: 2,
+          onset: 'during_exercise',
+        },
+      ],
+    });
+    const scaleMildPain = computeBenchmarkScaling(
+      { calisthenicsLevel: 1, benchmarkHistory: [bench], pushupRegressionCalibration: calCounter },
+      [logQ1, logQ2WithPreExistingPain, logMildPain],
+      '2026-12-07'
+    );
+    assert.equal(scaleMildPain.pushupChallengePlan.sets, 4);
+    assert.equal(scaleMildPain.pushupChallengePlan.volumeAction, 'regress_tolerance');
+    assert.equal(scaleMildPain.pushupChallengePlan.painStopRecommended, false);
+
+    // g) Umjerena/jača bol tijekom vježbe (intensity: 4) -> odmah na minSets (3×5 = 15) + painStopRecommended
+    const logModPain = makeChallengePushupLog({
+      dateKey: '2026-12-08',
+      loadLabel: counterLoad,
+      plannedSets: 4,
+      repsPerSet: 5,
+      rir: 4,
+      executionQuality: 'solid',
+      painEvents: [
+        {
+          location: 'shoulder',
+          side: 'right',
+          intensity: 4,
+          onset: 'during_exercise',
+        },
+      ],
+    });
+    const scaleModPain = computeBenchmarkScaling(
+      { calisthenicsLevel: 1, benchmarkHistory: [bench], pushupRegressionCalibration: calCounter },
+      [logQ1, logQ2WithPreExistingPain, logModPain],
+      '2026-12-09'
+    );
+    assert.equal(scaleModPain.pushupChallengePlan.sets, 3);
+    assert.equal(scaleModPain.pushupChallengePlan.dailyTarget, 15);
+    assert.equal(scaleModPain.pushupChallengePlan.volumeAction, 'regress_pain_stop');
+    assert.equal(scaleModPain.pushupChallengePlan.painStopRecommended, true);
+
+    // h) Standardni podni izazov (max=5 -> 5×2 = 10; nakon 2 čiste RIR >= 4 sesije -> 6×2 = 12)
+    const bench5 = makeValidBenchmark('2026-12-01', { maxPushups: 5 });
+    const floorLog1 = makeChallengePushupLog({
+      dateKey: '2026-12-02',
+      loadLabel: 'Standardni sklekovi na podu',
+      plannedSets: 5,
+      repsPerSet: 2,
+      rir: 4,
+      executionQuality: 'clean',
+    });
+    const floorLog2 = makeChallengePushupLog({
+      dateKey: '2026-12-04',
+      loadLabel: 'Standardni sklekovi na podu',
+      plannedSets: 5,
+      repsPerSet: 2,
+      rir: 4,
+      executionQuality: 'clean',
+    });
+    const scaleFloorBase = computeBenchmarkScaling({ calisthenicsLevel: 1, benchmarkHistory: [bench5] }, [], '2026-12-05');
+    assert.equal(scaleFloorBase.pushupChallengePlan.sets, 5);
+    assert.equal(scaleFloorBase.pushupChallengePlan.repsPerSet, 2);
+    assert.equal(scaleFloorBase.pushupChallengePlan.dailyTarget, 10);
+
+    const scaleFloorProg = computeBenchmarkScaling(
+      { calisthenicsLevel: 1, benchmarkHistory: [bench5] },
+      [floorLog1, floorLog2],
+      '2026-12-05'
+    );
+    assert.equal(scaleFloorProg.pushupChallengePlan.sets, 6);
+    assert.equal(scaleFloorProg.pushupChallengePlan.repsPerSet, 2);
+    assert.equal(scaleFloorProg.pushupChallengePlan.dailyTarget, 12);
+    assert.equal(scaleFloorProg.pushupChallengePlan.volumeAction, 'increase');
+
+    // Direktna provjera computePushupChallengePlan za kompromitiranu kvalitetu
+    const compPlan = computePushupChallengePlan({
+      pushupSubZone: 'low_floor',
+      regressionStatus: 'not_applicable',
+      activeCalibration: null,
+      effectiveMaxPushups: 8,
+      pushWorkingReps: 5,
+      emomPushReps: 3,
+      midHighDailyTarget: 15,
+      asOfDateKey: '2026-12-06',
+      workoutLogs: [
+        makeChallengePushupLog({
+          dateKey: '2026-12-05',
+          loadLabel: 'Standardni sklekovi na podu',
+          plannedSets: 5,
+          repsPerSet: 3,
+          rir: 4,
+          executionQuality: 'compromised',
+        }),
+      ],
+    });
+    assert.equal(compPlan.sets, 4);
+    assert.equal(compPlan.volumeAction, 'regress_tolerance');
+  });
+
+  it('5. W-T protuteža zadržava postojećih 5 × 10 = 50 s činjeničnim opisom bez tvrdnje o "optimalnosti"', () => {
+    for (const maxPushups of [1, 4, 5, 10, 20]) {
+      const prog = makeBaseProgression({
+        calisthenicsLevel: 2,
+        benchmarkHistory: [makeValidBenchmark('2026-12-10', { maxPushups })],
+      });
+      const db = getWorkoutDatabase(prog, [], '2026-12-15');
+      const challengeWorkout = db.find(w => w.type === 'challenge')!;
+      const wt = challengeWorkout.exercises.find(e => e.id === 'chal_scapular_balance');
+      assert.ok(wt);
+      assert.equal(wt!.sets, 5);
+      assert.equal(wt!.targetCount, 50);
+      assert.equal(wt!.description.toLowerCase().includes('optimaln'), false);
+    }
+  });
+
+  it('6. bilježenje serija (shouldUsePerSetTracker + buildReliableWorkoutLog) i cloudSync/Firestore perzistencija kalibracije', () => {
+    const bench = makeValidBenchmark('2026-12-10', { maxPushups: 2 });
+    const cal = makeValidInclineCalibration({
+      benchmarkDateKey: '2026-12-10',
+      calibratedAt: '2026-12-10',
+      benchmarkMaxPushups: 2,
+      heightPreset: 'counter_table',
+      heightCm: 90,
+      calibratedWorkingReps: 10,
+    });
+    const prog = makeBaseProgression({
+      calisthenicsLevel: 2,
+      benchmarkHistory: [bench],
+      pushupRegressionCalibration: cal,
+    });
+    const db = getWorkoutDatabase(prog, [], '2026-12-12');
+    const challengeWorkout = db.find(w => w.type === 'challenge')!;
+    const chalPush = challengeWorkout.exercises.find(e => e.id === 'chal_pushups')!;
+
+    // chal_pushups koristi ExerciseSetTracker za per-set unos RIR-a i varijante
+    assert.equal(shouldUsePerSetTracker(chalPush), true);
+    assert.equal(chalPush.defaultLoadMetadata?.type, 'bodyweight');
+    assert.ok(chalPush.defaultLoadMetadata?.label?.includes(formatInclineCalibrationSurfaceHr(cal)));
+
+    // buildReliableWorkoutLog automatski lijepi defaultLoadMetadata kad korisnik nije upisao vlastiti load
+    const reliableLog = buildReliableWorkoutLog({
+      dateKey: '2026-12-12',
+      plannedWorkout: challengeWorkout,
+      activeWorkout: challengeWorkout,
+      modeUsed: 'full',
+      isVolumeReduced: false,
+      isRetroactiveDate: false,
+      todayState: {
+        dateKey: '2026-12-12',
+        workoutId: challengeWorkout.id,
+        completedExerciseIds: ['chal_pushups'],
+        skippedExerciseIds: [],
+        exerciseReps: {},
+      },
+      difficulty: 'just_right',
+      painRating: 1,
+      durationMinutes: 15,
+      userNotes: 'Test',
+      exerciseSets: {
+        chal_pushups: [
+          { setNumber: 1, status: 'completed', reps: 5, rir: 4 },
+          { setNumber: 2, status: 'completed', reps: 5, rir: 4, load: { type: 'bodyweight', label: 'Ručni override' } },
+        ],
+      },
+      exerciseFeedback: {
+        chal_pushups: { executionQuality: 'clean', explicitPainFreeConfirmed: true },
+      },
+    });
+    const perf = reliableLog.performedExercises?.find(p => p.exerciseId === 'chal_pushups');
+    assert.ok(perf);
+    assert.equal(perf!.sets?.[0].load?.label, chalPush.defaultLoadMetadata?.label);
+    assert.equal(perf!.sets?.[1].load?.label, 'Ručni override');
+
+    // sanitizeProgressionForFirestore čuva valjanu kalibraciju i odbacuje nevaljanu
+    const sanitizedValid = sanitizeProgressionForFirestore(prog);
+    const sanitizedCal = sanitizedValid.pushupRegressionCalibration as
+      | PushupRegressionCalibration
+      | undefined;
+    assert.equal(sanitizedCal?.variantSignature, cal.variantSignature);
+    const sanitizedInvalid = sanitizeProgressionForFirestore({
+      ...prog,
+      pushupRegressionCalibration: {
+        ...cal,
+        executionQuality: 'compromised' as unknown as 'clean',
+      },
+    });
+    assert.equal(sanitizedInvalid.pushupRegressionCalibration, undefined);
+
+    // mergeCloudAndLocalData bira noviji calibratedAt
+    const newerCal = makeValidInclineCalibration({
+      benchmarkDateKey: '2026-12-10',
+      calibratedAt: '2026-12-14',
+      benchmarkMaxPushups: 2,
+      heightPreset: 'couch_bench',
+      heightCm: 45,
+      calibratedWorkingReps: 9,
+    });
+    const dummyToday: TodayState = {
+      dateKey: '2026-12-15',
+      completedExerciseIds: [],
+      exerciseReps: {},
+    };
+    const merged = mergeCloudAndLocalData(
+      { ...prog, pushupRegressionCalibration: cal },
+      [],
+      dummyToday,
+      { ...prog, pushupRegressionCalibration: newerCal },
+      [],
+      null,
+      { asOfDateKey: '2026-12-15' }
+    );
+    assert.equal(merged.progression.pushupRegressionCalibration?.calibratedAt, '2026-12-14');
+    assert.equal(merged.progression.pushupRegressionCalibration?.heightPreset, 'couch_bench');
+  });
+});
+
 

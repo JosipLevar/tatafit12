@@ -25,7 +25,10 @@ import {
   ExerciseItem,
   LateralityMode,
   PerformedSetRecord,
+  PushupRegressionCalibration,
 } from '../types/workout';
+import type { BenchmarkScaling } from '../utils/benchmarkProgression';
+import { PushupCalibrationCard } from './PushupCalibrationCard';
 import { useWakeLock } from '../hooks/useWakeLock';
 import { soundEffects } from '../utils/soundEffects';
 import {
@@ -94,7 +97,21 @@ export interface ExerciseModalProps {
   initialRestKind?: RestTimerKind;
   /** Optional initial structured pain form open state (defaults to false; used in UI tests). */
   initialPainFormOpen?: boolean;
+  /** Optional BenchmarkScaling context for inline incline push-up calibration in zone 1–4. */
+  benchmarkScaling?: BenchmarkScaling;
+  /** Optional current dateKey for calibration timestamps. */
+  todayDateKey?: string;
+  /** Optional callback to save validated incline push-up calibration. */
+  onSavePushupCalibration?: (calibration: PushupRegressionCalibration) => void;
 }
+
+const LOW_ZONE_PUSHUP_EXERCISE_IDS = new Set([
+  'upper_deep_pushups_handles',
+  'pyramid_pushups',
+  'emom_pushups_minute',
+  'chal_pushups',
+  'chal_pushups_micro',
+]);
 
 export const ExerciseModal: React.FC<ExerciseModalProps> = ({
   exercise,
@@ -117,6 +134,9 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
   initialRestOpen = false,
   initialRestKind = 'between_sets',
   initialPainFormOpen = false,
+  benchmarkScaling,
+  todayDateKey,
+  onSavePushupCalibration,
 }) => {
   const isMaxHoldStopwatch = Boolean(
     exercise?.isTimed &&
@@ -1065,6 +1085,18 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
               </div>
             </div>
           )}
+
+          {/* Low-zone (1–4) Individual Incline Push-up Calibration Card */}
+          {benchmarkScaling &&
+            benchmarkScaling.pushupSubZone === 'low_incline' &&
+            onSavePushupCalibration &&
+            LOW_ZONE_PUSHUP_EXERCISE_IDS.has(exercise.id) && (
+              <PushupCalibrationCard
+                scaling={benchmarkScaling}
+                todayDateKey={todayDateKey || new Date().toISOString().slice(0, 10)}
+                onSaveCalibration={onSavePushupCalibration}
+              />
+            )}
 
           {/* Phase 5.3: Structured Per-Set, Load, RIR & Laterality Tracker */}
           {showStructuredSetTracker && onUpdateSets && (

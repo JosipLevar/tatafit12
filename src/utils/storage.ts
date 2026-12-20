@@ -29,6 +29,7 @@ import {
 } from './challengeEngine';
 import {
   sanitizeBenchmarkHistory,
+  sanitizePushupRegressionCalibration,
   sortBenchmarkHistory,
 } from './benchmarkProgression';
 
@@ -178,7 +179,8 @@ export function loadProgression(profileId: ProfileId = 'joza'): UserProgression 
     const raw = localStorage.getItem(keys.PROGRESSION);
     if (!raw) return def;
     const parsed = JSON.parse(raw);
-    return {
+    const cleanCalibration = sanitizePushupRegressionCalibration(parsed.pushupRegressionCalibration);
+    const mergedLoaded: UserProgression = {
       ...def,
       ...parsed,
       ...(Array.isArray(parsed.benchmarkHistory)
@@ -191,6 +193,12 @@ export function loadProgression(profileId: ProfileId = 'joza'): UserProgression 
         backInjuryAwareness: true,
       },
     };
+    if (cleanCalibration) {
+      mergedLoaded.pushupRegressionCalibration = cleanCalibration;
+    } else {
+      delete mergedLoaded.pushupRegressionCalibration;
+    }
+    return mergedLoaded;
   } catch {
     return def;
   }
@@ -199,7 +207,14 @@ export function loadProgression(profileId: ProfileId = 'joza'): UserProgression 
 export function saveProgression(progression: UserProgression, profileId: ProfileId = 'joza'): void {
   try {
     const keys = getProfileKeys(profileId);
-    localStorage.setItem(keys.PROGRESSION, JSON.stringify(progression));
+    const cleanCalibration = sanitizePushupRegressionCalibration(progression.pushupRegressionCalibration);
+    const toStore: UserProgression = { ...progression };
+    if (cleanCalibration) {
+      toStore.pushupRegressionCalibration = cleanCalibration;
+    } else {
+      delete toStore.pushupRegressionCalibration;
+    }
+    localStorage.setItem(keys.PROGRESSION, JSON.stringify(toStore));
     triggerBackgroundServerSync(profileId);
   } catch (e) {
     console.error('Failed to save progression:', e);
@@ -597,6 +612,25 @@ export async function syncUserDataWithServer(profileId: ProfileId = 'joza'): Pro
         ...(localProgression.readinessHistory || {}),
       },
       benchmarkHistory: sanitizeBenchmarkHistory(Array.from(benchmarkMap.values())),
+      ...(() => {
+        const localCal = sanitizePushupRegressionCalibration(
+          localProgression.pushupRegressionCalibration
+        );
+        const serverCal = sanitizePushupRegressionCalibration(
+          serverProg.pushupRegressionCalibration
+        );
+        const chosen =
+          localCal && serverCal
+            ? localCal.calibratedAt > serverCal.calibratedAt
+              ? localCal
+              : serverCal.calibratedAt > localCal.calibratedAt
+                ? serverCal
+                : localIsNewer
+                  ? localCal
+                  : serverCal
+            : localCal || serverCal;
+        return chosen ? { pushupRegressionCalibration: chosen } : {};
+      })(),
       equipmentInventory: normalizeUserEquipmentInventory(
         localIsNewer
           ? (localProgression.equipmentInventory ?? serverProg.equipmentInventory)
@@ -615,6 +649,11 @@ export async function syncUserDataWithServer(profileId: ProfileId = 'joza'): Pro
             backInjuryAwareness: true,
           },
     };
+    if (
+      !sanitizePushupRegressionCalibration(rawMergedProg.pushupRegressionCalibration)
+    ) {
+      delete rawMergedProg.pushupRegressionCalibration;
+    }
 
     const currentZagrebDate = getZagrebDateString();
     const mergedProg = reconcileChallengesAndXp(
@@ -646,6 +685,8 @@ export async function syncUserDataWithServer(profileId: ProfileId = 'joza'): Pro
       (mergedProg.currentStreak || 0) !== (serverProg.currentStreak || 0) ||
       Object.keys(mergedProg.readinessHistory || {}).length > Object.keys(serverProg.readinessHistory || {}).length ||
       (mergedProg.benchmarkHistory?.length || 0) > (serverProg.benchmarkHistory?.length || 0) ||
+      JSON.stringify(mergedProg.pushupRegressionCalibration || null) !==
+        JSON.stringify(serverProg.pushupRegressionCalibration || null) ||
       JSON.stringify(mergedProg.challengeState || null) !== JSON.stringify(serverProg.challengeState || null);
 
     if (needsPushToServer) {

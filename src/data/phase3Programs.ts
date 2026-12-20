@@ -4,11 +4,13 @@ import {
   DailyWorkout,
   ExerciseItem,
   MuscleGroupKey,
+  PushupRegressionCalibration,
   WarmupStep,
+  WorkoutLog,
   WorkoutType,
   WorkoutWarmup,
 } from '../types/workout';
-import { computeBenchmarkScaling } from '../utils/benchmarkProgression';
+import { BenchmarkScaling, computeBenchmarkScaling } from '../utils/benchmarkProgression';
 import { enrichWorkoutWithMetadata } from './exerciseCatalog';
 
 /**
@@ -34,6 +36,10 @@ export interface Phase3ProgramBuildContext {
   spineHipExercises: ExerciseItem[];
   calisthenicsLevel: number;
   benchmarkHistory?: BenchmarkResult[];
+  pushupRegressionCalibration?: PushupRegressionCalibration;
+  workoutLogs?: WorkoutLog[];
+  asOfDateKey?: string;
+  precomputedScale?: BenchmarkScaling;
 }
 
 /**
@@ -51,12 +57,27 @@ export interface Phase3ProgramBuildContext {
  * - 100% preservation of existing exercise IDs and `back_jefferson_curl`.
  */
 export function buildPhase3Workouts(ctx: Phase3ProgramBuildContext): DailyWorkout[] {
-  const { spineHipExercises, calisthenicsLevel, benchmarkHistory } = ctx;
-  const pLevel = Math.min(10, Math.max(1, calisthenicsLevel || 1));
-  const scale = computeBenchmarkScaling({
-    calisthenicsLevel: pLevel,
+  const {
+    spineHipExercises,
+    calisthenicsLevel,
     benchmarkHistory,
-  });
+    pushupRegressionCalibration,
+    workoutLogs,
+    asOfDateKey,
+    precomputedScale,
+  } = ctx;
+  const pLevel = Math.min(10, Math.max(1, calisthenicsLevel || 1));
+  const scale =
+    precomputedScale ||
+    computeBenchmarkScaling(
+      {
+        calisthenicsLevel: pLevel,
+        benchmarkHistory,
+        pushupRegressionCalibration,
+      },
+      workoutLogs,
+      asOfDateKey
+    );
 
   // =========================================================================
   // TRENING A – LOWER BODY & POSTERIOR CHAIN (~48 min incl. warm-up & cooldown)
@@ -236,17 +257,48 @@ export function buildPhase3Workouts(ctx: Phase3ProgramBuildContext): DailyWorkou
   // =========================================================================
   // TRENING B – UPPER BODY & BACK BALANCE (~50 min incl. warm-up & cooldown)
   // =========================================================================
+  const isLowIncline = scale.pushupSubZone === 'low_incline';
+  const isLowFloor = scale.pushupSubZone === 'low_floor';
   const pushWorkingReps =
     scale.pushupsSource.sourceQuality !== 'none'
       ? Math.min(15, scale.pushWorkingReps)
       : Math.max(8, Math.min(15, scale.pushWorkingReps));
-  const strengthCPushReps =
-    scale.pushupsSource.sourceQuality !== 'none'
-      ? Math.max(1, Math.min(pushWorkingReps, Math.round(pushWorkingReps * 0.85)))
-      : Math.max(6, Math.round(pushWorkingReps * 0.85));
+  const strengthCPushReps = scale.strengthCPushReps;
   // Pike push-ups (vertikalni potisak) NE smiju se skalirati iz testa horizontalnih sklekova;
   // koriste konzervativnu bazu i stvarnu evidenciju serija iz Exercise Progression Enginea.
   const pikeWorkingReps = 8;
+
+  const strengthBPushName = isLowIncline
+    ? scale.pushVariationName
+    : isLowFloor
+      ? 'Standardni sklekovi na podu'
+      : 'Duboki Sklekovi na Mini Paralettama (Ručkama)';
+  const strengthBPushCroatianName = isLowIncline
+    ? `${scale.pushupVariantLabel} (${pushWorkingReps} pon.)`
+    : isLowFloor
+      ? `Standardni sklekovi na podu (${pushWorkingReps} pon. · submaksimalno)`
+      : 'Duboki sklekovi na ručkama (prsa, ramena & triceps)';
+  const strengthBPushDescription = isLowIncline
+    ? `${scale.pushVariationTip} Postavi dlanove čvrsto na odabranu povišenu površinu u širini ramena, drži ravnu liniju tijela i spuštaj prsa kontrolirano s laktovima pod ~45° bez propadanja donjih leđa.`
+    : isLowFloor
+      ? 'Postavi dlanove ravno na pod u širini ramena (bez ručki i bez deficita). Spuštaj prsa kontrolirano prema podu uz laktove pod ~45° i čvrst trup, pa potisni natrag u puni izbačaj bez propadanja donjih leđa.'
+      : 'Postavi mini parallette u širini malo većoj od ramena. Spuštaj prsa kontrolirano dublje između ručki uz laktove pod ~45° od trupa i zategnut gluteus/trbuh, pa snažno potisni u početni položaj bez propadanja donjih leđa.';
+  const strengthBPushTip = isLowIncline
+    ? 'Povišeni položaj čuva ramena i donja leđa te omogućuje gradnju čiste tehnike u rasponu 8–12 ponavljanja bez dubokog deficita.'
+    : isLowFloor
+      ? 'Standardna varijanta na podu gradi čistu horizontalnu snagu bez dodatnog deficita. Ako zapešća osjete nelagodu, rastereti ih blagim kutem šake ili podigni dlanove na povišenje.'
+      : 'Neutralni hvat na ručkama čuva zapešća, a aktivan trup drži lumbalnu kralježnicu stabilnom. Ako RPE prelazi 8.5, podigni ruke na kauč.';
+  const strengthBPushProgressionNote = isLowIncline
+    ? scale.pushupRegressionStatus === 'calibrated' && scale.activePushupCalibration
+      ? `Kalibrirana povišena varijanta (Benchmark ${scale.pushupsSource.rawValue} max standardnih sklekova → ${scale.pushupVariantLabel})`
+      : `Privremena kalibracijska meta (Benchmark ${scale.pushupsSource.rawValue} · pronađi visinu za 8–12 čistih pon. @ 2–3 RIR)`
+    : isLowFloor
+      ? `Benchmark baza: ${scale.pushupsSource.rawValue} max sklekova (zona 5–10 · standardni sklekovi na podu)`
+      : scale.pushupsSource.sourceQuality !== 'none'
+        ? `Benchmark baza: ${scale.pushupsSource.rawValue} max sklekova${
+            scale.pushupsSource.sourceQuality === 'legacy_unverified' ? ' (stari zapis)' : ''
+          }`
+        : 'Konzervativna baza (bez valjanog benchmarka sklekova)';
 
   const strengthBExercises: ExerciseItem[] = [
     {
@@ -268,26 +320,20 @@ export function buildPhase3Workouts(ctx: Phase3ProgramBuildContext): DailyWorkou
     },
     {
       id: 'upper_deep_pushups_handles',
-      name: 'Duboki Sklekovi na Mini Paralettama (Ručkama)',
-      croatianName: 'Duboki sklekovi na ručkama (prsa, ramena & triceps)',
+      name: strengthBPushName,
+      croatianName: strengthBPushCroatianName,
       sets: 4,
       reps: `${pushWorkingReps} ponavljanja`,
       targetCount: pushWorkingReps,
       tempo: scale.pushTempo,
       restSeconds: 75,
       exerciseRole: 'main',
-      targetRpeRange: 'RPE 7.5–8.5 (2 RIR)',
-      description:
-        'Postavi mini parallette u širini malo većoj od ramena. Spuštaj prsa kontrolirano dublje između ručki uz laktove pod ~45° od trupa i zategnut gluteus/trbuh, pa snažno potisni u početni položaj bez propadanja donjih leđa.',
-      backFriendlyTip:
-        'Neutralni hvat na ručkama čuva zapešća, a aktivan trup drži lumbalnu kralježnicu stabilnom. Ako RPE prelazi 8.5, podigni ruke na kauč.',
+      targetRpeRange: isLowIncline ? 'RPE 7–8 (2–3 RIR)' : 'RPE 7.5–8.5 (2 RIR)',
+      description: strengthBPushDescription,
+      backFriendlyTip: strengthBPushTip,
       targetMuscles: ['Prsni mišići', 'Prednje rame', 'Triceps', 'Trup'],
-      progressionNote:
-        scale.pushupsSource.sourceQuality !== 'none'
-          ? `Benchmark baza: ${scale.pushupsSource.rawValue} max sklekova${
-              scale.pushupsSource.sourceQuality === 'legacy_unverified' ? ' (stari zapis)' : ''
-            }`
-          : 'Konzervativna baza (bez valjanog benchmarka sklekova)',
+      progressionNote: strengthBPushProgressionNote,
+      ...(scale.pushLoadMetadata ? { defaultLoadMetadata: scale.pushLoadMetadata } : {}),
     },
     {
       id: 'band_split_stance_row',
@@ -425,10 +471,14 @@ export function buildPhase3Workouts(ctx: Phase3ProgramBuildContext): DailyWorkou
       'anti_extension',
     ] as BalanceCategory[],
     muscleGroups: ['upper_back', 'chest', 'shoulders', 'arms', 'core'] as MuscleGroupKey[],
-    description:
-      'Drugi glavni trening snage u Rolling Queue sustavu. Kreće stvarnim koncentričnim povlačenjem (Sjedeće i Jednoručno veslanje elastičnom trakom bez sidrišta) u ravnoteži s dubokim sklekovima na ručkama i Pike potiskom, uz dodatak kontrole lopatica, bicepsa, tricepsa i Dead Buga. Napomena: vertikalno povlačenje ostaje realno ograničeno do dodavanja šipke/karika/sidrišta.',
-    dadTip:
-      'Sve vježbe rade s opremom koju stvarno imaš (ručke, otvorena traka, ručnik, kauč, strunjača). Može se podijeliti u blok glavnih vježbi i blok za ruke/stabilizaciju.',
+    description: isLowIncline
+      ? 'Drugi glavni trening snage u Rolling Queue sustavu. Kreće stvarnim koncentričnim povlačenjem (Sjedeće i Jednoručno veslanje elastičnom trakom bez sidrišta) u ravnoteži s individualno kalibriranim povišenim sklekovima i Pike potiskom, uz dodatak kontrole lopatica, bicepsa, tricepsa i Dead Buga. Napomena: vertikalno povlačenje ostaje realno ograničeno do dodavanja šipke/karika/sidrišta.'
+      : isLowFloor
+        ? 'Drugi glavni trening snage u Rolling Queue sustavu. Kreće stvarnim koncentričnim povlačenjem (Sjedeće i Jednoručno veslanje elastičnom trakom bez sidrišta) u ravnoteži sa standardnim sklekovima na podu i Pike potiskom, uz dodatak kontrole lopatica, bicepsa, tricepsa i Dead Buga. Napomena: vertikalno povlačenje ostaje realno ograničeno do dodavanja šipke/karika/sidrišta.'
+        : 'Drugi glavni trening snage u Rolling Queue sustavu. Kreće stvarnim koncentričnim povlačenjem (Sjedeće i Jednoručno veslanje elastičnom trakom bez sidrišta) u ravnoteži s dubokim sklekovima na ručkama i Pike potiskom, uz dodatak kontrole lopatica, bicepsa, tricepsa i Dead Buga. Napomena: vertikalno povlačenje ostaje realno ograničeno do dodavanja šipke/karika/sidrišta.',
+    dadTip: isLowIncline || isLowFloor
+      ? 'Sve vježbe rade s opremom koju stvarno imaš (otvorena traka, ručnik, kauč, strunjača). Može se podijeliti u blok glavnih vježbi i blok za ruke/stabilizaciju.'
+      : 'Sve vježbe rade s opremom koju stvarno imaš (ručke, otvorena traka, ručnik, kauč, strunjača). Može se podijeliti u blok glavnih vježbi i blok za ruke/stabilizaciju.',
     exercises: strengthBExercises,
     cooldownSteps: strengthBCooldown,
     microExercises: [
@@ -488,8 +538,16 @@ export function buildPhase3Workouts(ctx: Phase3ProgramBuildContext): DailyWorkou
     },
     {
       id: 'upper_deep_pushups_handles',
-      name: 'Kontrolirani Sklekovi na Ručkama s 1s pauzom na dnu',
-      croatianName: 'Tempo sklekovi na ručkama (1s pauza u dnu)',
+      name: isLowIncline
+        ? `Kontrolirani ${scale.pushupVariantLabel} s 1s pauzom na dnu`
+        : isLowFloor
+          ? 'Kontrolirani standardni sklekovi na podu s 1s pauzom na dnu'
+          : 'Kontrolirani Sklekovi na Ručkama s 1s pauzom na dnu',
+      croatianName: isLowIncline
+        ? `Tempo ${scale.pushupVariantLabel} (1s pauza · ${strengthCPushReps} pon.)`
+        : isLowFloor
+          ? `Tempo standardni sklekovi na podu (1s pauza · ${strengthCPushReps} pon.)`
+          : 'Tempo sklekovi na ručkama (1s pauza u dnu)',
       sets: 3,
       reps: `${strengthCPushReps} ponavljanja`,
       targetCount: strengthCPushReps,
@@ -497,11 +555,16 @@ export function buildPhase3Workouts(ctx: Phase3ProgramBuildContext): DailyWorkou
       restSeconds: 60,
       exerciseRole: 'main',
       targetRpeRange: 'RPE 7–7.5 (2–3 RIR)',
-      description:
-        'Izvodi sklekove na mini paralettama u strogo kontroliranom tempu s kratkom pauzom u donjoj točki. Fokus je na kvaliteti pokreta, stabilnim lopaticama i čvrstom trupu umjesto maksimalnog umora.',
+      description: isLowIncline
+        ? `Izvodi ${scale.pushupVariantLabel.toLowerCase()} u strogo kontroliranom tempu s 1s pauzom na dnu. Fokus je na kvaliteti pokreta, stabilnim lopaticama i čvrstom trupu (bez ručki i deficita).`
+        : isLowFloor
+          ? 'Izvodi standardne sklekove na podu u strogo kontroliranom tempu s kratkom pauzom u donjoj točki (bez ručki i bez deficita). Fokus je na kvaliteti pokreta, stabilnim lopaticama i čvrstom trupu.'
+          : 'Izvodi sklekove na mini paralettama u strogo kontroliranom tempu s kratkom pauzom u donjoj točki. Fokus je na kvaliteti pokreta, stabilnim lopaticama i čvrstom trupu umjesto maksimalnog umora.',
       backFriendlyTip:
         'Pauza na dnu uklanja zamah i drži zglobove ramena i lumbalnu kralježnicu pod potpunom kontrolom.',
       targetMuscles: ['Prsa', 'Triceps', 'Prednje rame', 'Trup'],
+      progressionNote: strengthBPushProgressionNote,
+      ...(scale.pushLoadMetadata ? { defaultLoadMetadata: scale.pushLoadMetadata } : {}),
     },
     {
       id: 'legs_marching_glute_bridge',
@@ -607,8 +670,11 @@ export function buildPhase3Workouts(ctx: Phase3ProgramBuildContext): DailyWorkou
       'conditioning_intervals',
     ] as BalanceCategory[],
     muscleGroups: ['quads', 'glutes_hams', 'upper_back', 'chest', 'core', 'cardio'] as MuscleGroupKey[],
-    description:
-      'Treći osnovni trening snage u Rolling Queue sustavu. Namjenski popunjava praznine između A i B: povezuje prilagođeni split čučanj, hip-hinge veslanje trakom, tempo sklekove na ručkama, unilateralni Marching Glute Bridge, Crab Reach koordinaciju, Bird Dog i kratki 2-minutni niskoudarni kondicijski finiš.',
+    description: isLowIncline
+      ? 'Treći osnovni trening snage u Rolling Queue sustavu. Namjenski popunjava praznine između A i B: povezuje prilagođeni split čučanj, hip-hinge veslanje trakom, tempo povišene sklekove, unilateralni Marching Glute Bridge, Crab Reach koordinaciju, Bird Dog i kratki 2-minutni niskoudarni kondicijski finiš.'
+      : isLowFloor
+        ? 'Treći osnovni trening snage u Rolling Queue sustavu. Namjenski popunjava praznine između A i B: povezuje prilagođeni split čučanj, hip-hinge veslanje trakom, tempo standardne sklekove na podu, unilateralni Marching Glute Bridge, Crab Reach koordinaciju, Bird Dog i kratki 2-minutni niskoudarni kondicijski finiš.'
+        : 'Treći osnovni trening snage u Rolling Queue sustavu. Namjenski popunjava praznine između A i B: povezuje prilagođeni split čučanj, hip-hinge veslanje trakom, tempo sklekove na ručkama, unilateralni Marching Glute Bridge, Crab Reach koordinaciju, Bird Dog i kratki 2-minutni niskoudarni kondicijski finiš.',
     dadTip:
       'Odličan cjeloviti trening koji zatvara tjedni ciklus A → B → C i pokriva snagu, koordinaciju i kratki kardio poticaj.',
     exercises: strengthCExercises,

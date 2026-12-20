@@ -1,0 +1,339 @@
+import React, { useEffect, useState } from 'react';
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronUp, SlidersHorizontal } from 'lucide-react';
+import {
+  InclineHeightPreset,
+  PushupRegressionCalibration,
+} from '../types/workout';
+import {
+  BenchmarkScaling,
+  formatInclineCalibrationSurfaceHr,
+  INCLINE_HEIGHT_PRESET_LABELS_HR,
+  INCLINE_HEIGHT_PRESETS,
+  validatePushupRegressionCalibration,
+} from '../utils/benchmarkProgression';
+
+export interface PushupCalibrationCardProps {
+  scaling: BenchmarkScaling;
+  todayDateKey: string;
+  onSaveCalibration: (calibration: PushupRegressionCalibration) => void;
+  /** Optional default expanded state for the calibration form. */
+  defaultExpanded?: boolean;
+}
+
+const CALIBRATION_RIR_OPTIONS = [0, 1, 2, 3, 4, 5, 6] as const;
+
+const QUALITY_OPTIONS: Array<{
+  value: 'clean' | 'solid' | 'compromised';
+  labelHr: string;
+}> = [
+  { value: 'clean', labelHr: 'Čista tehnika' },
+  { value: 'solid', labelHr: 'Solidna tehnika' },
+  { value: 'compromised', labelHr: 'Kompromitirana' },
+];
+
+export const PushupCalibrationCard: React.FC<PushupCalibrationCardProps> = ({
+  scaling,
+  todayDateKey,
+  onSaveCalibration,
+  defaultExpanded,
+}) => {
+  const status = scaling.pushupRegressionStatus;
+  const activeCal = scaling.activePushupCalibration;
+  const staleCal = scaling.stalePushupCalibration;
+  const seedCal = activeCal || staleCal;
+
+  const isFormInitiallyOpen =
+    defaultExpanded !== undefined ? defaultExpanded : status !== 'calibrated';
+
+  const [isExpanded, setIsExpanded] = useState<boolean>(isFormInitiallyOpen);
+  const [heightPreset, setHeightPreset] = useState<InclineHeightPreset>(
+    seedCal?.heightPreset ?? 'counter_table'
+  );
+  const [heightCmText, setHeightCmText] = useState<string>(
+    seedCal?.heightCm !== undefined ? String(seedCal.heightCm) : ''
+  );
+  const [surfaceLabel, setSurfaceLabel] = useState<string>(seedCal?.surfaceLabel ?? '');
+  const [repsText, setRepsText] = useState<string>(
+    activeCal ? String(activeCal.calibratedWorkingReps) : ''
+  );
+  const [rir, setRir] = useState<number | null>(activeCal ? activeCal.calibratedRir : null);
+  const [executionQuality, setExecutionQuality] = useState<'clean' | 'solid' | 'compromised'>(
+    activeCal ? activeCal.executionQuality : 'clean'
+  );
+  const [hadExercisePain, setHadExercisePain] = useState<boolean>(false);
+  const [errorHr, setErrorHr] = useState<string | null>(null);
+  const [savedNotice, setSavedNotice] = useState<boolean>(false);
+
+  useEffect(() => {
+    setIsExpanded(defaultExpanded !== undefined ? defaultExpanded : status !== 'calibrated');
+    setErrorHr(null);
+  }, [status, defaultExpanded, scaling.pushupsSource.sourceDateKey, scaling.pushupsSource.rawValue]);
+
+  if (scaling.pushupSubZone !== 'low_incline') {
+    return null;
+  }
+
+  const benchmarkDateKey = scaling.pushupsSource.sourceDateKey || todayDateKey;
+  const benchmarkMaxPushups = scaling.pushupsSource.rawValue ?? scaling.effectiveMaxPushups;
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorHr(null);
+    setSavedNotice(false);
+
+    const parsedReps = repsText.trim() === '' ? Number.NaN : Number.parseInt(repsText.trim(), 10);
+    const parsedHeightCm =
+      heightCmText.trim() === '' ? undefined : Number.parseInt(heightCmText.trim(), 10);
+
+    const validation = validatePushupRegressionCalibration({
+      variant: 'incline_pushup',
+      heightPreset,
+      ...(parsedHeightCm !== undefined ? { heightCm: parsedHeightCm } : {}),
+      ...(surfaceLabel.trim() ? { surfaceLabel: surfaceLabel.trim() } : {}),
+      calibratedWorkingReps: parsedReps,
+      calibratedRir: rir ?? Number.NaN,
+      executionQuality,
+      hadExercisePain,
+      calibratedAt: todayDateKey,
+      benchmarkDateKey,
+      benchmarkMaxPushups,
+    });
+
+    if (!validation.valid || !validation.calibration) {
+      setErrorHr(validation.errorHr || 'Kalibracija nije valjana.');
+      return;
+    }
+
+    onSaveCalibration(validation.calibration);
+    setSavedNotice(true);
+    setIsExpanded(false);
+  };
+
+  return (
+    <div
+      data-testid="pushup-calibration-card"
+      data-calibration-status={status}
+      className={`rounded-2xl border p-4 space-y-3 ${
+        status === 'calibrated'
+          ? 'bg-emerald-950/20 border-emerald-500/35'
+          : 'bg-amber-950/25 border-amber-500/40'
+      }`}
+    >
+      <div className="flex items-start justify-between gap-3">
+        <div className="space-y-1 min-w-0">
+          <div className="flex items-center gap-2 flex-wrap">
+            {status === 'calibrated' ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            ) : (
+              <SlidersHorizontal className="w-4 h-4 text-amber-400 shrink-0" />
+            )}
+            <h4 className="text-xs font-extrabold uppercase tracking-wider text-white">
+              {status === 'calibrated'
+                ? 'Kalibrirana povišena varijanta (Zona 1–4)'
+                : status === 'reconfirmation_needed'
+                  ? 'Potrebna ponovna potvrda povišenja (Zona 1–4)'
+                  : 'Individualna kalibracija povišenih sklekova (Zona 1–4)'}
+            </h4>
+          </div>
+
+          {status === 'calibrated' && activeCal ? (
+            <p className="text-xs text-emerald-200/90 leading-relaxed">
+              Aktivna površina:{' '}
+              <strong className="text-white">{formatInclineCalibrationSurfaceHr(activeCal)}</strong> ·{' '}
+              <span className="font-mono font-bold">
+                {activeCal.calibratedWorkingReps} pon. @ {activeCal.calibratedRir} RIR
+              </span>{' '}
+              ({activeCal.executionQuality === 'clean' ? 'čista' : 'solidna'} tehnika · {activeCal.calibratedAt}).
+            </p>
+          ) : (
+            <p className="text-xs text-amber-200/90 leading-relaxed">
+              {status === 'reconfirmation_needed' && scaling.pushupReconfirmationReasonHr
+                ? scaling.pushupReconfirmationReasonHr
+                : 'Privremeno stanje prije kalibracije: pronađi stabilnu povišenu površinu na kojoj možeš izvesti 8–12 tehnički čistih ponavljanja uz 2–3 RIR bez boli. Standardni sklek na podu ostaje jedina benchmark mjera.'}
+            </p>
+          )}
+
+          {status === 'reconfirmation_needed' && staleCal && (
+            <p className="text-[11px] text-slate-400">
+              Prethodna površina ({staleCal.calibratedAt}):{' '}
+              <span className="text-slate-300 font-semibold">
+                {formatInclineCalibrationSurfaceHr(staleCal)} ({staleCal.calibratedWorkingReps} pon. @{' '}
+                {staleCal.calibratedRir} RIR)
+              </span>
+            </p>
+          )}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setIsExpanded(prev => !prev)}
+          className="px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 hover:border-slate-500 text-[11px] font-bold text-slate-200 inline-flex items-center gap-1 shrink-0 cursor-pointer"
+        >
+          <span>{isExpanded ? 'Sakrij' : status === 'calibrated' ? 'Promijeni' : 'Kalibriraj'}</span>
+          {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+        </button>
+      </div>
+
+      {savedNotice && (
+        <div className="text-xs text-emerald-300 bg-emerald-950/40 border border-emerald-500/35 rounded-xl px-3 py-2 font-semibold">
+          Kalibracija spremljena! Radne serije i Dnevni izazov sada prate tvoju potvrđenu povišenu varijantu.
+        </div>
+      )}
+
+      {isExpanded && (
+        <form onSubmit={handleSubmit} className="space-y-3 pt-2 border-t border-slate-800/80">
+          {/* Height preset */}
+          <div className="space-y-1.5">
+            <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400 block">
+              1. Odaberi povišenu površinu
+            </label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+              {INCLINE_HEIGHT_PRESETS.map(preset => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => setHeightPreset(preset)}
+                  className={`px-3 py-2 rounded-xl text-xs font-semibold text-left border transition-colors cursor-pointer ${
+                    heightPreset === preset
+                      ? 'bg-emerald-500/20 border-emerald-400/60 text-white'
+                      : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600'
+                  }`}
+                >
+                  {INCLINE_HEIGHT_PRESET_LABELS_HR[preset]}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Optional cm + custom surface label */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label className="text-[11px] font-bold text-slate-400 block mb-1">
+                Visina u cm (opcionalno, 10–180 cm)
+              </label>
+              <input
+                type="number"
+                inputMode="numeric"
+                min={10}
+                max={180}
+                placeholder="npr. 85"
+                value={heightCmText}
+                onChange={e => setHeightCmText(e.target.value.replace(/[^\d]/g, ''))}
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 focus:border-emerald-400 outline-none text-xs text-white font-mono"
+              />
+            </div>
+
+            <div>
+              <label className="text-[11px] font-bold text-slate-400 block mb-1">
+                Naziv površine {heightPreset === 'custom' ? '(obavezno)' : '(opcionalno)'}
+              </label>
+              <input
+                type="text"
+                maxLength={60}
+                placeholder="npr. Kuhinjski otok / stabilni stol"
+                value={surfaceLabel}
+                onChange={e => setSurfaceLabel(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 focus:border-emerald-400 outline-none text-xs text-white"
+              />
+            </div>
+          </div>
+
+          {/* Reps + RIR */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label className="text-[11px] font-bold text-slate-400 block mb-1">
+                2. Broj čistih ponavljanja (cilj 8–12)
+              </label>
+              <input
+                type="number"
+                inputMode="numeric"
+                min={1}
+                max={30}
+                placeholder="8–12"
+                value={repsText}
+                onChange={e => setRepsText(e.target.value.replace(/[^\d]/g, ''))}
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 focus:border-emerald-400 outline-none text-xs text-white font-mono font-bold"
+              />
+            </div>
+
+            <div>
+              <label className="text-[11px] font-bold text-slate-400 block mb-1">
+                3. Rezerva ponavljanja – RIR (cilj 2–3)
+              </label>
+              <div className="flex flex-wrap gap-1">
+                {CALIBRATION_RIR_OPTIONS.map(val => (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => setRir(val)}
+                    className={`w-8 h-8 rounded-lg text-xs font-mono font-bold border cursor-pointer ${
+                      rir === val
+                        ? 'bg-emerald-500/25 border-emerald-400 text-white'
+                        : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {val}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Execution Quality */}
+          <div className="space-y-1.5">
+            <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400 block">
+              4. Kvaliteta izvedbe (obavezna provjera)
+            </label>
+            <div className="grid grid-cols-3 gap-1.5">
+              {QUALITY_OPTIONS.map(opt => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => setExecutionQuality(opt.value)}
+                  className={`px-2.5 py-2 rounded-xl text-[11px] font-bold border cursor-pointer transition-colors ${
+                    executionQuality === opt.value
+                      ? opt.value === 'compromised'
+                        ? 'bg-rose-500/25 border-rose-400 text-rose-100'
+                        : 'bg-emerald-500/20 border-emerald-400 text-white'
+                      : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {opt.labelHr}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Pain check */}
+          <label className="flex items-center gap-2.5 text-xs text-slate-200 cursor-pointer bg-slate-950/70 border border-slate-800 rounded-xl px-3 py-2">
+            <input
+              type="checkbox"
+              checked={hadExercisePain}
+              onChange={e => setHadExercisePain(e.target.checked)}
+              className="w-4 h-4 rounded accent-rose-500 cursor-pointer"
+            />
+            <span>Osjetio sam bol tijekom izvođenja ove povišene varijante</span>
+          </label>
+
+          {errorHr && (
+            <div
+              data-testid="pushup-calibration-error"
+              className="flex items-start gap-2 text-xs text-rose-200 bg-rose-950/40 border border-rose-500/40 rounded-xl px-3 py-2.5 leading-relaxed"
+            >
+              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+              <span>{errorHr}</span>
+            </div>
+          )}
+
+          <button
+            type="submit"
+            data-testid="pushup-calibration-save-btn"
+            className="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs transition-colors cursor-pointer"
+          >
+            Potvrdi i spremi kalibraciju povišenih sklekova
+          </button>
+        </form>
+      )}
+    </div>
+  );
+};

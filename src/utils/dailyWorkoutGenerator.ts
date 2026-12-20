@@ -173,7 +173,7 @@ export function getAdaptiveDailyPlan(
   const effectiveLevel = readiness?.level ?? readinessLevel;
   const backStatus = getDaysSinceLastBackWorkout(dateStr, workoutLogs);
   const benchmarkStatus = getBenchmarkScheduleStatus(dateStr, progression, effectiveLevel);
-  const database = getWorkoutDatabase(progression);
+  const database = getWorkoutDatabase(progression, workoutLogs, dateStr);
 
   const recommendation = computeAdaptiveRecommendation({
     dateKey: dateStr,
@@ -257,7 +257,7 @@ export function generateWorkoutForDate(
   workoutLogs: WorkoutLog[],
   todayReadinessLevel?: ReadinessLevel
 ): DailyWorkout {
-  const database = getWorkoutDatabase(progression);
+  const database = getWorkoutDatabase(progression, workoutLogs, targetDateStr);
   const completedLog = workoutLogs.find(
     l => l.dateKey === targetDateStr && l.status === 'completed'
   );

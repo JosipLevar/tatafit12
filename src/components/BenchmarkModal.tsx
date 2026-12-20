@@ -9,6 +9,7 @@ import {
   BodySide,
   ExercisePainEvent,
   PainOnset,
+  PushupRegressionCalibration,
   UserProgression,
 } from '../types/workout';
 import {
@@ -19,6 +20,7 @@ import {
   BENCHMARK_TEST_IDS,
   BENCHMARK_TEST_META,
   BENCHMARK_TEST_QUALITIES,
+  computeBenchmarkScaling,
   formatBenchmarkValue,
   getBenchmarkForDate,
   getBenchmarkTestValue,
@@ -29,6 +31,7 @@ import {
   resolveQualityWithStopReason,
   sortBenchmarkHistory,
 } from '../utils/benchmarkProgression';
+import { PushupCalibrationCard } from './PushupCalibrationCard';
 import {
   BODY_LOCATION_OPTIONS,
   BODY_SIDE_OPTIONS,
@@ -266,6 +269,7 @@ interface BenchmarkModalProps {
   confirmedTodayValues?: Partial<Record<BenchmarkTestId, number>>;
   targetDateKey?: string;
   onSaveBenchmarkResult: (result: BenchmarkResult) => void;
+  onSavePushupCalibration?: (calibration: PushupRegressionCalibration) => void;
 }
 
 const TEST_ICONS: Record<BenchmarkTestId, React.ReactNode> = {
@@ -282,6 +286,7 @@ export const BenchmarkModal: React.FC<BenchmarkModalProps> = ({
   confirmedTodayValues,
   targetDateKey,
   onSaveBenchmarkResult,
+  onSavePushupCalibration,
 }) => {
   const effectiveDateKey = targetDateKey || getZagrebDateString();
   const isRetroactive = effectiveDateKey !== getZagrebDateString();
@@ -294,10 +299,14 @@ export const BenchmarkModal: React.FC<BenchmarkModalProps> = ({
     })
   );
   const [showProtocol, setShowProtocol] = useState(false);
+  const [postSaveLowPushupResult, setPostSaveLowPushupResult] = useState<BenchmarkResult | null>(
+    null
+  );
 
   // Reinitialize cleanly whenever the modal opens or targetDateKey changes
   useEffect(() => {
     if (!isOpen) return;
+    setPostSaveLowPushupResult(null);
     setDraft(
       buildInitialBenchmarkDraft({
         history: progression.benchmarkHistory,
@@ -410,8 +419,32 @@ export const BenchmarkModal: React.FC<BenchmarkModalProps> = ({
     e.preventDefault();
     if (!canSave) return;
     onSaveBenchmarkResult(previewResult);
+    const pushupsValidInLowIncline =
+      Boolean(onSavePushupCalibration) &&
+      getEffectiveBenchmarkTestQuality(previewResult, 'bench_max_pushups') === 'valid' &&
+      typeof previewResult.maxPushups === 'number' &&
+      previewResult.maxPushups >= 1 &&
+      previewResult.maxPushups <= 4;
+    if (pushupsValidInLowIncline) {
+      setPostSaveLowPushupResult(previewResult);
+      return;
+    }
     onClose();
   };
+
+  const postSaveScaling = useMemo(() => {
+    if (!postSaveLowPushupResult) return null;
+    const mergedHistory = [
+      ...(progression.benchmarkHistory || []).filter(
+        b => b.dateKey !== postSaveLowPushupResult.dateKey
+      ),
+      postSaveLowPushupResult,
+    ];
+    return computeBenchmarkScaling({
+      ...progression,
+      benchmarkHistory: mergedHistory,
+    });
+  }, [postSaveLowPushupResult, progression]);
 
   const validCount = BENCHMARK_TEST_IDS.filter(
     id => getEffectiveBenchmarkTestQuality(previewResult, id) === 'valid'
@@ -459,6 +492,39 @@ export const BenchmarkModal: React.FC<BenchmarkModalProps> = ({
           </button>
         </div>
 
+        {postSaveLowPushupResult && postSaveScaling && onSavePushupCalibration ? (
+          <div className="p-5 sm:p-6 space-y-4 max-h-[78vh] overflow-y-auto">
+            <div className="bg-emerald-950/30 border border-emerald-500/35 rounded-2xl p-4 space-y-1">
+              <p className="text-sm font-extrabold text-emerald-300">
+                Benchmark spremljen ({formatZagrebDateNice(postSaveLowPushupResult.dateKey)})
+              </p>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                Izmjereni maksimum standardnih sklekova je{' '}
+                <strong className="text-white">{postSaveLowPushupResult.maxPushups}</strong> (zona
+                1–4). Za siguran trening bez dubokih ručki sada možeš odmah kalibrirati visinu
+                povišenih sklekova ili zatvoriti prozor i kalibrirati kasnije.
+              </p>
+            </div>
+
+            <PushupCalibrationCard
+              scaling={postSaveScaling}
+              todayDateKey={getZagrebDateString()}
+              defaultExpanded={true}
+              onSaveCalibration={cal => {
+                onSavePushupCalibration(cal);
+                onClose();
+              }}
+            />
+
+            <button
+              type="button"
+              onClick={onClose}
+              className="w-full py-3 rounded-2xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs cursor-pointer transition-colors"
+            >
+              Zatvori (kalibrirat ću kasnije)
+            </button>
+          </div>
+        ) : (
         <form onSubmit={handleSave} className="p-5 sm:p-6 space-y-5 max-h-[78vh] overflow-y-auto">
           {/* Standardized Protocol Guidance (collapsible) */}
           <div className="bg-slate-950/90 border border-slate-800 rounded-2xl overflow-hidden">
@@ -865,6 +931,7 @@ export const BenchmarkModal: React.FC<BenchmarkModalProps> = ({
             </span>
           </button>
         </form>
+        )}
       </div>
     </div>
   );

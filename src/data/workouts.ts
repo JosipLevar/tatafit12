@@ -4,7 +4,9 @@ import {
   EquipmentId,
   ExerciseItem,
   MuscleGroupKey,
+  PushupRegressionCalibration,
   TataWorkoutMode,
+  WorkoutLog,
   WorkoutType,
   WorkoutWarmup,
 } from '../types/workout';
@@ -404,31 +406,43 @@ export const BENCHMARK_WORKOUT_TEMPLATE: DailyWorkout = enrichWorkoutWithMetadat
  * Dinamička baza treninga s Benchmark skaliranjem (vidljiva progresija iz mjeseca u mjesec),
  * čistim podjelama mišićnih skupina (bez opreme: samo strunjača, yoga blokovi, ručke za sklekove, ručnik, zid i kauč).
  */
-export function getWorkoutDatabase(progression: {
-  calisthenicsLevel: number;
-  runningDistanceKm: number;
-  cardioEngineLevel: number;
-  challengePushups: number;
-  walkingStepsTarget: number;
-  coreChallengeReps: number;
-  squatsChallengeReps?: number;
-  shadowBoxingLevel: number;
-  bjjFlowLevel: number;
-  animalFlowLevel: number;
-  benchmarkHistory?: BenchmarkResult[];
-}): DailyWorkout[] {
-  const scale = computeBenchmarkScaling({
-    calisthenicsLevel: progression.calisthenicsLevel,
-    benchmarkHistory: progression.benchmarkHistory,
-    animalFlowLevel: progression.animalFlowLevel,
-    shadowBoxingLevel: progression.shadowBoxingLevel,
-  });
+export function getWorkoutDatabase(
+  progression: {
+    calisthenicsLevel: number;
+    runningDistanceKm: number;
+    cardioEngineLevel: number;
+    challengePushups: number;
+    walkingStepsTarget: number;
+    coreChallengeReps: number;
+    squatsChallengeReps?: number;
+    shadowBoxingLevel: number;
+    bjjFlowLevel: number;
+    animalFlowLevel: number;
+    benchmarkHistory?: BenchmarkResult[];
+    pushupRegressionCalibration?: PushupRegressionCalibration;
+  },
+  workoutLogs: WorkoutLog[] = [],
+  asOfDateKey?: string
+): DailyWorkout[] {
+  const scale = computeBenchmarkScaling(
+    {
+      calisthenicsLevel: progression.calisthenicsLevel,
+      benchmarkHistory: progression.benchmarkHistory,
+      pushupRegressionCalibration: progression.pushupRegressionCalibration,
+      challengePushups: progression.challengePushups,
+      animalFlowLevel: progression.animalFlowLevel,
+      shadowBoxingLevel: progression.shadowBoxingLevel,
+    },
+    workoutLogs,
+    asOfDateKey
+  );
 
   const pLevel = progression.calisthenicsLevel || 2;
-  const pushupChallengeCount =
-    scale.pushupsSource.sourceQuality !== 'none'
-      ? scale.pushupChallengeDailyTarget
-      : progression.challengePushups || 100;
+  const isLowIncline = scale.pushupSubZone === 'low_incline';
+  const isLowFloor = scale.pushupSubZone === 'low_floor';
+  const isLowPushupZone = isLowIncline || isLowFloor;
+  const challengePlan = scale.pushupChallengePlan;
+  const pushupChallengeCount = challengePlan.dailyTarget;
   const stepsTarget = progression.walkingStepsTarget || 10000;
   const coreReps = progression.coreChallengeReps || 100;
   const sbLevel = progression.shadowBoxingLevel || 1;
@@ -465,27 +479,45 @@ export function getWorkoutDatabase(progression: {
   };
 
   // --- NOVI TRENING 1: GORNJI DIO TIJELA (PRSA, RAMENA, BICEPS & TRICEPS — BEZ NOGU!) ---
-  const pushBenchNote =
-    scale.pushupsSource.sourceQuality !== 'none'
-      ? `Skalirano ~55% od max ${scale.pushupsSource.rawValue} sklekova${
-          scale.pushupsSource.sourceQuality === 'legacy_unverified' ? ' (stari zapis)' : ''
-        }`
-      : 'Konzervativna baza (bez valjanog benchmarka sklekova)';
+  const pushBenchNote = isLowIncline
+    ? scale.pushupRegressionStatus === 'calibrated' && scale.activePushupCalibration
+      ? `Kalibrirano: ${scale.pushupVariantLabel} (Benchmark ${scale.pushupsSource.rawValue} max standardnih sklekova)`
+      : `Privremena kalibracijska meta (Benchmark ${scale.pushupsSource.rawValue} · cilj 8–12 čistih pon. @ 2–3 RIR)`
+    : isLowFloor
+      ? `Submaksimalno (~60%) od max ${scale.pushupsSource.rawValue} standardnih sklekova na podu`
+      : scale.pushupsSource.sourceQuality !== 'none'
+        ? `Skalirano ~55% od max ${scale.pushupsSource.rawValue} sklekova${
+            scale.pushupsSource.sourceQuality === 'legacy_unverified' ? ' (stari zapis)' : ''
+          }`
+        : 'Konzervativna baza (bez valjanog benchmarka sklekova)';
 
   const upperBodyExercises: ExerciseItem[] = [
     {
       id: 'upper_deep_pushups_handles',
       name: scale.pushVariationName,
-      croatianName: `Duboki sklekovi na ručkama (${scale.pushWorkingReps} ponavljanja)`,
+      croatianName: isLowIncline
+        ? `${scale.pushupVariantLabel} (${scale.pushWorkingReps} pon.)`
+        : isLowFloor
+          ? `Standardni sklekovi na podu (${scale.pushWorkingReps} pon.)`
+          : `Duboki sklekovi na ručkama (${scale.pushWorkingReps} ponavljanja)`,
       sets: 3,
       reps: `${scale.pushWorkingReps} ponavljanja`,
       targetCount: scale.pushWorkingReps,
       tempo: scale.pushTempo,
       restSeconds: 60,
-      description: `${scale.pushVariationTip} Postavi ručke za sklekove u širini ramena na yoga strunjaču. Spuštaj prsa duboko između ručki uz laktove pod ~45° i snažno potisni gore bez propadanja kukova.`,
-      backFriendlyTip: 'Ručke drže zapešća neutralnima, a čvrst gluteus i trbuh čuvaju lumbalnu kralježnicu bez opterećenja nogu.',
+      description: isLowIncline
+        ? `${scale.pushVariationTip} Ruke postavi stabilno na povišenu površinu u širini ramena, spuštaj prsa kontrolirano s laktovima pod ~45° i čvrstim trupom bez propadanja kukova.`
+        : isLowFloor
+          ? `${scale.pushVariationTip} Dlanovi ravno na podu u širini ramena (bez ručki i bez deficita). Spuštaj prsa kontrolirano uz laktove pod ~45° i zategnut trup.`
+          : `${scale.pushVariationTip} Postavi ručke za sklekove u širini ramena na yoga strunjaču. Spuštaj prsa duboko između ručki uz laktove pod ~45° i snažno potisni gore bez propadanja kukova.`,
+      backFriendlyTip: isLowIncline
+        ? 'Povišeni položaj čuva ramena, zapešća i lumbalnu kralježnicu dok gradiš čistu bazu potiska bez dodatnog deficita.'
+        : isLowFloor
+          ? 'Standardni sklek na podu gradi stabilnost trupa i čistu snagu prsa/ramena bez dodatnog deficita.'
+          : 'Ručke drže zapešća neutralnima, a čvrst gluteus i trbuh čuvaju lumbalnu kralježnicu bez opterećenja nogu.',
       targetMuscles: ['Prsni mišići', 'Prednje rame', 'Triceps'],
       progressionNote: pushBenchNote,
+      ...(scale.pushLoadMetadata ? { defaultLoadMetadata: scale.pushLoadMetadata } : {}),
     },
     {
       id: 'upper_towel_biceps_curl',
@@ -515,14 +547,18 @@ export function getWorkoutDatabase(progression: {
     },
     {
       id: 'upper_triceps_dips_couch',
-      name: 'Triceps Propadanja na kauču ili Uski sklekovi na ručkama',
+      name: isLowPushupZone
+        ? 'Triceps Propadanja na kauču'
+        : 'Triceps Propadanja na kauču ili Uski sklekovi na ručkama',
       croatianName: 'Triceps propadanja na rubu kauča (10 ponavljanja)',
       sets: 3,
       reps: '10 ponavljanja',
       targetCount: 10,
       tempo: '2s spuštanje, 1s snažno ispružanje laktova',
       restSeconds: 50,
-      description: 'Osloni dlanove na čvrsti rub kauča/stolca, prsa ponosno otvorena, ramena povučena dolje i natrag (ne prema ušima!). Spuštaj kukove uz rub kauča dok laktovi ne dođu do 90° (NE dublje da čuvaš prednje rame) pa snažno ispruži ruke. Za težu varijantu izvedi uske sklekove na ručkama uz tijelo.',
+      description: isLowPushupZone
+        ? 'Osloni dlanove na čvrsti rub kauča/stolca, prsa ponosno otvorena, ramena povučena dolje i natrag (ne prema ušima!). Spuštaj kukove uz rub kauča dok laktovi ne dođu do 90° (NE dublje da čuvaš prednje rame) pa snažno ispruži ruke.'
+        : 'Osloni dlanove na čvrsti rub kauča/stolca, prsa ponosno otvorena, ramena povučena dolje i natrag (ne prema ušima!). Spuštaj kukove uz rub kauča dok laktovi ne dođu do 90° (NE dublje da čuvaš prednje rame) pa snažno ispruži ruke. Za težu varijantu izvedi uske sklekove na ručkama uz tijelo.',
       backFriendlyTip: 'Kralježnica je potpuno ravna i rasterećena, a triceps dobiva izolirani rad bez naprezanja nogu ili kuka.',
       targetMuscles: ['Triceps', 'Prednje rame', 'Prsa'],
     },
@@ -559,21 +595,39 @@ export function getWorkoutDatabase(progression: {
   const pyramidExercises: ExerciseItem[] = [
     {
       id: 'pyramid_pushups',
-      name: `Piramida dubokih sklekova na ručkama (${pyrLabel})`,
-      croatianName: `Piramida sklekova na ručkama (vrh ${pyrPeak} · ${pyrTotal} ukupno)`,
+      name: isLowIncline
+        ? `Piramida: ${scale.pushupVariantLabel} (${pyrLabel})`
+        : isLowFloor
+          ? `Piramida standardnih sklekova na podu (${pyrLabel})`
+          : `Piramida dubokih sklekova na ručkama (${pyrLabel})`,
+      croatianName: isLowIncline
+        ? `Piramida povišenih sklekova (vrh ${pyrPeak} · ${pyrTotal} ukupno)`
+        : isLowFloor
+          ? `Piramida standardnih sklekova (vrh ${pyrPeak} · ${pyrTotal} ukupno)`
+          : `Piramida sklekova na ručkama (vrh ${pyrPeak} · ${pyrTotal} ukupno)`,
       sets: pyrSets,
       reps: `${pyrLabel} (${pyrTotal} ukupno)`,
       targetCount: pyrTotal,
       isTotalDailyTarget: true,
       tempo: scale.pushTempo,
       restSeconds: 40,
-      description: `Koristi obje ručke za dublje sklekove na strunjači. Odradi 1 ponavljanje, kratki predah (10-15s), pa 2, 3... sve do vrha ${pyrPeak}, pa natrag dolje do 1 (ukupno ${pyrTotal} čistih sklekova).`,
-      backFriendlyTip: 'Ručke štite zapešća i omogućuju pun opseg za prsa bez opterećenja nogu i kuka. Stisni trbuh kao u planku.',
+      description: isLowIncline
+        ? `Izvodi ${scale.pushupVariantLabel.toLowerCase()} (bez dubokih ručki). Odradi 1 ponavljanje, kratki predah (10-15s), pa 2... sve do vrha ${pyrPeak} i natrag do 1 (ukupno ${pyrTotal} čistih ponavljanja).`
+        : isLowFloor
+          ? `Izvodi standardne sklekove na podu (bez dubokih ručki). Odradi 1 ponavljanje, kratki predah (10-15s), pa 2... sve do vrha ${pyrPeak} i natrag do 1 (ukupno ${pyrTotal} čistih ponavljanja).`
+          : `Koristi obje ručke za dublje sklekove na strunjači. Odradi 1 ponavljanje, kratki predah (10-15s), pa 2, 3... sve do vrha ${pyrPeak}, pa natrag dolje do 1 (ukupno ${pyrTotal} čistih sklekova).`,
+      backFriendlyTip: isLowPushupZone
+        ? 'Zadrži punu kontrolu trupa i ravnu liniju tijela kroz svaku stepenicu piramide bez propadanja donjih leđa.'
+        : 'Ručke štite zapešća i omogućuju pun opseg za prsa bez opterećenja nogu i kuka. Stisni trbuh kao u planku.',
       targetMuscles: ['Prsni mišići', 'Prednje rame', 'Triceps'],
-      progressionNote:
-        scale.pushupsSource.sourceQuality !== 'none'
-          ? `Benchmark sklekovi (${scale.pushupsSource.rawValue}) → vrh 1-${pyrPeak}-1`
-          : `Osnovna piramida 1-${pyrPeak}-1`,
+      progressionNote: isLowIncline
+        ? `Povišena regresija (${scale.pushupVariantLabel}) → vrh 1-${pyrPeak}-1`
+        : isLowFloor
+          ? `Standardni sklekovi na podu (Benchmark ${scale.pushupsSource.rawValue}) → vrh 1-${pyrPeak}-1`
+          : scale.pushupsSource.sourceQuality !== 'none'
+            ? `Benchmark sklekovi (${scale.pushupsSource.rawValue}) → vrh 1-${pyrPeak}-1`
+            : `Osnovna piramida 1-${pyrPeak}-1`,
+      ...(scale.pushLoadMetadata ? { defaultLoadMetadata: scale.pushLoadMetadata } : {}),
     },
     {
       id: 'pyramid_upper_back_wt',
@@ -591,7 +645,9 @@ export function getWorkoutDatabase(progression: {
     },
     {
       id: 'pyramid_triceps_dips',
-      name: `Piramida Triceps propadanja / uskih sklekova (${basePyrLabel})`,
+      name: isLowPushupZone
+        ? `Piramida Triceps propadanja na kauču (${basePyrLabel})`
+        : `Piramida Triceps propadanja / uskih sklekova (${basePyrLabel})`,
       croatianName: `Piramida za triceps na rubu kauča (vrh ${basePyrPeak} · ${basePyrTotal} ukupno)`,
       sets: basePyrSets,
       reps: `${basePyrLabel} (${basePyrTotal} ukupno)`,
@@ -599,7 +655,9 @@ export function getWorkoutDatabase(progression: {
       isTotalDailyTarget: true,
       tempo: 'Kontrolirano spuštanje do 90°, čist potisak',
       restSeconds: 40,
-      description: `Na čvrstom rubu kauča (ili uski sklekovi na ručkama s laktovima uz rebra) penji se od 1 do ${basePyrPeak} i natrag do 1. Kratke pauze od 10-20s daju odličan mišićni rad u tricepsu.`,
+      description: isLowPushupZone
+        ? `Na čvrstom rubu kauča penji se od 1 do ${basePyrPeak} i natrag do 1. Kratke pauze od 10-20s daju odličan mišićni rad u tricepsu.`
+        : `Na čvrstom rubu kauča (ili uski sklekovi na ručkama s laktovima uz rebra) penji se od 1 do ${basePyrPeak} i natrag do 1. Kratke pauze od 10-20s daju odličan mišićni rad u tricepsu.`,
       backFriendlyTip: 'Drži ramena spuštenima i prsa otvorenima; donji dio tijela i noge potpuno odmaraju.',
       targetMuscles: ['Triceps', 'Prednje rame', 'Prsa'],
     },
@@ -817,8 +875,16 @@ export function getWorkoutDatabase(progression: {
   const emomExercises: ExerciseItem[] = [
     {
       id: 'emom_pushups_minute',
-      name: 'Minuta 1: Duboki sklekovi na ručkama',
-      croatianName: `Minuta 1: Sklekovi na ručkama (${scale.emomPushReps} ponavljanja)`,
+      name: isLowIncline
+        ? `Minuta 1: ${scale.pushupVariantLabel}`
+        : isLowFloor
+          ? 'Minuta 1: Standardni sklekovi na podu'
+          : 'Minuta 1: Duboki sklekovi na ručkama',
+      croatianName: isLowIncline
+        ? `Minuta 1: ${scale.pushupVariantLabel} (${scale.emomPushReps} pon.)`
+        : isLowFloor
+          ? `Minuta 1: Standardni sklekovi na podu (${scale.emomPushReps} pon.)`
+          : `Minuta 1: Sklekovi na ručkama (${scale.emomPushReps} ponavljanja)`,
       sets: 4,
       reps: `${scale.emomPushReps} ponavljanja`,
       targetCount: scale.emomPushReps,
@@ -826,13 +892,23 @@ export function getWorkoutDatabase(progression: {
       durationSeconds: 35,
       tempo: '2s spuštanje, 1s potisak',
       restSeconds: 25,
-      description: `Na početku minute odradi ${scale.emomPushReps} čistih sklekova na ručkama. Ostatak minute do gonga koristi za mirno disanje i oporavak!`,
-      backFriendlyTip: 'Stisni gluteuse i donji trbuh tako da lumbalni dio ne visi; ručke rasterećuju zapešća.',
+      description: isLowIncline
+        ? `Na početku minute odradi ${scale.emomPushReps} čistih ponavljanja (${scale.pushupVariantLabel.toLowerCase()}, bez dubokih ručki). Ostatak minute do gonga koristi za mirno disanje i oporavak!`
+        : isLowFloor
+          ? `Na početku minute odradi ${scale.emomPushReps} čistih standardnih sklekova na podu (bez dubokih ručki). Ostatak minute do gonga koristi za mirno disanje i oporavak!`
+          : `Na početku minute odradi ${scale.emomPushReps} čistih sklekova na ručkama. Ostatak minute do gonga koristi za mirno disanje i oporavak!`,
+      backFriendlyTip: isLowPushupZone
+        ? 'Stisni gluteuse i donji trbuh tako da lumbalni dio ostane potpuno miran i stabilan.'
+        : 'Stisni gluteuse i donji trbuh tako da lumbalni dio ne visi; ručke rasterećuju zapešća.',
       targetMuscles: ['Prsa', 'Triceps', 'Prednje rame'],
-      progressionNote:
-        scale.pushupsSource.sourceQuality !== 'none'
-          ? `~45% Benchmark sklekova (${scale.pushupsSource.rawValue})`
-          : 'Konzervativna baza sklekova',
+      progressionNote: isLowIncline
+        ? `EMOM povišena regresija (${scale.pushupVariantLabel})`
+        : isLowFloor
+          ? `Submaksimalno (~40%) od Benchmark sklekova (${scale.pushupsSource.rawValue}) na podu`
+          : scale.pushupsSource.sourceQuality !== 'none'
+            ? `~45% Benchmark sklekova (${scale.pushupsSource.rawValue})`
+            : 'Konzervativna baza sklekova',
+      ...(scale.pushLoadMetadata ? { defaultLoadMetadata: scale.pushLoadMetadata } : {}),
     },
     {
       id: 'emom_box_squat_minute',
@@ -1103,7 +1179,11 @@ export function getWorkoutDatabase(progression: {
       title: 'Gornji Dio Tijela: Prsa, Ramena, Biceps & Triceps',
       type: 'calisthenics',
       typeLabel: 'Gornji Dio & Ruke',
-      tagline: 'Čista snaga gornjeg dijela tijela BEZ nogu (ručke za sklekove, yoga blok & ručnik)',
+      tagline: isLowIncline
+        ? 'Čista snaga gornjeg dijela tijela BEZ nogu (povišeni sklekovi, yoga blok & ručnik)'
+        : isLowFloor
+          ? 'Čista snaga gornjeg dijela tijela BEZ nogu (standardni sklekovi na podu, yoga blok & ručnik)'
+          : 'Čista snaga gornjeg dijela tijela BEZ nogu (ručke za sklekove, yoga blok & ručnik)',
       durationMin: 22,
       intensity: 'Umjeren',
       level: pLevel,
@@ -1111,7 +1191,11 @@ export function getWorkoutDatabase(progression: {
       isMandatoryBackRoutine: false,
       progressionSummary: scale.summaryTagline,
       muscleGroups: ['chest', 'shoulders', 'arms', 'upper_back'] as MuscleGroupKey[],
-      description: 'Ciljani trening za prsa, ramena, biceps, triceps i balans gornjih leđa — potpuno bez opterećenja nogu i donjih leđa! Koristi samo tvoje ručke za dublje sklekove, yoga blok, ručnik i rub kauča.',
+      description: isLowIncline
+        ? 'Ciljani trening za prsa, ramena, biceps, triceps i balans gornjih leđa — potpuno bez opterećenja nogu i donjih leđa! Koristi individualno kalibrirane povišene sklekove, yoga blok, ručnik i rub kauča.'
+        : isLowFloor
+          ? 'Ciljani trening za prsa, ramena, biceps, triceps i balans gornjih leđa — potpuno bez opterećenja nogu i donjih leđa! Koristi standardne sklekove na podu (bez dubokih ručki), yoga blok, ručnik i rub kauča.'
+          : 'Ciljani trening za prsa, ramena, biceps, triceps i balans gornjih leđa — potpuno bez opterećenja nogu i donjih leđa! Koristi samo tvoje ručke za dublje sklekove, yoga blok, ručnik i rub kauča.',
       dadTip: 'Idealan izbor kad su ti noge ili donja leđa umorni od jučerašnjeg treninga ili puno stajanja uz bebu!',
       exercises: upperBodyExercises,
       microExercises: [
@@ -1122,7 +1206,9 @@ export function getWorkoutDatabase(progression: {
       sections: [
         {
           id: 'sec_upper_1',
-          title: 'Sekcija 1: Prsa & Biceps (Ručke + Ručnik · 10 min)',
+          title: isLowPushupZone
+            ? 'Sekcija 1: Prsa & Biceps (Potisak + Ručnik · 10 min)'
+            : 'Sekcija 1: Prsa & Biceps (Ručke + Ručnik · 10 min)',
           recommendedTime: 'Jutro ili prva pauza uz bebu',
           exercises: upperBodyExercises.slice(0, 2),
         },
@@ -1153,26 +1239,42 @@ export function getWorkoutDatabase(progression: {
       description: `Piramida sklekova (${pyrLabel}) skalira se izravno iz Benchmark testa sklekova, dok W-T povlačenja, triceps propadanja i biceps pregib ručnikom koriste vlastitu konzervativnu bazu (${basePyrLabel}) i stvarnu evidenciju treninga.`,
       dadTip: 'U Sekciji 1 odradi Prsa + Gornja leđa, a u Sekciji 2 Ruke (Triceps + Biceps) dok beba spava!',
       exercises: pyramidExercises,
-      microExercises: [
-        {
-          ...pyramidExercises[0],
-          name: 'Mini-piramida sklekova na ručkama (1-2-3-4-3-2-1)',
-          croatianName: 'Mini-piramida sklekova na ručkama (16 ukupno)',
-          sets: 7,
-          reps: '1-2-3-4-3-2-1 (16 ukupno)',
-          targetCount: 16,
-          isTotalDailyTarget: true,
-        },
-        {
-          ...pyramidExercises[1],
-          name: 'Mini-piramida W-T za gornja leđa (1-2-3-4-3-2-1)',
-          croatianName: 'Mini-piramida W-T za gornja leđa (16 ukupno)',
-          sets: 7,
-          reps: '1-2-3-4-3-2-1 (16 ukupno)',
-          targetCount: 16,
-          isTotalDailyTarget: true,
-        },
-      ],
+      microExercises: (() => {
+        const microPeak = Math.min(4, pyrPeak);
+        const microSets = microPeak * 2 - 1;
+        const microTotal = microPeak * microPeak;
+        const microSeq = Array.from({ length: microSets }, (_, i) =>
+          i < microPeak ? i + 1 : microSets - i
+        ).join('-');
+        return [
+          {
+            ...pyramidExercises[0],
+            name: isLowIncline
+              ? `Mini-piramida: ${scale.pushupVariantLabel} (${microSeq})`
+              : isLowFloor
+                ? `Mini-piramida standardnih sklekova na podu (${microSeq})`
+                : `Mini-piramida sklekova na ručkama (${microSeq})`,
+            croatianName: isLowIncline
+              ? `Mini-piramida povišenih sklekova (${microTotal} ukupno)`
+              : isLowFloor
+                ? `Mini-piramida standardnih sklekova (${microTotal} ukupno)`
+                : `Mini-piramida sklekova na ručkama (${microTotal} ukupno)`,
+            sets: microSets,
+            reps: `${microSeq} (${microTotal} ukupno)`,
+            targetCount: microTotal,
+            isTotalDailyTarget: true,
+          },
+          {
+            ...pyramidExercises[1],
+            name: 'Mini-piramida W-T za gornja leđa (1-2-3-4-3-2-1)',
+            croatianName: 'Mini-piramida W-T za gornja leđa (16 ukupno)',
+            sets: 7,
+            reps: '1-2-3-4-3-2-1 (16 ukupno)',
+            targetCount: 16,
+            isTotalDailyTarget: true,
+          },
+        ];
+      })(),
       sections: [
         {
           id: 'sec_pyr_1',
@@ -1196,7 +1298,11 @@ export function getWorkoutDatabase(progression: {
       title: 'EMOM 16 Min: Cijelo Tijelo protiv Štoperice',
       type: 'emom',
       typeLabel: 'EMOM Interval',
-      tagline: 'Svake minute nova vježba (4 kruga x 4 min) — sklekovi na ručkama, box čučanj, plank & zid',
+      tagline: isLowIncline
+        ? 'Svake minute nova vježba (4 kruga x 4 min) — povišeni sklekovi, box čučanj, plank & zid'
+        : isLowFloor
+          ? 'Svake minute nova vježba (4 kruga x 4 min) — standardni sklekovi na podu, box čučanj, plank & zid'
+          : 'Svake minute nova vježba (4 kruga x 4 min) — sklekovi na ručkama, box čučanj, plank & zid',
       durationMin: 16,
       intensity: 'Umjeren',
       level: pLevel,
@@ -1587,78 +1693,137 @@ export function getWorkoutDatabase(progression: {
       ],
     },
 
-    // 12. DNEVNI IZAZOV: STOTKA SKLEKOVA NA RUČKAMA + PROTUTIP ZA GORNJA LEĐA
+    // 12. DNEVNI IZAZOV: DINAMIČKI SKLEKOVI + 5x10 W-T ZA GORNJA LEĐA
     {
       id: 'challenge_pushup_centurion',
       dateKey: '',
-      title: `Dnevni Izazov: ${pushupChallengeCount} Sklekova (Ručke) & Gornja Leđa`,
+      title:
+        challengePlan.mode === 'calibration_temporary'
+          ? `Dnevni Izazov (Kalibracija): ${pushupChallengeCount} Povišenih sklekova & Gornja Leđa`
+          : challengePlan.mode === 'calibrated_incline'
+            ? `Dnevni Izazov: ${pushupChallengeCount} ${challengePlan.variantLabel} & Gornja Leđa`
+            : challengePlan.mode === 'standard_floor'
+              ? `Dnevni Izazov: ${pushupChallengeCount} Standardnih sklekova na podu & Gornja Leđa`
+              : `Dnevni Izazov: ${pushupChallengeCount} Sklekova (Ručke) & Gornja Leđa`,
       type: 'challenge',
-      typeLabel: 'Dnevni Izazov',
-      tagline: `Skupi ${pushupChallengeCount} sklekova na ručkama kroz dan + obavezni balans za gornja leđa`,
+      typeLabel:
+        challengePlan.mode === 'calibration_temporary'
+          ? 'Kalibracija · Dnevni Izazov'
+          : 'Dnevni Izazov',
+      tagline:
+        challengePlan.mode === 'calibration_temporary'
+          ? `Privremeni kalibracijski volumen (${challengePlan.sets}×${challengePlan.repsPerSet} = ${pushupChallengeCount}) dok ne potvrdiš visinu povišenja + 5×10 W-T`
+          : isLowPushupZone
+            ? `${challengePlan.sets} serija × ${challengePlan.repsPerSet} pon. (${pushupChallengeCount} ukupno, cilj RIR ≥ 4) + 5×10 W-T za lopatice`
+            : `Skupi ${pushupChallengeCount} sklekova na ručkama kroz dan + 5×10 W-T za gornja leđa`,
       durationMin: 20,
-      intensity: 'Umjeren',
-      level: Math.round(pushupChallengeCount / 20),
+      intensity: challengePlan.mode === 'calibration_temporary' ? 'Lagan' : 'Umjeren',
+      level: Math.max(1, Math.round(pushupChallengeCount / 20)),
       isSplitFriendly: true,
       isMandatoryBackRoutine: false,
       progressionSummary: scale.summaryTagline,
       muscleGroups: ['chest', 'arms', 'upper_back'] as MuscleGroupKey[],
-      description: `Skupi ukupno ${pushupChallengeCount} sklekova na ručkama kroz dan (u serijama od ~${scale.pushWorkingReps} pon.) i nakon svake 2. serije odradi W-T povlačenja lopatica kako ramena ne bi vukla naprijed!`,
-      dadTip: 'Zabilježi svaku seriju tapkanjem na brojač kad god uhvatiš 60 sekundi pauze.',
+      description:
+        challengePlan.mode === 'calibration_temporary'
+          ? `${challengePlan.explanationHr} Uz to ostaje postojeća doza 5×10 W-T povlačenja lopatica uz praćenje podnošljivosti (stvarna snaga povlačenja prati se zasebno kroz veslanja).`
+          : isLowPushupZone
+            ? `${challengePlan.explanationHr} Uz potiske se zadržava postojeća osnovna doza 5×10 W-T povlačenja lopatica uz praćenje podnošljivosti (stvarna snaga povlačenja prati se zasebno kroz veslanja).`
+            : `Skupi ukupno ${pushupChallengeCount} sklekova na ručkama kroz dan (${challengePlan.sets}×${challengePlan.repsPerSet}, cilj RIR ≥ 4) i odradi 5×10 W-T povlačenja lopatica za potporu gornjim leđima.`,
+      dadTip:
+        challengePlan.mode === 'calibration_temporary'
+          ? 'Isprobaj visinu povišenja i spremi kalibraciju čim pronađeš površinu za 8–12 tehnički čistih ponavljanja uz 2–3 RIR.'
+          : 'Zabilježi svaku seriju zajedno s RIR-om kako bi aplikacija mogla sigurno pratiti toleranciju i progresiju volumena.',
       exercises: [
         {
           id: 'chal_pushups',
-          name: 'Sklekovi na ručkama u serijama kroz dan',
-          croatianName: `Dnevni akumulirani sklekovi na ručkama (${pushupChallengeCount} ukupno)`,
-          sets: 10,
-          reps: `${pushupChallengeCount} ukupno (serije po ~${scale.pushWorkingReps})`,
+          name: isLowPushupZone
+            ? `${challengePlan.variantLabel} kroz dan`
+            : 'Sklekovi na ručkama u serijama kroz dan',
+          croatianName:
+            challengePlan.mode === 'calibration_temporary'
+              ? `Privremena kalibracija: ${challengePlan.sets}×${challengePlan.repsPerSet} povišenih sklekova (${pushupChallengeCount} ukupno)`
+              : isLowPushupZone
+                ? `${challengePlan.variantLabel} (${challengePlan.sets}×${challengePlan.repsPerSet} = ${pushupChallengeCount} ukupno)`
+                : `Dnevni akumulirani sklekovi na ručkama (${pushupChallengeCount} ukupno)`,
+          sets: challengePlan.sets,
+          reps: `${pushupChallengeCount} ukupno (${challengePlan.sets}×${challengePlan.repsPerSet}, cilj RIR ≥ 4)`,
           targetCount: pushupChallengeCount,
           isTotalDailyTarget: true,
           tempo: scale.pushTempo,
           restSeconds: 60,
-          description: `Ukupno ${pushupChallengeCount} sklekova na ručkama u manjim, čistim serijama (po ~${scale.pushWorkingReps} pon.) kroz cijeli dan.`,
-          backFriendlyTip: 'Ručke štite zapešća, a stisnut gluteus i donji trbuh drže kralježnicu ravnom.',
+          targetRpeRange:
+            challengePlan.mode === 'calibration_temporary'
+              ? 'Kalibracija (pronađi visinu za 8–12 čistih pon. @ 2–3 RIR)'
+              : 'RIR ≥ 4 (submaksimalno)',
+          description:
+            challengePlan.mode === 'calibration_temporary'
+              ? `Privremeni kalibracijski volumen: ${challengePlan.sets}×${challengePlan.repsPerSet} (${pushupChallengeCount} ukupno) povišenih sklekova bez dubokih ručki. Nakon što potvrdiš kalibraciju visine (8–12 čistih pon. @ 2–3 RIR bez boli), aktivira se normalno dinamičko doziranje.`
+              : isLowIncline
+                ? `${challengePlan.sets} submaksimalnih serija po ${challengePlan.repsPerSet} ponavljanja (${pushupChallengeCount} ukupno) u kalibriranoj varijanti: ${challengePlan.variantLabel}. Cilj svake serije je RIR ≥ 4 uz čistu tehniku.`
+                : isLowFloor
+                  ? `${challengePlan.sets} submaksimalnih serija po ${challengePlan.repsPerSet} standardnih sklekova na podu (${pushupChallengeCount} ukupno, bez dubokih ručki). Cilj svake serije je RIR ≥ 4 uz čistu tehniku.`
+                  : `Ukupno ${pushupChallengeCount} sklekova na ručkama u manjim, čistim serijama (${challengePlan.sets}×${challengePlan.repsPerSet}, cilj RIR ≥ 4) kroz cijeli dan.`,
+          backFriendlyTip: isLowPushupZone
+            ? 'Stisni gluteus i trbuh kako donja leđa ne bi propadala; drži rezervu RIR ≥ 4 i prekini ako osjetiš bol.'
+            : 'Ručke štite zapešća, a stisnut gluteus i donji trbuh drže kralježnicu ravnom.',
           targetMuscles: ['Prsa', 'Triceps', 'Trup'],
-          progressionNote: `Preporučena serija: ~${scale.pushWorkingReps} pon. (Benchmark ${scale.effectiveMaxPushups})`,
+          progressionNote: challengePlan.explanationHr,
+          ...(challengePlan.loadMetadata ? { defaultLoadMetadata: challengePlan.loadMetadata } : {}),
         },
         {
           id: 'chal_scapular_balance',
           name: 'W-T Povlačenje lopatica na podu (50 ukupno)',
-          croatianName: 'Protuteža sklekovima: 50 W-T povlačenja za gornja leđa',
+          croatianName: 'Skapularna kontrola: 50 W-T povlačenja za gornja leđa (5x10)',
           sets: 5,
           reps: '50 ukupno (5x10)',
           targetCount: 50,
           isTotalDailyTarget: true,
           tempo: '2s stisak lopatica',
           restSeconds: 45,
-          description: 'Lezi na prsa na strunjaču i povlači laktove u slovo W pa T uz 2s stiska lopatica. Sprječava zaobljenje ramena nakon velikog broja sklekova.',
-          backFriendlyTip: 'Čuva balans između prsa i međulopatične regije bez sprava.',
+          description:
+            'Lezi na prsa na strunjaču i povlači laktove u slovo W pa T uz 2s stiska lopatica. Zadržana je postojeća osnovna doza 5×10 uz praćenje podnošljivosti — ovo je rad na skapularnoj kontroli, dok se stvarna snaga povlačenja prati odvojeno kroz veslanja.',
+          backFriendlyTip:
+            'Čuva skapularnu kontrolu i položaj ramena bez opterećenja donjih leđa; smanji broj ponavljanja ako osjetiš zamor vrata ili ramena.',
           targetMuscles: ['Romboidi', 'Srednji trapez', 'Stražnje rame', 'Gornja leđa'],
         },
       ],
       microExercises: [
         {
           id: 'chal_pushups_micro',
-          name: 'Brze serije sklekova na ručkama (2x10)',
-          croatianName: `Brzi sklekovi na ručkama (2x${Math.min(12, scale.pushWorkingReps)})`,
+          name: isLowPushupZone
+            ? `Brze serije: ${challengePlan.variantLabel} (2×${challengePlan.repsPerSet})`
+            : `Brze serije sklekova na ručkama (2×${Math.min(12, challengePlan.repsPerSet)})`,
+          croatianName: isLowPushupZone
+            ? `${challengePlan.variantLabel} (2×${challengePlan.repsPerSet})`
+            : `Brzi sklekovi na ručkama (2×${Math.min(12, challengePlan.repsPerSet)})`,
           sets: 2,
-          reps: `${Math.min(12, scale.pushWorkingReps)} ponavljanja`,
-          targetCount: Math.min(12, scale.pushWorkingReps),
+          reps: `${isLowPushupZone ? challengePlan.repsPerSet : Math.min(12, challengePlan.repsPerSet)} ponavljanja`,
+          targetCount: isLowPushupZone
+            ? challengePlan.repsPerSet
+            : Math.min(12, challengePlan.repsPerSet),
           tempo: 'Kontrolirano',
           restSeconds: 45,
-          description: 'Dvije brze, čiste serije sklekova na ručkama ili rubu kauča.',
-          backFriendlyTip: 'Neutralna zapešća i čvrsti trup.',
+          description: isLowIncline
+            ? `Dvije brze, tehnički čiste serije (${challengePlan.variantLabel.toLowerCase()}, cilj RIR ≥ 4).`
+            : isLowFloor
+              ? 'Dvije brze, tehnički čiste serije standardnih sklekova na podu (bez ručki, cilj RIR ≥ 4).'
+              : 'Dvije brze, čiste serije sklekova na ručkama ili rubu kauča.',
+          backFriendlyTip: isLowPushupZone
+            ? 'Čvrsti trup i kontroliran tempo bez bolova u ramenima.'
+            : 'Neutralna zapešća i čvrsti trup.',
           targetMuscles: ['Prsa', 'Trup'],
+          ...(challengePlan.loadMetadata ? { defaultLoadMetadata: challengePlan.loadMetadata } : {}),
         },
         {
           id: 'chal_scapular_micro',
           name: 'Brzo W-T povlačenje lopatica (2x10)',
-          croatianName: 'Protuteža za gornja leđa: W-T povlačenje (2x10)',
+          croatianName: 'Skapularna kontrola: W-T povlačenje (2x10)',
           sets: 2,
           reps: '10 ponavljanja',
           targetCount: 10,
           tempo: '2s stisak lopatica',
           restSeconds: 45,
-          description: 'Lezi na prsa i povuci laktove u slovo W i T za balans gornjih leđa.',
+          description: 'Lezi na prsa i povuci laktove u slovo W i T za skapularnu kontrolu gornjih leđa.',
           backFriendlyTip: 'Sprječava zaobljenje ramena.',
           targetMuscles: ['Romboidi', 'Gornja leđa'],
         },
@@ -1685,6 +1850,10 @@ export function getWorkoutDatabase(progression: {
       spineHipExercises: SPINE_HIP_RESILIENCE_EXERCISES,
       calisthenicsLevel: pLevel,
       benchmarkHistory: progression.benchmarkHistory,
+      pushupRegressionCalibration: progression.pushupRegressionCalibration,
+      workoutLogs,
+      asOfDateKey,
+      precomputedScale: scale,
     }),
   ];
 

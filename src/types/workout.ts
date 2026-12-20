@@ -174,6 +174,8 @@ export interface ExerciseItem {
   exerciseRole?: 'main' | 'accessory' | 'stabilization' | 'cooldown';
   /** Target intensity / RPE cue shown to the user (e.g. "RPE 7–8 (2–3 RIR)") */
   targetRpeRange?: string;
+  /** Optional variant/elevation load metadata propagated into performed sets when not overridden by the user. */
+  defaultLoadMetadata?: PerformedSetLoad;
   metadata?: ExerciseMetadata; // TataFit 2.0 Phase 1 standardized classification & equipment metadata
 }
 
@@ -482,6 +484,40 @@ export interface BenchmarkResult {
   testAssessments?: Partial<Record<BenchmarkTestId, BenchmarkTestAssessment>>;
 }
 
+export type InclineHeightPreset =
+  | 'wall_high'
+  | 'counter_table'
+  | 'couch_bench'
+  | 'low_step'
+  | 'custom';
+
+export type PushupCalibrationExecutionQuality = 'clean' | 'solid' | 'compromised';
+
+export interface PushupRegressionCalibration {
+  variant: 'incline_pushup';
+  heightPreset: InclineHeightPreset;
+  /** Optional measured surface height in cm (10..180) for repeatability. */
+  heightCm?: number;
+  /** Optional short label for the surface (required when heightPreset === 'custom'). */
+  surfaceLabel?: string;
+  /** Verified clean reps achieved in the incline calibration set (target 8..12). */
+  calibratedWorkingReps: number;
+  /** Confirmed RIR during the calibration set (target 2..3, accepted 2..4). */
+  calibratedRir: number;
+  /** Explicit execution quality during calibration ('clean' or 'solid' required; 'compromised' rejected). */
+  executionQuality: PushupCalibrationExecutionQuality;
+  /** Explicit confirmation whether exercise-attributed pain occurred during calibration (must be false). */
+  hadExercisePain?: boolean;
+  /** YYYY-MM-DD date calibration was confirmed. */
+  calibratedAt: string;
+  /** Exact standard pushup benchmark dateKey (1..4) this calibration is bound to. */
+  benchmarkDateKey: string;
+  /** Exact standard pushup benchmark value (1..4) this calibration is bound to. */
+  benchmarkMaxPushups: number;
+  /** Canonical signature (e.g. "incline:counter_table:80cm") used to match same-variant challenge logs. */
+  variantSignature: string;
+}
+
 export interface XpReward {
   id: string;
   title: string;
@@ -529,6 +565,8 @@ export interface UserProgression {
   redeemedRewardIds?: string[];
   readinessHistory?: Record<string, DailyReadiness>;
   benchmarkHistory?: BenchmarkResult[];
+  /** Individual incline push-up regression calibration (active ONLY for benchmark 1–4 and bound to that benchmark). */
+  pushupRegressionCalibration?: PushupRegressionCalibration;
   equipmentInventory?: EquipmentId[];
   /** TataFit 2.0 Step 3B.2: Active and historical short-term Challenges persisted in local & cloud sync. */
   challengeState?: UserChallengeState;

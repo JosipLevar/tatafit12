@@ -43,6 +43,7 @@ import {
   DailyReadiness,
   BenchmarkResult,
   ProfileId,
+  PushupRegressionCalibration,
   ChallengeId,
   ChallengeInstance
 } from './types/workout';
@@ -97,6 +98,7 @@ import { getEffectiveDailyTarget, getWorkoutDurationInfo, transformExerciseForMo
 import {
   computeBenchmarkScaling,
   resolveConfirmedTodayBenchmarkValues,
+  sanitizePushupRegressionCalibration,
 } from './utils/benchmarkProgression';
 import { analyzeLoadAndJointReaction } from './utils/loadMonitor';
 import {
@@ -567,7 +569,7 @@ function TataFitDashboard({
           title: todayLog.title || customAiWorkout.title,
         };
       }
-      const db = getWorkoutDatabase(progression);
+      const db = getWorkoutDatabase(progression, workoutLogs, currentDateStr);
       const matched = db.find(w => w.id === todayLog.workoutId || w.type === todayLog.type) || generatedWorkout;
       return {
         ...matched,
@@ -584,7 +586,7 @@ function TataFitDashboard({
       };
     }
     if (customWorkoutSwap) {
-      const db = getWorkoutDatabase(progression);
+      const db = getWorkoutDatabase(progression, workoutLogs, currentDateStr);
       const swappedRaw = db.find(w => w.type === customWorkoutSwap) || generatedWorkout;
       const adapted = adaptWorkoutForOwnedEquipment(swappedRaw, ownedEquipment);
       const priorLogs = workoutLogs.filter(l => l.dateKey < currentDateStr);
@@ -708,7 +710,7 @@ function TataFitDashboard({
   };
 
   const handleApplyWorkoutSwap = (type: WorkoutType) => {
-    const db = getWorkoutDatabase(progression);
+    const db = getWorkoutDatabase(progression, workoutLogs, currentDateStr);
     const targetSwapped = db.find(w => w.type === type);
     setCustomWorkoutSwap(type);
     setCustomAiWorkout(null);
@@ -1007,6 +1009,24 @@ function TataFitDashboard({
     postProfileData(profileId, { progression: updated, workoutLogs, todayState: todayStateRef.current });
     scheduleCloudProfileSave(updated, todayStateRef.current, true);
   };
+
+  const handleSavePushupCalibration = (calibration: PushupRegressionCalibration) => {
+    const cleanCal = sanitizePushupRegressionCalibration(calibration);
+    if (!cleanCal) return;
+    const updated: UserProgression = {
+      ...progression,
+      pushupRegressionCalibration: cleanCal,
+    };
+    setProgression(updated);
+    saveProgression(updated, profileId);
+    postProfileData(profileId, { progression: updated, workoutLogs, todayState: todayStateRef.current });
+    scheduleCloudProfileSave(updated, todayStateRef.current, true);
+  };
+
+  const activeBenchmarkScaling = useMemo(
+    () => computeBenchmarkScaling(progression, workoutLogs, currentDateStr),
+    [progression, workoutLogs, currentDateStr]
+  );
 
   const handleAcceptChallenge = (challengeId: ChallengeId) => {
     const res = acceptChallenge(progression, workoutLogs, challengeId, currentDateStr);
@@ -2092,7 +2112,7 @@ function TataFitDashboard({
             activeTataMode={tataWorkoutMode}
             isDadMode={progression.preferences.dadMode}
             recentWorkouts={workoutLogs.slice(0, 7)}
-            benchmarkSummary={computeBenchmarkScaling(progression).aiPromptSummary}
+            benchmarkSummary={activeBenchmarkScaling.aiPromptSummary}
             loadMonitorContext={loadAnalysis.aiLoadContext}
             equipmentInventory={normalizeUserEquipmentInventory(progression.equipmentInventory)}
             onApplyExerciseReplacement={handleApplyExerciseReplacement}
@@ -2127,6 +2147,7 @@ function TataFitDashboard({
             onOpenDadGuide={() => setIsDadGuideOpen(true)}
             onOpenBackupSync={() => setIsBackupModalOpen(true)}
             onUpdateEquipmentInventory={handleUpdateEquipmentInventory}
+            onSavePushupCalibration={handleSavePushupCalibration}
           />
         )}
       </main>
@@ -2189,6 +2210,9 @@ function TataFitDashboard({
         sets={activeModalExercise ? todayState.exerciseSets?.[activeModalExercise.id] : undefined}
         onUpdateSets={selectedResolvedExercise ? handleUpdateExerciseSets : undefined}
         laterality={selectedResolvedExercise?.laterality}
+        benchmarkScaling={activeBenchmarkScaling}
+        todayDateKey={currentDateStr}
+        onSavePushupCalibration={handleSavePushupCalibration}
       />
 
       {(() => {
@@ -2317,6 +2341,7 @@ function TataFitDashboard({
         })}
         targetDateKey={benchmarkTargetDateKey || currentDateStr}
         onSaveBenchmarkResult={handleSaveBenchmarkResult}
+        onSavePushupCalibration={handleSavePushupCalibration}
       />
 
       <TataModeModal

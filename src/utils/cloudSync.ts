@@ -43,7 +43,10 @@ import {
   mergePersistedChallengeLedgerEntries,
   resolveMergedXpMigrationState,
 } from './xpEngine';
-import { sanitizeBenchmarkHistory } from './benchmarkProgression';
+import {
+  sanitizeBenchmarkHistory,
+  sanitizePushupRegressionCalibration,
+} from './benchmarkProgression';
 import {
   MAX_ACTIVE_CHALLENGES,
   MAX_STORED_CHALLENGE_HISTORY,
@@ -248,6 +251,13 @@ export function sanitizeProgressionForFirestore(prog: UserProgression): Record<s
     equipmentInventory,
     preferences,
   };
+
+  const cleanPushupCalibration = sanitizePushupRegressionCalibration(
+    prog.pushupRegressionCalibration
+  );
+  if (cleanPushupCalibration) {
+    sanitized.pushupRegressionCalibration = stripUndefinedDeep(cleanPushupCalibration);
+  }
 
   if (typeof prog.xpBaseline === 'number' && Number.isFinite(prog.xpBaseline)) {
     sanitized.xpBaseline = clampNum(prog.xpBaseline, 0, 10000000, 0);
@@ -774,6 +784,23 @@ export function mergeCloudAndLocalData(
       ...(cp.readinessHistory || {}),
     },
     benchmarkHistory: sanitizeBenchmarkHistory(Array.from(benchMap.values())),
+    ...(() => {
+      const localCal = sanitizePushupRegressionCalibration(
+        localProgression.pushupRegressionCalibration
+      );
+      const cloudCal = sanitizePushupRegressionCalibration(cp.pushupRegressionCalibration);
+      const chosen =
+        localCal && cloudCal
+          ? cloudCal.calibratedAt > localCal.calibratedAt
+            ? cloudCal
+            : localCal.calibratedAt > cloudCal.calibratedAt
+              ? localCal
+              : cloudIsNewer
+                ? cloudCal
+                : localCal
+          : localCal || cloudCal;
+      return chosen ? { pushupRegressionCalibration: chosen } : {};
+    })(),
     equipmentInventory: normalizeUserEquipmentInventory(
       cloudIsNewer
         ? (cp.equipmentInventory ?? localProgression.equipmentInventory)
@@ -792,6 +819,9 @@ export function mergeCloudAndLocalData(
           backInjuryAwareness: true,
         },
   };
+  if (!sanitizePushupRegressionCalibration(rawMergedProg.pushupRegressionCalibration)) {
+    delete rawMergedProg.pushupRegressionCalibration;
+  }
 
   const currentZagrebDate = options?.asOfDateKey || getZagrebDateString();
 

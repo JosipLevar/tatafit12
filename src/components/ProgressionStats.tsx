@@ -3,6 +3,7 @@ import {
   DailyWorkout,
   EquipmentId,
   ExerciseItem,
+  PushupRegressionCalibration,
   ReadinessLevel,
   TataWorkoutMode,
   UserProgression,
@@ -23,6 +24,7 @@ import {
 import { analyzeLoadAndJointReaction, formatLogMetricsLine } from '../utils/loadMonitor';
 import { WorkoutCalendar } from './WorkoutCalendar';
 import { WeeklyReviewCard } from './WeeklyReviewCard';
+import { PushupCalibrationCard } from './PushupCalibrationCard';
 import {
   Dumbbell,
   ShieldCheck,
@@ -53,6 +55,7 @@ interface ProgressionStatsProps {
   onOpenDadGuide?: () => void;
   onOpenBackupSync?: () => void;
   onUpdateEquipmentInventory?: (equipment: EquipmentId[]) => void;
+  onSavePushupCalibration?: (calibration: PushupRegressionCalibration) => void;
 }
 
 export const ProgressionStats: React.FC<ProgressionStatsProps> = ({
@@ -67,7 +70,8 @@ export const ProgressionStats: React.FC<ProgressionStatsProps> = ({
   onMoveTodayLogToYesterday,
   onOpenDadGuide,
   onOpenBackupSync,
-  onUpdateEquipmentInventory
+  onUpdateEquipmentInventory,
+  onSavePushupCalibration
 }) => {
   const ownedEquipment = normalizeUserEquipmentInventory(progression.equipmentInventory);
   const ownedEquipmentSet = new Set<EquipmentId>(ownedEquipment);
@@ -81,8 +85,8 @@ export const ProgressionStats: React.FC<ProgressionStatsProps> = ({
     onUpdateEquipmentInventory(next);
   };
   const benchmarkHistory = sortBenchmarkHistory(progression.benchmarkHistory).reverse();
-  const scaling = computeBenchmarkScaling(progression);
   const todayStr = getZagrebDateString();
+  const scaling = computeBenchmarkScaling(progression, logs, todayStr);
   const weeklyWorkoutsCount = logs.filter(
     l => l.status === 'completed' && isSameZagrebWeek(l.dateKey, todayStr)
   ).length;
@@ -404,10 +408,19 @@ export const ProgressionStats: React.FC<ProgressionStatsProps> = ({
               Sklekovi · {scaling.pushupsSource.sourceQuality === 'valid' ? 'Valjan' : scaling.pushupsSource.sourceQuality === 'legacy_unverified' ? 'Stari zapis' : 'Osnovna baza'}
             </span>
             <span className="text-sm font-black font-mono text-rose-300 mt-0.5 block">
-              {scaling.pushWorkingReps} pon. / ser.
+              {scaling.pushupSubZone === 'low_incline' &&
+              scaling.pushupRegressionStatus !== 'calibrated'
+                ? 'Čeka kalibraciju'
+                : `${scaling.pushWorkingReps} pon. / ser.`}
             </span>
             <span className="text-[10px] text-slate-400 block mt-0.5">
-              Piramida 1–{scaling.pyramidPeak}–1 · EMOM {scaling.emomPushReps}
+              {scaling.pushupSubZone === 'low_incline'
+                ? scaling.pushupRegressionStatus === 'calibrated'
+                  ? `${scaling.pushupVariantLabel} · Izazov ${scaling.pushupChallengePlan.sets}×${scaling.pushupChallengePlan.repsPerSet}`
+                  : 'Povišeni sklekovi (privremeno 3×5)'
+                : scaling.pushupSubZone === 'low_floor'
+                  ? `Na podu · Izazov ${scaling.pushupChallengePlan.sets}×${scaling.pushupChallengePlan.repsPerSet}`
+                  : `Piramida 1–${scaling.pyramidPeak}–1 · EMOM ${scaling.emomPushReps}`}
             </span>
           </div>
 
@@ -447,6 +460,14 @@ export const ProgressionStats: React.FC<ProgressionStatsProps> = ({
             </span>
           </div>
         </div>
+
+        {scaling.pushupSubZone === 'low_incline' && onSavePushupCalibration && (
+          <PushupCalibrationCard
+            scaling={scaling}
+            todayDateKey={todayStr}
+            onSaveCalibration={onSavePushupCalibration}
+          />
+        )}
 
         {benchmarkHistory.length === 0 ? (
           <p className="text-xs text-slate-400 leading-relaxed">

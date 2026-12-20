@@ -811,6 +811,7 @@ export function getExerciseNavigationBlockState(params: {
 export function shouldUsePerSetTracker(exercise: ExerciseItem): boolean {
   if (!exercise || !exercise.id) return false;
   if (exercise.id.startsWith('bench_')) return false;
+  if (exercise.id === 'chal_pushups') return true;
   if (exercise.isTotalDailyTarget === true) return false;
   if (
     exercise.id.startsWith('walk_') ||
