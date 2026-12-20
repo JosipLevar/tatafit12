@@ -212,7 +212,7 @@ export function getAdaptiveDailyPlan(
       benchmarkStatus.daysSince !== null
         ? `Prošlo je ${benchmarkStatus.daysSince} dana od zadnjeg testiranja.`
         : 'Vrijeme je za polazno mjerenje tvoje bazne snage i izdržljivosti.';
-    description = `Zelena zona aktivirana — Automatski Mjesečni Benchmark Test! ${sinceLabel} Testiraš 4 objektivne discipline (Max Wall Sit, Max Plank, Max Sklekovi u 1 seriji i Prone W-Hold gornjih leđa) za +75 bonus XP povrh bodova treninga.`;
+    description = `Zelena zona aktivirana — Automatski Mjesečni Benchmark Test! ${sinceLabel} Testiraš 4 usko definirane discipline (Wall Sit, Prednji Plank, Max Sklekovi i Prone W-Hold) s najmanje 3 min odmora između maksimalnih testova. Donosi do 120 XP proporcionalno valjanim testovima (XP Engine Lite).`;
   } else if (effectiveLevel === 'yellow' || readiness?.isVolumeReduced) {
     description = `${recommendation.explanationHr} ${equipmentSafeTemplate.description}`;
   }

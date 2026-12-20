@@ -427,7 +427,7 @@ export function getWorkoutDatabase(progression: {
   const pLevel = progression.calisthenicsLevel || 2;
   const pushupChallengeCount =
     scale.pushupsSource.sourceQuality !== 'none'
-      ? Math.max(progression.challengePushups || 100, scale.pushupChallengeDailyTarget)
+      ? scale.pushupChallengeDailyTarget
       : progression.challengePushups || 100;
   const stepsTarget = progression.walkingStepsTarget || 10000;
   const coreReps = progression.coreChallengeReps || 100;
@@ -943,21 +943,18 @@ export function getWorkoutDatabase(progression: {
     {
       id: 'iso_supine_elbow_back_drive',
       name: 'Supine Elbow Back Drive (Podno otvaranje za romboide)',
-      croatianName: `Podni most laktovima za gornja leđa (${scale.scapularHoldWorkSec}s)`,
+      croatianName: 'Podni most laktovima za gornja leđa (35s)',
       sets: 3,
-      reps: `${scale.scapularHoldWorkSec} sekundi`,
-      targetCount: scale.scapularHoldWorkSec,
+      reps: '35 sekundi',
+      targetCount: 35,
       isTimed: true,
-      durationSeconds: scale.scapularHoldWorkSec,
+      durationSeconds: 35,
       tempo: 'Kontinuirani pritisak laktovima u pod',
       restSeconds: 50,
       description: 'Lezi na yoga strunjaču savijenih koljena (zdjelica mirno na podu). Savij laktove pod 90° uz tijelo, stisni šake prema stropu i snažno gurni laktove i stražnja ramena u pod, odižući prsni koš 2 cm dok lopatice spajaš prema kralježnici.',
       backFriendlyTip: 'Jedna od najpametnijih kućnih vježbi za gornja leđa i stražnje rame bez ikakvih sprava – lumbalna kralježnica ostaje potpuno rasterećena na podu.',
       targetMuscles: ['Romboidi', 'Srednji trapez', 'Stražnje rame'],
-      progressionNote:
-        scale.upperBackSource.sourceQuality !== 'none'
-          ? `Gruba referenca iz W-Hold testa (${scale.upperBackSource.rawValue}s)`
-          : 'Konzervativna baza izdržljivosti lopatica',
+      progressionNote: 'Konzervativna baza izometrije gornjih leđa (ne skalira se iz Prone W-Holda)',
     },
   ];
 
@@ -1521,7 +1518,7 @@ export function getWorkoutDatabase(progression: {
       title: 'Izometrija Snaga: Gornja Leđa, Prsa (Blok) & Zid',
       type: 'isometrics',
       typeLabel: 'Izometrija',
-      tagline: `Wall Sit (${scale.wallSitWorkSec}s), Veslanje ručnikom (35s), Yoga Block Stisak (35s) & Podni most (${scale.scapularHoldWorkSec}s)`,
+      tagline: `Wall Sit (${scale.wallSitWorkSec}s), Veslanje ručnikom (35s), Yoga Block Stisak (35s) & Podni most (35s)`,
       durationMin: 20,
       intensity: 'Umjeren',
       level: pLevel,
@@ -1529,7 +1526,7 @@ export function getWorkoutDatabase(progression: {
       isMandatoryBackRoutine: false,
       progressionSummary: scale.summaryTagline,
       muscleGroups: ['upper_back', 'chest', 'arms', 'quads'] as MuscleGroupKey[],
-      description: 'Najsigurnija metoda snage s nula udara na zglobove — Wall Sit se skalira izravno iz Benchmark Wall Sita, podni most koristi grubu referencu W-Holda, a veslanje ručnikom i stisak bloka koriste vlastitu konzervativnu bazu.',
+      description: 'Najsigurnija metoda snage s nula udara na zglobove — Wall Sit se skalira izravno iz Benchmark Wall Sita, dok veslanje ručnikom, stisak bloka i podni most koriste vlastitu konzervativnu bazu.',
       dadTip: 'Trebaš samo ručnik, yoga blok i zid. Noge možeš ujutro, a blok za gornji dio tijela popodne.',
       exercises: isometricExercises,
       microExercises: [

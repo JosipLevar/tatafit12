@@ -236,7 +236,14 @@ export function buildPhase3Workouts(ctx: Phase3ProgramBuildContext): DailyWorkou
   // =========================================================================
   // TRENING B – UPPER BODY & BACK BALANCE (~50 min incl. warm-up & cooldown)
   // =========================================================================
-  const pushWorkingReps = Math.max(8, Math.min(15, scale.pushWorkingReps));
+  const pushWorkingReps =
+    scale.pushupsSource.sourceQuality !== 'none'
+      ? Math.min(15, scale.pushWorkingReps)
+      : Math.max(8, Math.min(15, scale.pushWorkingReps));
+  const strengthCPushReps =
+    scale.pushupsSource.sourceQuality !== 'none'
+      ? Math.max(1, Math.min(pushWorkingReps, Math.round(pushWorkingReps * 0.85)))
+      : Math.max(6, Math.round(pushWorkingReps * 0.85));
   // Pike push-ups (vertikalni potisak) NE smiju se skalirati iz testa horizontalnih sklekova;
   // koriste konzervativnu bazu i stvarnu evidenciju serija iz Exercise Progression Enginea.
   const pikeWorkingReps = 8;
@@ -484,8 +491,8 @@ export function buildPhase3Workouts(ctx: Phase3ProgramBuildContext): DailyWorkou
       name: 'Kontrolirani Sklekovi na Ručkama s 1s pauzom na dnu',
       croatianName: 'Tempo sklekovi na ručkama (1s pauza u dnu)',
       sets: 3,
-      reps: `${Math.max(6, Math.round(pushWorkingReps * 0.85))} ponavljanja`,
-      targetCount: Math.max(6, Math.round(pushWorkingReps * 0.85)),
+      reps: `${strengthCPushReps} ponavljanja`,
+      targetCount: strengthCPushReps,
       tempo: '3s spuštanje, 1s čista pauza na dnu, 1s potisak',
       restSeconds: 60,
       exerciseRole: 'main',

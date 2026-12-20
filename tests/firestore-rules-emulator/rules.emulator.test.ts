@@ -913,15 +913,15 @@ describe('Benchmark 2.0 Emulator – Opcionalni painRating/difficultyFeedback i 
               testAssessments: {
                 bench_wall_sit: {
                   quality: 'valid',
-                  stopReason: 'muscular_fatigue',
+                  stopReason: 'technical_limit',
                 },
                 bench_plank: {
                   quality: 'valid',
-                  stopReason: 'form_breakdown',
+                  stopReason: 'technical_limit',
                 },
                 bench_max_pushups: {
                   quality: 'pain_stopped',
-                  stopReason: 'pain_or_discomfort',
+                  stopReason: 'pain',
                   painEvent: {
                     location: 'shoulder',
                     side: 'right',
@@ -932,7 +932,7 @@ describe('Benchmark 2.0 Emulator – Opcionalni painRating/difficultyFeedback i 
                 },
                 bench_upper_back_hold: {
                   quality: 'valid',
-                  stopReason: 'muscular_fatigue',
+                  stopReason: 'technical_limit',
                 },
               },
             },

@@ -25,6 +25,8 @@ import {
   getEffectiveBenchmarkTestQuality,
   hasAnyAttemptedBenchmarkTest,
   isBenchmarkTestUsableForScaling,
+  isStopReasonAllowedForValidTest,
+  resolveQualityWithStopReason,
   sortBenchmarkHistory,
 } from '../utils/benchmarkProgression';
 import {
@@ -213,6 +215,9 @@ export function buildBenchmarkResultFromDraft(draft: BenchmarkModalDraft): Bench
       }
     }
 
+    // Reconcile quality with stopReason so voluntary_stop/setup_problem/pain/other never pass as valid
+    resolvedQuality = resolveQualityWithStopReason(resolvedQuality, row.stopReason);
+
     if (resolvedQuality === 'not_performed') {
       numericValues[testId] = 0;
       testAssessments[testId] = { quality: 'not_performed' };
@@ -392,6 +397,11 @@ export const BenchmarkModal: React.FC<BenchmarkModalProps> = ({
       return {
         ...prev,
         quality,
+        // Clear incompatible stopReason when user explicitly switches back to valid
+        stopReason:
+          quality === 'valid' && !isStopReasonAllowedForValidTest(prev.stopReason)
+            ? 'technical_limit'
+            : prev.stopReason,
       };
     });
   };
@@ -608,14 +618,16 @@ export const BenchmarkModal: React.FC<BenchmarkModalProps> = ({
                           </label>
                           <select
                             value={row.stopReason || ''}
-                            onChange={e =>
+                            onChange={e => {
+                              const nextStopReason = (e.target.value || undefined) as
+                                | BenchmarkStopReason
+                                | undefined;
                               updateTest(testId, prev => ({
                                 ...prev,
-                                stopReason: (e.target.value || undefined) as
-                                  | BenchmarkStopReason
-                                  | undefined,
-                              }))
-                            }
+                                stopReason: nextStopReason,
+                                quality: resolveQualityWithStopReason(prev.quality, nextStopReason),
+                              }));
+                            }}
                             className="w-full bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-2 text-xs text-slate-200 focus:border-amber-400 focus:outline-none"
                           >
                             <option value="">— Nije navedeno —</option>

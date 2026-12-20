@@ -437,13 +437,13 @@ export const ProgressionStats: React.FC<ProgressionStatsProps> = ({
 
           <div className="bg-slate-950 border border-slate-800/90 rounded-2xl p-3">
             <span className="text-[10px] uppercase font-bold text-slate-500 block">
-              Prone W-Hold · {scaling.upperBackSource.sourceQuality === 'valid' ? 'Valjan' : scaling.upperBackSource.sourceQuality === 'legacy_unverified' ? 'Stari zapis' : 'Osnovna baza'}
+              Prone W-Hold · {scaling.upperBackSource.sourceQuality === 'valid' ? 'Valjan' : scaling.upperBackSource.sourceQuality === 'legacy_unverified' ? 'Stari zapis' : 'Nije mjereno'}
             </span>
             <span className="text-sm font-black font-mono text-indigo-300 mt-0.5 block">
-              Lopatice ~{scaling.scapularHoldWorkSec}s
+              {scaling.upperBackSource.rawValue ? `${scaling.upperBackSource.rawValue}s` : 'Nije mjereno'}
             </span>
             <span className="text-[10px] text-slate-400 block mt-0.5">
-              Samo gruba referenca izdržljivosti
+              Samo praćenje napretka (ne skalira vježbe)
             </span>
           </div>
         </div>

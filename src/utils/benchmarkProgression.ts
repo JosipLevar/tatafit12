@@ -138,9 +138,9 @@ export const BENCHMARK_TEST_META: Record<BenchmarkTestId, BenchmarkTestMeta> = {
     isTimed: true,
     restMinSeconds: 180,
     maxSanityValue: 600,
-    whatItMeasures: 'Mjeri izometrijsku izdržljivost lopatičnih mišića i gornjih leđa bez vanjskog opterećenja.',
+    whatItMeasures: 'Mjeri izometrijsku izdržljivost lopatičnih mišića i gornjih leđa u ležećem položaju na prsima bez vanjskog opterećenja.',
     whatItDoesNotProve:
-      'Ne mjeri pravu snagu povlačenja (veslanja), snagu bicepsa niti pritisak prsa.',
+      'Ne mjeri pravu snagu povlačenja (veslanja), bicepsa, prsa niti zatvoreno-lančanog podnog mosta laktovima — služi isključivo za praćenje i usporedbu napretka bez automatskog skaliranja vježbi.',
     protocolSummary:
       'Lezi na prsa, čelo osloni na smotani ručnik, ruke podigni od poda u položaju slova W uz stabilan stisak lopatica.',
     stopCriteria:
@@ -347,6 +347,40 @@ export function hasPreExistingPainOnly(assessment?: BenchmarkTestAssessment): bo
 }
 
 /**
+ * Returns true ONLY for stop reasons compatible with a true maximal, standardized `valid` test:
+ * - `undefined` (not explicitly filled, assuming standard maximal protocol)
+ * - `'technical_limit'` (true technical / muscular limit under clean form)
+ *
+ * All other stop reasons (`'voluntary_stop'`, `'pain'`, `'setup_problem'`, `'other'`)
+ * disqualify a test from being treated as a maximal `valid` benchmark.
+ */
+export function isStopReasonAllowedForValidTest(stopReason?: BenchmarkStopReason): boolean {
+  return stopReason === undefined || stopReason === 'technical_limit';
+}
+
+/**
+ * Reconciles a recorded `quality` with its `stopReason` according to strict Benchmark 2.0 rules:
+ * - `valid` + `undefined` or `'technical_limit'` -> `'valid'`
+ * - `valid` + `'pain'` -> `'pain_stopped'`
+ * - `valid` + `'voluntary_stop'` -> `'submaximal'`
+ * - `valid` + `'setup_problem'` -> `'modified'`
+ * - `valid` + `'other'` -> `'submaximal'`
+ * - Non-`valid` qualities (`submaximal`, `pain_stopped`, `modified`, `not_performed`) are preserved
+ *   (with `pain` stopReason never upgrading anything into `valid`).
+ */
+export function resolveQualityWithStopReason(
+  quality: BenchmarkTestQuality,
+  stopReason?: BenchmarkStopReason
+): BenchmarkTestQuality {
+  if (quality !== 'valid') return quality;
+  if (isStopReasonAllowedForValidTest(stopReason)) return 'valid';
+  if (stopReason === 'pain') return 'pain_stopped';
+  if (stopReason === 'setup_problem') return 'modified';
+  // voluntary_stop & other: stopped before verified maximal technical limit
+  return 'submaximal';
+}
+
+/**
  * Resolves the effective quality status for a single test in a `BenchmarkResult`.
  *
  * Rules:
@@ -358,6 +392,9 @@ export function hasPreExistingPainOnly(assessment?: BenchmarkTestAssessment): bo
  *   can NEVER be `valid` (elevated to `pain_stopped` if marked `valid`).
  * - Pre-existing pain (`before_exercise`) is NOT attributed to the test and does NOT automatically
  *   invalidate a `valid` test.
+ * - A `valid` test MUST have `stopReason` equal to `undefined` or `'technical_limit'`.
+ *   Disqualifying stop reasons (`voluntary_stop`, `pain`, `setup_problem`, `other`) downgrade
+ *   effective quality so the result NEVER enters scaling or comparison.
  */
 export function getEffectiveBenchmarkTestQuality(
   result: BenchmarkResult,
@@ -378,15 +415,20 @@ export function getEffectiveBenchmarkTestQuality(
     return assessment.quality === 'valid' ? 'pain_stopped' : assessment.quality;
   }
 
-  if (assessment.quality === 'valid') {
+  const reconciledQuality = resolveQualityWithStopReason(
+    assessment.quality,
+    assessment.stopReason
+  );
+
+  if (reconciledQuality === 'valid') {
     return value > 0 ? 'valid' : 'not_performed';
   }
 
-  if (assessment.quality === 'submaximal' || assessment.quality === 'modified') {
-    return value > 0 ? assessment.quality : 'not_performed';
+  if (reconciledQuality === 'submaximal' || reconciledQuality === 'modified') {
+    return value > 0 ? reconciledQuality : 'not_performed';
   }
 
-  return assessment.quality;
+  return reconciledQuality;
 }
 
 /**
@@ -698,16 +740,20 @@ export function buildBenchmarkComparison(
 // Benchmark 2.0 Narrow, Direct-Only Scaling Engine
 // ============================================================================
 
+export type BenchmarkScalingZone = 'none' | 'low' | 'mid' | 'high';
+
 export interface BenchmarkTestScalingSource {
   testId: BenchmarkTestId;
   rawValue: number | null;
   effectiveValue: number;
   sourceDateKey: string | null;
   sourceQuality: 'valid' | 'legacy_unverified' | 'none';
+  scalingZone: BenchmarkScalingZone;
 }
 
 export interface BenchmarkScaling {
   hasBenchmark: boolean;
+  /** True ONLY when at least one of the 3 directly-scaled tests (Pushups, Wall Sit, Plank) has a usable result. */
   hasAnyScalingBenchmark: boolean;
   hasLegacyUnverifiedSource: boolean;
   latestBenchmark: BenchmarkResult | null;
@@ -718,14 +764,15 @@ export interface BenchmarkScaling {
   pushupsSource: BenchmarkTestScalingSource;
   wallSitSource: BenchmarkTestScalingSource;
   plankSource: BenchmarkTestScalingSource;
+  /** Tracked for longitudinal comparison only — Prone W-Hold does NOT auto-scale workout exercises. */
   upperBackSource: BenchmarkTestScalingSource;
 
   // 1. Pushups (ONLY standard pushups, close horizontal push variants, pushup EMOM, pushup pyramid, pushup challenge)
   effectiveMaxPushups: number;
   pushTier: 1 | 2 | 3 | 4;
-  pushWorkingReps: number;      // ~55% of max, clamped 6-22
-  emomPushReps: number;         // ~45% of max, clamped 6-16
-  pyramidPeak: number;          // 5, 6, 7, or 8
+  pushWorkingReps: number;      // Low (1-10): conservative <= max; Mid (11-29): ~55% (6-16); High (30+): 16-22
+  emomPushReps: number;         // Low (1-10): 1-5 (<= working); Mid (11-29): ~45% (5-13); High (30+): 13-16
+  pyramidPeak: number;          // Low (1-10): 1-4 (never > max); Mid (11-29): 5-8; High (30+): 8
   pyramidSetsCount: number;     // 2 * peak - 1
   pyramidTotalReps: number;     // peak * peak
   pyramidSequenceLabel: string; // e.g. "1-2-3-4-5-6-5-4-3-2-1"
@@ -736,17 +783,16 @@ export interface BenchmarkScaling {
 
   // 2. Wall Sit (ONLY direct Wall Sit holds & Wall Sit EMOM — NEVER squats, split squats, glute bridges)
   effectiveWallSitSec: number;
-  wallSitWorkSec: number;       // ~70% of max, rounded to 5s, clamped 30-90
-  emomWallSitSec: number;       // clamped 30-45 (fits 60s EMOM minute with rest)
+  wallSitWorkSec: number;       // Low (1-40s): conservative <= max; Mid (41-120s): ~70% (30-85s); High (>120s): 90s cap
+  emomWallSitSec: number;       // Always <= wallSitWorkSec, <= effectiveWallSitSec, and <= 45s
 
   // 3. Front Plank (ONLY standard front plank & direct front plank variants — NEVER Dead Bug, Side Plank, Beast Hold)
   effectivePlankSec: number;
-  plankWorkSec: number;         // ~68% of max, rounded to 5s, clamped 30-80
-  emomPlankWorkSec: number;     // clamped 30-45 (fits 60s EMOM minute)
+  plankWorkSec: number;         // Low (1-40s): conservative <= max; Mid (41-115s): ~68% (30-75s); High (>=116s): 80s cap
+  emomPlankWorkSec: number;     // Always <= plankWorkSec, <= effectivePlankSec, and <= 45s
 
-  // 4. Prone W-Hold (ONLY rough reference for direct scapular endurance — NEVER rows, biceps curls, chest crush)
+  // 4. Prone W-Hold (longitudinal tracking only — NEVER auto-scales workouts)
   effectiveUpperBackSec: number;
-  scapularHoldWorkSec: number;  // ~70% of max, rounded to 5s, clamped 25-60
 
   // Human-readable summary line for cards & AI Coach
   summaryTagline: string;
@@ -769,6 +815,28 @@ export type BenchmarkScalingInput = Pick<
 
 const LEGACY_CONSERVATIVE_FACTOR = 0.9;
 
+function classifyScalingZone(
+  testId: BenchmarkTestId,
+  sourceQuality: 'valid' | 'legacy_unverified' | 'none',
+  effectiveValue: number
+): BenchmarkScalingZone {
+  if (sourceQuality === 'none' || testId === 'bench_upper_back_hold') return 'none';
+  if (testId === 'bench_max_pushups') {
+    if (effectiveValue <= 10) return 'low';
+    if (effectiveValue < 30) return 'mid';
+    return 'high';
+  }
+  if (testId === 'bench_wall_sit') {
+    if (effectiveValue <= 40) return 'low';
+    if (effectiveValue <= 120) return 'mid';
+    return 'high';
+  }
+  // bench_plank
+  if (effectiveValue <= 40) return 'low';
+  if (effectiveValue <= 115) return 'mid';
+  return 'high';
+}
+
 function resolveTestScalingSource(
   sortedAsc: BenchmarkResult[],
   testId: BenchmarkTestId,
@@ -786,15 +854,18 @@ function resolveTestScalingSource(
         effectiveValue: rawValue,
         sourceDateKey: entry.dateKey,
         sourceQuality: 'valid',
+        scalingZone: classifyScalingZone(testId, 'valid', rawValue),
       };
     }
     if (quality === 'legacy_unverified') {
+      const damped = Math.max(1, Math.round(rawValue * LEGACY_CONSERVATIVE_FACTOR));
       return {
         testId,
         rawValue,
-        effectiveValue: Math.max(1, Math.round(rawValue * LEGACY_CONSERVATIVE_FACTOR)),
+        effectiveValue: damped,
         sourceDateKey: entry.dateKey,
         sourceQuality: 'legacy_unverified',
+        scalingZone: classifyScalingZone(testId, 'legacy_unverified', damped),
       };
     }
   }
@@ -805,7 +876,167 @@ function resolveTestScalingSource(
     effectiveValue: fallbackValue,
     sourceDateKey: null,
     sourceQuality: 'none',
+    scalingZone: 'none',
   };
+}
+
+/**
+ * Computes Pushups working targets across Low (1-10), Mid (11-29), and High (30+) zones.
+ * Invariant: when a benchmark exists, `pushWorkingReps`, `emomPushReps`, and `pyramidPeak`
+ * NEVER exceed `effectiveMaxPushups`.
+ */
+function computePushupTargets(
+  effectiveMaxPushups: number,
+  sourceQuality: 'valid' | 'legacy_unverified' | 'none',
+  fallbackChallengePushups?: number
+): {
+  pushTier: 1 | 2 | 3 | 4;
+  pushWorkingReps: number;
+  emomPushReps: number;
+  pyramidPeak: number;
+  pushupChallengeDailyTarget: number;
+} {
+  let pushTier: 1 | 2 | 3 | 4 = 1;
+  if (effectiveMaxPushups >= 30) pushTier = 4;
+  else if (effectiveMaxPushups >= 20) pushTier = 3;
+  else if (effectiveMaxPushups >= 12) pushTier = 2;
+
+  if (effectiveMaxPushups <= 10) {
+    // Low zone (1..10): strictly conservative submaximal reps, NEVER exceeding measured max
+    const pushWorkingReps =
+      effectiveMaxPushups <= 2
+        ? 1
+        : Math.min(effectiveMaxPushups - 1, Math.max(2, Math.round(effectiveMaxPushups * 0.6)));
+    const emomPushReps =
+      effectiveMaxPushups <= 2
+        ? 1
+        : Math.min(pushWorkingReps, Math.max(1, Math.round(effectiveMaxPushups * 0.45)));
+    const pyramidPeak =
+      effectiveMaxPushups <= 2
+        ? 1
+        : effectiveMaxPushups <= 4
+          ? 2
+          : effectiveMaxPushups <= 7
+            ? 3
+            : 4;
+    const pushupChallengeDailyTarget =
+      sourceQuality !== 'none'
+        ? clamp(Math.round((effectiveMaxPushups * 3) / 5) * 5, 5, 50)
+        : fallbackChallengePushups || 100;
+
+    return {
+      pushTier: 1,
+      pushWorkingReps,
+      emomPushReps,
+      pyramidPeak,
+      pushupChallengeDailyTarget,
+    };
+  }
+
+  if (effectiveMaxPushups < 30) {
+    // Mid zone (11..29): standard ~55% working reps, ~45% EMOM reps
+    const pushWorkingReps = clamp(Math.round(effectiveMaxPushups * 0.55), 6, 16);
+    const emomPushReps = clamp(Math.round(effectiveMaxPushups * 0.45), 5, 13);
+    const pyramidPeak =
+      effectiveMaxPushups >= 28
+        ? 8
+        : effectiveMaxPushups >= 20
+          ? 7
+          : effectiveMaxPushups >= 14
+            ? 6
+            : 5;
+    const pushupChallengeDailyTarget =
+      sourceQuality !== 'none'
+        ? clamp(Math.round((effectiveMaxPushups * 4) / 10) * 10, 40, 120)
+        : fallbackChallengePushups || 100;
+
+    return {
+      pushTier,
+      pushWorkingReps,
+      emomPushReps,
+      pyramidPeak,
+      pushupChallengeDailyTarget,
+    };
+  }
+
+  // High zone (30+): cap rep volume and shift stimulus to tempo/deficit/decline
+  const pushWorkingReps = clamp(Math.round(effectiveMaxPushups * 0.55), 16, 22);
+  const emomPushReps = clamp(Math.round(effectiveMaxPushups * 0.45), 13, 16);
+  const pyramidPeak = 8;
+  const pushupChallengeDailyTarget =
+    sourceQuality !== 'none'
+      ? clamp(Math.round((effectiveMaxPushups * 4) / 10) * 10, 120, 150)
+      : fallbackChallengePushups || 100;
+
+  return {
+    pushTier: 4,
+    pushWorkingReps,
+    emomPushReps,
+    pyramidPeak,
+    pushupChallengeDailyTarget,
+  };
+}
+
+/**
+ * Computes Wall Sit working targets across Low (1-40s), Mid (41-120s), and High (>120s) zones.
+ * Monotonic across all positive integers; NEVER exceeds `effectiveWallSitSec`.
+ */
+function computeWallSitTargets(effectiveWallSitSec: number): {
+  wallSitWorkSec: number;
+  emomWallSitSec: number;
+} {
+  if (effectiveWallSitSec <= 40) {
+    // Low zone: exact conservative rounding below 15s, 5s increments for 15..40s, never > max
+    const wallSitWorkSec =
+      effectiveWallSitSec < 15
+        ? Math.max(1, Math.min(effectiveWallSitSec, Math.round(effectiveWallSitSec * 0.7)))
+        : Math.min(effectiveWallSitSec, Math.max(10, roundToFive(effectiveWallSitSec * 0.7)));
+    const emomWallSitSec =
+      effectiveWallSitSec < 15
+        ? Math.max(1, Math.min(wallSitWorkSec, Math.round(effectiveWallSitSec * 0.6)))
+        : Math.min(wallSitWorkSec, Math.max(10, roundToFive(effectiveWallSitSec * 0.6)));
+    return { wallSitWorkSec, emomWallSitSec };
+  }
+
+  if (effectiveWallSitSec <= 120) {
+    // Mid zone (41..120s): ~70% working hold (30..85s), ~60% EMOM (25..45s)
+    const wallSitWorkSec = clamp(roundToFive(effectiveWallSitSec * 0.7), 30, 85);
+    const emomWallSitSec = clamp(roundToFive(effectiveWallSitSec * 0.6), 25, 45);
+    return { wallSitWorkSec, emomWallSitSec };
+  }
+
+  // High zone (>120s): safe upper cap (90s regular / 45s EMOM to preserve >=15s EMOM rest)
+  return { wallSitWorkSec: 90, emomWallSitSec: 45 };
+}
+
+/**
+ * Computes Front Plank working targets across Low (1-40s), Mid (41-115s), and High (>=116s) zones.
+ * Monotonic across all positive integers; NEVER exceeds `effectivePlankSec`.
+ */
+function computePlankTargets(effectivePlankSec: number): {
+  plankWorkSec: number;
+  emomPlankWorkSec: number;
+} {
+  if (effectivePlankSec <= 40) {
+    const plankWorkSec =
+      effectivePlankSec < 15
+        ? Math.max(1, Math.min(effectivePlankSec, Math.round(effectivePlankSec * 0.68)))
+        : Math.min(effectivePlankSec, Math.max(10, roundToFive(effectivePlankSec * 0.68)));
+    const emomPlankWorkSec =
+      effectivePlankSec < 15
+        ? Math.max(1, Math.min(plankWorkSec, Math.round(effectivePlankSec * 0.58)))
+        : Math.min(plankWorkSec, Math.max(10, roundToFive(effectivePlankSec * 0.58)));
+    return { plankWorkSec, emomPlankWorkSec };
+  }
+
+  if (effectivePlankSec <= 115) {
+    const plankWorkSec = clamp(roundToFive(effectivePlankSec * 0.68), 30, 75);
+    const emomPlankWorkSec = clamp(roundToFive(effectivePlankSec * 0.58), 25, 45);
+    return { plankWorkSec, emomPlankWorkSec };
+  }
+
+  // High zone (>=116s): cap at 80s regular / 45s EMOM
+  return { plankWorkSec: 80, emomPlankWorkSec: 45 };
 }
 
 /**
@@ -815,8 +1046,12 @@ function resolveTestScalingSource(
  * 1. Resolves each of the 4 tests independently by walking sorted history backwards for the latest
  *    usable (`valid`, or conservative `legacy_unverified`) measurement. A partial newer benchmark
  *    NEVER wipes an older valid result of another test.
- * 2. Ignores `submaximal`, `pain_stopped`, `modified`, `not_performed`, and `0` values.
- * 3. Only produces direct scaling targets for exercises biomechanically tied to each test.
+ * 2. Ignores `submaximal`, `pain_stopped`, `modified`, `not_performed`, disqualifying `stopReason`s,
+ *    exercise-attributed pain (`during_exercise` / `after_exercise`), and `0` values.
+ * 3. Respects actual measured capability across Low / Mid / High zones — NEVER inflates working
+ *    targets above measured capability.
+ * 4. Only scales directly tied exercises (Pushups, Wall Sit, Front Plank). Prone W-Hold is tracked
+ *    for longitudinal progress comparison ONLY and does NOT auto-scale workout exercises.
  */
 export function computeBenchmarkScaling(progression: BenchmarkScalingInput): BenchmarkScaling {
   const sortedAsc = sortBenchmarkHistory(progression.benchmarkHistory);
@@ -829,8 +1064,8 @@ export function computeBenchmarkScaling(progression: BenchmarkScalingInput): Ben
 
   // Conservative defaults when no valid measurement exists for a specific test
   const defaultPushups = clamp(12 + Math.round(levelNudge * 1.5), 10, 26);
-  const defaultWallSitSec = clamp(40 + levelNudge * 4, 35, 70);
-  const defaultPlankSec = clamp(40 + levelNudge * 4, 35, 70);
+  const defaultWallSitSec = clamp(45 + levelNudge * 4, 45, 70);
+  const defaultPlankSec = clamp(45 + levelNudge * 4, 45, 70);
   const defaultUpperBackSec = clamp(35 + levelNudge * 3, 30, 60);
 
   const pushupsSource = resolveTestScalingSource(sortedAsc, 'bench_max_pushups', defaultPushups);
@@ -842,31 +1077,30 @@ export function computeBenchmarkScaling(progression: BenchmarkScalingInput): Ben
     defaultUpperBackSec
   );
 
+  // Only the 3 directly-scaled tests drive workout scaling (W-Hold is tracking/comparison only)
+  const scaledSources = [pushupsSource, wallSitSource, plankSource];
   const allSources = [pushupsSource, wallSitSource, plankSource, upperBackSource];
-  const hasAnyScalingBenchmark = allSources.some(s => s.sourceQuality !== 'none');
+  const hasAnyScalingBenchmark = scaledSources.some(s => s.sourceQuality !== 'none');
   const hasLegacyUnverifiedSource = allSources.some(s => s.sourceQuality === 'legacy_unverified');
 
   // --- 1. PUSHUPS (horizontal push only) ---
   const effectiveMaxPushups = pushupsSource.effectiveValue;
-  let pushTier: 1 | 2 | 3 | 4 = 1;
-  if (effectiveMaxPushups >= 30) pushTier = 4;
-  else if (effectiveMaxPushups >= 20) pushTier = 3;
-  else if (effectiveMaxPushups >= 12) pushTier = 2;
-
-  const pushWorkingReps = clamp(Math.round(effectiveMaxPushups * 0.55), 6, 22);
-  const emomPushReps = clamp(Math.round(effectiveMaxPushups * 0.45), 6, 16);
-
-  const pyramidPeak =
-    effectiveMaxPushups >= 28 ? 8 : effectiveMaxPushups >= 20 ? 7 : effectiveMaxPushups >= 12 ? 6 : 5;
+  const {
+    pushTier,
+    pushWorkingReps,
+    emomPushReps,
+    pyramidPeak,
+    pushupChallengeDailyTarget,
+  } = computePushupTargets(
+    effectiveMaxPushups,
+    pushupsSource.sourceQuality,
+    progression.challengePushups
+  );
   const pyramidSetsCount = pyramidPeak * 2 - 1;
   const pyramidTotalReps = pyramidPeak * pyramidPeak;
   const pyramidSequenceLabel = buildPyramidSequence(pyramidPeak);
 
-  const pushupChallengeDailyTarget =
-    pushupsSource.sourceQuality !== 'none'
-      ? clamp(Math.round((effectiveMaxPushups * 4) / 10) * 10, 60, 150)
-      : progression.challengePushups || 100;
-
+  const isLowPushupZone = pushupsSource.scalingZone === 'low';
   const pushVariationName =
     pushTier === 4
       ? 'Duboki sklekovi na ručkama s podignutim stopalima (Decline / 3-1-1 tempo)'
@@ -874,7 +1108,9 @@ export function computeBenchmarkScaling(progression: BenchmarkScalingInput): Ben
         ? 'Duboki sklekovi na ručkama s 1s pauzom na dnu (Deficit Pause)'
         : pushTier === 2
           ? 'Duboki sklekovi na ručkama (pun opseg pokreta)'
-          : 'Kontrolirani sklekovi na ručkama ili s blagog povišenja';
+          : isLowPushupZone
+            ? 'Povišeni sklekovi (ruke na rubu kauča ili ručkama) – gradnja čiste baze'
+            : 'Kontrolirani sklekovi na ručkama ili s blagog povišenja';
 
   const pushVariationTip =
     pushTier === 4
@@ -883,7 +1119,9 @@ export function computeBenchmarkScaling(progression: BenchmarkScalingInput): Ben
         ? 'Koristi obje ručke za sklekove i spusti prsa ispod razine dlanova uz 1 sekundu mrtve pauze na dnu (bez odbijanja).'
         : pushTier === 2
           ? 'Ručke za sklekove čuvaju zapešća u neutralnom položaju i daju dublje istezanje prsnih mišića.'
-          : 'Ručke za sklekove na podu ili dlanovi na rubu kauča za čistu formu bez propadanja donjih leđa.';
+          : isLowPushupZone
+            ? 'Niski benchmark rezultat — cilj je strogo prilagođen stvarnom kapacitetu; za dodatnu kontrolu podigni dlanove na rub kauča.'
+            : 'Ručke za sklekove na podu ili dlanovi na rubu kauča za čistu formu bez propadanja donjih leđa.';
 
   const pushTempo =
     pushTier >= 3
@@ -892,17 +1130,14 @@ export function computeBenchmarkScaling(progression: BenchmarkScalingInput): Ben
 
   // --- 2. WALL SIT (Wall Sit holds only) ---
   const effectiveWallSitSec = wallSitSource.effectiveValue;
-  const wallSitWorkSec = clamp(roundToFive(effectiveWallSitSec * 0.7), 30, 90);
-  const emomWallSitSec = clamp(roundToFive(effectiveWallSitSec * 0.6), 30, 45);
+  const { wallSitWorkSec, emomWallSitSec } = computeWallSitTargets(effectiveWallSitSec);
 
   // --- 3. FRONT PLANK (front plank holds only) ---
   const effectivePlankSec = plankSource.effectiveValue;
-  const plankWorkSec = clamp(roundToFive(effectivePlankSec * 0.68), 30, 80);
-  const emomPlankWorkSec = clamp(roundToFive(effectivePlankSec * 0.58), 30, 45);
+  const { plankWorkSec, emomPlankWorkSec } = computePlankTargets(effectivePlankSec);
 
-  // --- 4. PRONE W-HOLD (rough scapular endurance reference only) ---
+  // --- 4. PRONE W-HOLD (tracked for comparison only; no automatic workout scaling) ---
   const effectiveUpperBackSec = upperBackSource.effectiveValue;
-  const scapularHoldWorkSec = clamp(roundToFive(effectiveUpperBackSec * 0.7), 25, 60);
 
   const activeParts: string[] = [];
   if (pushupsSource.sourceQuality !== 'none') {
@@ -928,8 +1163,8 @@ export function computeBenchmarkScaling(progression: BenchmarkScalingInput): Ben
   }
   if (upperBackSource.sourceQuality !== 'none') {
     activeParts.push(
-      `W-Hold ${upperBackSource.rawValue}s → lopatice ~${scapularHoldWorkSec}s${
-        upperBackSource.sourceQuality === 'legacy_unverified' ? ' (stari zapis)' : ''
+      `W-Hold ${upperBackSource.rawValue}s (samo praćenje)${
+        upperBackSource.sourceQuality === 'legacy_unverified' ? ' [stari zapis]' : ''
       }`
     );
   }
@@ -948,29 +1183,30 @@ export function computeBenchmarkScaling(progression: BenchmarkScalingInput): Ben
     return `${label}=${s.rawValue}${unit} [${tag}] → ${work}`;
   };
 
-  const aiPromptSummary = hasAnyScalingBenchmark
-    ? `Izravno Benchmark skaliranje (ne primjenjuje se na nepovezane vježbe): ${formatAiSource(
-        pushupsSource,
-        'Max Sklekovi',
-        '',
-        `radni sklekovi ~${pushWorkingReps} pon., Piramida 1-${pyramidPeak}-1`
-      )} | ${formatAiSource(
-        wallSitSource,
-        'Wall Sit',
-        's',
-        `radni Wall Sit ${wallSitWorkSec}s`
-      )} | ${formatAiSource(
-        plankSource,
-        'Plank',
-        's',
-        `prednji plank ${plankWorkSec}s`
-      )} | ${formatAiSource(
-        upperBackSource,
-        'Prone W-Hold',
-        's',
-        `gruba referenca za izdržljivost lopatica ~${scapularHoldWorkSec}s`
-      )}.`
-    : 'Nema valjanog Benchmark rezultata za izravno skaliranje — vježbe koriste konzervativne osnovne mete i stvarnu evidenciju serija/ponavljanja.';
+  const aiPromptSummary =
+    hasAnyScalingBenchmark || upperBackSource.sourceQuality !== 'none'
+      ? `Izravno Benchmark skaliranje (ne primjenjuje se na nepovezane vježbe): ${formatAiSource(
+          pushupsSource,
+          'Max Sklekovi',
+          '',
+          `radni sklekovi ~${pushWorkingReps} pon., Piramida 1-${pyramidPeak}-1`
+        )} | ${formatAiSource(
+          wallSitSource,
+          'Wall Sit',
+          's',
+          `radni Wall Sit ${wallSitWorkSec}s`
+        )} | ${formatAiSource(
+          plankSource,
+          'Plank',
+          's',
+          `prednji plank ${plankWorkSec}s`
+        )} | ${formatAiSource(
+          upperBackSource,
+          'Prone W-Hold',
+          's',
+          'samo praćenje izdržljivosti lopatica (ne skalira treninge)'
+        )}.`
+      : 'Nema valjanog Benchmark rezultata za izravno skaliranje — vježbe koriste konzervativne osnovne mete i stvarnu evidenciju serija/ponavljanja.';
 
   return {
     hasBenchmark,
@@ -1002,7 +1238,6 @@ export function computeBenchmarkScaling(progression: BenchmarkScalingInput): Ben
     plankWorkSec,
     emomPlankWorkSec,
     effectiveUpperBackSec,
-    scapularHoldWorkSec,
     summaryTagline,
     aiPromptSummary,
   };

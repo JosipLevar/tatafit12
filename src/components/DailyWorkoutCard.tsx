@@ -420,7 +420,7 @@ export const DailyWorkoutCard: React.FC<DailyWorkoutCardProps> = ({
               <Trophy className="w-5 h-5 text-amber-300 shrink-0" />
               <div className="min-w-0">
                 <span className="text-xs font-extrabold text-amber-300 block">
-                  Mjesečni Benchmark Dan · +120 XP
+                  Mjesečni Benchmark Dan · do 120 XP
                 </span>
                 <p className="text-[11px] text-slate-300 mt-0.5">
                   {recordedBenchCount === 4
@@ -828,8 +828,8 @@ export const DailyWorkoutCard: React.FC<DailyWorkoutCardProps> = ({
                     exerciseReps.bench_max_pushups,
                     exerciseReps.bench_upper_back_hold,
                   ].filter(v => (v || 0) > 0).length === 4
-                    ? 'Pregledaj & Spremi Benchmark (+120 XP)'
-                    : 'Završi Benchmark & Spremi (+120 XP)'}
+                    ? 'Pregledaj & Spremi Benchmark (do 120 XP)'
+                    : 'Završi Benchmark & Spremi (do 120 XP)'}
                 </span>
               </button>
             ) : (
