@@ -229,13 +229,15 @@ service cloud.firestore {
         && (!('equipmentInventory' in prog) || isBoundedStringList(prog.equipmentInventory, 20))
         && (!('challengeState' in prog) || isValidChallengeState(prog.challengeState))
         && (!('benchmarkHistory' in prog) || (prog.benchmarkHistory is list && prog.benchmarkHistory.size() <= 100 && (prog.benchmarkHistory.size() == 0 || prog.benchmarkHistory[0] is map)))
-        && (!('pushupRegressionCalibration' in prog) || isValidPushupRegressionCalibration(prog.pushupRegressionCalibration))
+        && (!('pushupRegressionCalibration' in prog)
+          || isValidPushupRegressionCalibration(prog.pushupRegressionCalibration)
+          || isLegacyPushupRegressionCalibration(prog.pushupRegressionCalibration))
         && (!('readinessHistory' in prog) || (prog.readinessHistory is map && prog.readinessHistory.size() <= 1000))
         && (!('lastCompletedDate' in prog) || prog.lastCompletedDate == null || isValidDateKey(prog.lastCompletedDate))
         && (!('lastSkippedDate' in prog) || prog.lastSkippedDate == null || isValidDateKey(prog.lastSkippedDate));
     }
 
-    function isValidPushupRegressionCalibration(cal) {
+    function isValidPushupRegressionCalibrationBase(cal) {
       return cal is map
         && cal.keys().hasAll([
           'variant',
@@ -271,11 +273,22 @@ service cloud.firestore {
         && cal.calibratedWorkingReps is int && cal.calibratedWorkingReps >= 8 && cal.calibratedWorkingReps <= 12
         && cal.calibratedRir is int && cal.calibratedRir >= 2 && cal.calibratedRir <= 4
         && cal.executionQuality is string && cal.executionQuality in ['clean', 'solid']
-        && (!('hadExercisePain' in cal) || cal.hadExercisePain == false)
         && isValidDateKey(cal.calibratedAt)
         && isValidDateKey(cal.benchmarkDateKey)
         && cal.benchmarkMaxPushups is int && cal.benchmarkMaxPushups >= 1 && cal.benchmarkMaxPushups <= 4
         && cal.variantSignature is string && cal.variantSignature.size() >= 1 && cal.variantSignature.size() <= 80;
+    }
+
+    function isValidPushupRegressionCalibration(cal) {
+      return isValidPushupRegressionCalibrationBase(cal)
+        && cal.keys().hasAll(['hadExercisePain'])
+        && cal.hadExercisePain is bool
+        && cal.hadExercisePain == false;
+    }
+
+    function isLegacyPushupRegressionCalibration(cal) {
+      return isValidPushupRegressionCalibrationBase(cal)
+        && !('hadExercisePain' in cal);
     }
 
     function isValidPerformedSetLoad(load) {
@@ -494,6 +507,7 @@ service cloud.firestore {
           'wasReplaced',
           'activityType',
           'primaryCategory',
+          'variantSignature',
           'createdAt',
           'updatedAt'
         ])
@@ -520,6 +534,7 @@ service cloud.firestore {
         && (!('wasReplaced' in data) || data.wasReplaced is bool)
         && (!('activityType' in data) || (data.activityType is string && data.activityType.size() <= 24))
         && (!('primaryCategory' in data) || (data.primaryCategory is string && data.primaryCategory.size() <= 40))
+        && (!('variantSignature' in data) || (data.variantSignature is string && data.variantSignature.size() >= 1 && data.variantSignature.size() <= 80))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -829,6 +844,8 @@ service cloud.firestore {
       allow create: if isVerifiedOwner(userId)
         && isValidId(userId)
         && isValidUserProfile(incoming())
+        && (!('pushupRegressionCalibration' in incoming().progression)
+          || isValidPushupRegressionCalibration(incoming().progression.pushupRegressionCalibration))
         && !('exerciseSets' in incoming().todayState)
         && !('exerciseFeedback' in incoming().todayState)
         && incoming().ownerId == userId
@@ -841,6 +858,13 @@ service cloud.firestore {
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
+        // Require explicit hadExercisePain == false on any new or modified calibration;
+        // allow omission (safe client migration) or untouched legacy equality during unrelated updates.
+        && (!('pushupRegressionCalibration' in incoming().progression)
+          || isValidPushupRegressionCalibration(incoming().progression.pushupRegressionCalibration)
+          || ('pushupRegressionCalibration' in existing().progression
+            && incoming().progression.pushupRegressionCalibration == existing().progression.pushupRegressionCalibration
+            && isLegacyPushupRegressionCalibration(existing().progression.pushupRegressionCalibration)))
         // Forbid adding or mutating inline exerciseSets/exerciseFeedback; allow omission (migration) or untouched legacy equality.
         && (!('exerciseSets' in incoming().todayState) || ('exerciseSets' in existing().todayState && incoming().todayState.exerciseSets == existing().todayState.exerciseSets))
         && (!('exerciseFeedback' in incoming().todayState) || ('exerciseFeedback' in existing().todayState && incoming().todayState.exerciseFeedback == existing().todayState.exerciseFeedback))

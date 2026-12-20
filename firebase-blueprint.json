@@ -20,7 +20,7 @@
         },
         "progression": {
           "type": "object",
-          "description": "User progression counters, XP, optional XP Engine Lite fields (xpBaseline, xpLedger, xpLegacyLogKeys, xpLegacyCutoffDate, xpMigratedAt), optional challengeState ({ active <= 2, history <= 60 }), optional pushupRegressionCalibration (individual incline push-up height calibration for benchmark zone 1-4), unlocked badge IDs, preferences, readinessHistory, benchmarkHistory, and equipmentInventory."
+          "description": "User progression counters, XP, optional XP Engine Lite fields (xpBaseline, xpLedger, xpLegacyLogKeys, xpLegacyCutoffDate, xpMigratedAt), optional challengeState ({ active <= 2, history <= 60 }), optional pushupRegressionCalibration (individual incline push-up height calibration for benchmark zone 1-4 requiring explicit hadExercisePain === false on all new/modified writes), unlocked badge IDs, preferences, readinessHistory, benchmarkHistory, and equipmentInventory."
         },
         "todayState": {
           "type": "object",
@@ -427,6 +427,7 @@
         "wasReplaced": { "type": "boolean" },
         "activityType": { "type": "string", "maxLength": 24 },
         "primaryCategory": { "type": "string", "maxLength": 40 },
+        "variantSignature": { "type": "string", "minLength": 1, "maxLength": 80, "description": "Canonical display-name-independent variant identifier (e.g. standard:floor_low, incline:counter_table:90cm)." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

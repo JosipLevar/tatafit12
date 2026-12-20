@@ -518,6 +518,7 @@ export function getWorkoutDatabase(
       targetMuscles: ['Prsni mišići', 'Prednje rame', 'Triceps'],
       progressionNote: pushBenchNote,
       ...(scale.pushLoadMetadata ? { defaultLoadMetadata: scale.pushLoadMetadata } : {}),
+      variantSignature: scale.pushupVariantSignature,
     },
     {
       id: 'upper_towel_biceps_curl',
@@ -628,6 +629,7 @@ export function getWorkoutDatabase(
             ? `Benchmark sklekovi (${scale.pushupsSource.rawValue}) → vrh 1-${pyrPeak}-1`
             : `Osnovna piramida 1-${pyrPeak}-1`,
       ...(scale.pushLoadMetadata ? { defaultLoadMetadata: scale.pushLoadMetadata } : {}),
+      variantSignature: scale.pushupVariantSignature,
     },
     {
       id: 'pyramid_upper_back_wt',
@@ -909,6 +911,7 @@ export function getWorkoutDatabase(
             ? `~45% Benchmark sklekova (${scale.pushupsSource.rawValue})`
             : 'Konzervativna baza sklekova',
       ...(scale.pushLoadMetadata ? { defaultLoadMetadata: scale.pushLoadMetadata } : {}),
+      variantSignature: scale.pushupVariantSignature,
     },
     {
       id: 'emom_box_squat_minute',
@@ -1769,6 +1772,7 @@ export function getWorkoutDatabase(
           targetMuscles: ['Prsa', 'Triceps', 'Trup'],
           progressionNote: challengePlan.explanationHr,
           ...(challengePlan.loadMetadata ? { defaultLoadMetadata: challengePlan.loadMetadata } : {}),
+          variantSignature: challengePlan.variantSignature,
         },
         {
           id: 'chal_scapular_balance',
@@ -1813,6 +1817,7 @@ export function getWorkoutDatabase(
             : 'Neutralna zapešća i čvrsti trup.',
           targetMuscles: ['Prsa', 'Trup'],
           ...(challengePlan.loadMetadata ? { defaultLoadMetadata: challengePlan.loadMetadata } : {}),
+          variantSignature: challengePlan.variantSignature,
         },
         {
           id: 'chal_scapular_micro',

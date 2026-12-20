@@ -394,6 +394,7 @@ export interface WorkoutPerformedExerciseDocData {
   wasReplaced?: boolean;
   activityType?: ActivityType;
   primaryCategory?: BalanceCategory;
+  variantSignature?: string;
 }
 
 export interface WorkoutSetDocData {
@@ -738,6 +739,9 @@ export function buildNormalizedWorkoutLogBundle(
       ...(item.wasReplaced !== undefined ? { wasReplaced: item.wasReplaced } : {}),
       ...(item.activityType !== undefined ? { activityType: item.activityType } : {}),
       ...(item.primaryCategory !== undefined ? { primaryCategory: item.primaryCategory } : {}),
+      ...(typeof item.variantSignature === 'string' && item.variantSignature.trim().length > 0
+        ? { variantSignature: item.variantSignature.trim().slice(0, 80) }
+        : {}),
     };
     performedExercises.push({ docId: peDocId, data: peData });
 
@@ -938,6 +942,9 @@ export function reassembleWorkoutLogFromSubcollections(
         : {}),
       ...(typeof raw.primaryCategory === 'string'
         ? { primaryCategory: raw.primaryCategory as BalanceCategory }
+        : {}),
+      ...(typeof raw.variantSignature === 'string' && raw.variantSignature.trim().length > 0
+        ? { variantSignature: raw.variantSignature.trim().slice(0, 80) }
         : {}),
     };
   });

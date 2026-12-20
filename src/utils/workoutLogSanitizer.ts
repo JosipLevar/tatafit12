@@ -724,6 +724,10 @@ export function sanitizeWorkoutLogForFirestore(
         primaryCategory: item.primaryCategory
           ? String(item.primaryCategory).slice(0, 40)
           : undefined,
+        variantSignature:
+          typeof item.variantSignature === 'string' && item.variantSignature.trim().length > 0
+            ? item.variantSignature.trim().slice(0, 80)
+            : undefined,
       });
     });
     docData.performedExercises = cleanPerformed;
@@ -809,6 +813,9 @@ export function deserializeWorkoutLogFromFirestore(d: Record<string, unknown>): 
             : {}),
           ...(typeof raw.primaryCategory === 'string'
             ? { primaryCategory: raw.primaryCategory as BalanceCategory }
+            : {}),
+          ...(typeof raw.variantSignature === 'string' && raw.variantSignature.trim().length > 0
+            ? { variantSignature: raw.variantSignature.trim().slice(0, 80) }
             : {}),
         };
         return record;

@@ -20,6 +20,32 @@ export interface PushupCalibrationCardProps {
   defaultExpanded?: boolean;
 }
 
+/**
+ * Explicit 3-state pain confirmation model for incline push-up calibration:
+ * - `null`: unanswered (MUST NOT allow saving or imply pain-free)
+ * - `false`: explicitly confirmed pain-free during execution (ONLY state allowed to save)
+ * - `true`: reported pain during execution (MUST block saving)
+ */
+export type CalibrationPainSelection = null | false | true;
+
+/**
+ * Resolves the initial 3-state pain selection.
+ * Pre-selects `false` ONLY when editing an already-active calibration that explicitly has `hadExercisePain === false`.
+ * For uncalibrated, stale, or legacy records, ALWAYS starts as `null` (unanswered).
+ */
+export function resolveInitialCalibrationPainSelection(
+  activeCalibration: PushupRegressionCalibration | null
+): CalibrationPainSelection {
+  return activeCalibration && activeCalibration.hadExercisePain === false ? false : null;
+}
+
+/**
+ * Pure guard: only explicit `false` (confirmed pain-free) is eligible for saving.
+ */
+export function canSubmitCalibrationPainSelection(selection: CalibrationPainSelection): boolean {
+  return selection === false;
+}
+
 const CALIBRATION_RIR_OPTIONS = [0, 1, 2, 3, 4, 5, 6] as const;
 
 const QUALITY_OPTIONS: Array<{
@@ -40,7 +66,8 @@ export const PushupCalibrationCard: React.FC<PushupCalibrationCardProps> = ({
   const status = scaling.pushupRegressionStatus;
   const activeCal = scaling.activePushupCalibration;
   const staleCal = scaling.stalePushupCalibration;
-  const seedCal = activeCal || staleCal;
+  const legacyCal = scaling.legacyUnconfirmedPushupCalibration;
+  const seedCal = activeCal || staleCal || legacyCal;
 
   const isFormInitiallyOpen =
     defaultExpanded !== undefined ? defaultExpanded : status !== 'calibrated';
@@ -60,14 +87,23 @@ export const PushupCalibrationCard: React.FC<PushupCalibrationCardProps> = ({
   const [executionQuality, setExecutionQuality] = useState<'clean' | 'solid' | 'compromised'>(
     activeCal ? activeCal.executionQuality : 'clean'
   );
-  const [hadExercisePain, setHadExercisePain] = useState<boolean>(false);
+  const [painSelection, setPainSelection] = useState<CalibrationPainSelection>(() =>
+    resolveInitialCalibrationPainSelection(activeCal)
+  );
   const [errorHr, setErrorHr] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState<boolean>(false);
 
   useEffect(() => {
     setIsExpanded(defaultExpanded !== undefined ? defaultExpanded : status !== 'calibrated');
+    setPainSelection(resolveInitialCalibrationPainSelection(activeCal));
     setErrorHr(null);
-  }, [status, defaultExpanded, scaling.pushupsSource.sourceDateKey, scaling.pushupsSource.rawValue]);
+  }, [
+    status,
+    activeCal,
+    defaultExpanded,
+    scaling.pushupsSource.sourceDateKey,
+    scaling.pushupsSource.rawValue,
+  ]);
 
   if (scaling.pushupSubZone !== 'low_incline') {
     return null;
@@ -93,7 +129,7 @@ export const PushupCalibrationCard: React.FC<PushupCalibrationCardProps> = ({
       calibratedWorkingReps: parsedReps,
       calibratedRir: rir ?? Number.NaN,
       executionQuality,
-      hadExercisePain,
+      hadExercisePain: painSelection === null ? undefined : painSelection,
       calibratedAt: todayDateKey,
       benchmarkDateKey,
       benchmarkMaxPushups,
@@ -143,7 +179,8 @@ export const PushupCalibrationCard: React.FC<PushupCalibrationCardProps> = ({
               <span className="font-mono font-bold">
                 {activeCal.calibratedWorkingReps} pon. @ {activeCal.calibratedRir} RIR
               </span>{' '}
-              ({activeCal.executionQuality === 'clean' ? 'čista' : 'solidna'} tehnika · {activeCal.calibratedAt}).
+              ({activeCal.executionQuality === 'clean' ? 'čista' : 'solidna'} tehnika · bez boli ·{' '}
+              {activeCal.calibratedAt}).
             </p>
           ) : (
             <p className="text-xs text-amber-200/90 leading-relaxed">
@@ -153,12 +190,13 @@ export const PushupCalibrationCard: React.FC<PushupCalibrationCardProps> = ({
             </p>
           )}
 
-          {status === 'reconfirmation_needed' && staleCal && (
+          {status === 'reconfirmation_needed' && (staleCal || legacyCal) && (
             <p className="text-[11px] text-slate-400">
-              Prethodna površina ({staleCal.calibratedAt}):{' '}
+              Prethodna površina ({(staleCal || legacyCal)!.calibratedAt}):{' '}
               <span className="text-slate-300 font-semibold">
-                {formatInclineCalibrationSurfaceHr(staleCal)} ({staleCal.calibratedWorkingReps} pon. @{' '}
-                {staleCal.calibratedRir} RIR)
+                {formatInclineCalibrationSurfaceHr((staleCal || legacyCal)!)} (
+                {(staleCal || legacyCal)!.calibratedWorkingReps} pon. @{' '}
+                {(staleCal || legacyCal)!.calibratedRir} RIR)
               </span>
             </p>
           )}
@@ -304,16 +342,60 @@ export const PushupCalibrationCard: React.FC<PushupCalibrationCardProps> = ({
             </div>
           </div>
 
-          {/* Pain check */}
-          <label className="flex items-center gap-2.5 text-xs text-slate-200 cursor-pointer bg-slate-950/70 border border-slate-800 rounded-xl px-3 py-2">
-            <input
-              type="checkbox"
-              checked={hadExercisePain}
-              onChange={e => setHadExercisePain(e.target.checked)}
-              className="w-4 h-4 rounded accent-rose-500 cursor-pointer"
-            />
-            <span>Osjetio sam bol tijekom izvođenja ove povišene varijante</span>
-          </label>
+          {/* Explicit 3-state pain confirmation (null = unanswered, false = pain-free, true = had pain) */}
+          <div
+            className="space-y-1.5"
+            data-testid="calibration-pain-confirmation"
+            data-pain-state={
+              painSelection === null ? 'unanswered' : painSelection === false ? 'pain_free' : 'had_pain'
+            }
+          >
+            <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400 block">
+              5. Potvrda boli tijekom kalibracije (obavezan odabir)
+            </label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                data-testid="calibration-pain-free-btn"
+                aria-pressed={painSelection === false}
+                onClick={() => {
+                  setPainSelection(false);
+                  setErrorHr(null);
+                }}
+                className={`px-3 py-2 rounded-xl text-xs font-bold border text-left transition-colors cursor-pointer ${
+                  painSelection === false
+                    ? 'bg-emerald-500/20 border-emerald-400 text-white'
+                    : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600'
+                }`}
+              >
+                Bez boli tijekom izvođenja
+              </button>
+              <button
+                type="button"
+                data-testid="calibration-had-pain-btn"
+                aria-pressed={painSelection === true}
+                onClick={() => {
+                  setPainSelection(true);
+                  setErrorHr(null);
+                }}
+                className={`px-3 py-2 rounded-xl text-xs font-bold border text-left transition-colors cursor-pointer ${
+                  painSelection === true
+                    ? 'bg-rose-500/25 border-rose-400 text-rose-100'
+                    : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600'
+                }`}
+              >
+                Osjetio sam bol tijekom izvođenja
+              </button>
+            </div>
+            {painSelection === null && (
+              <p
+                data-testid="calibration-pain-unanswered-hint"
+                className="text-[11px] text-amber-300/90"
+              >
+                Odaberi jednu opciju iznad — spremanje zahtijeva eksplicitnu potvrdu da nije bilo boli.
+              </p>
+            )}
+          </div>
 
           {errorHr && (
             <div
@@ -337,3 +419,4 @@ export const PushupCalibrationCard: React.FC<PushupCalibrationCardProps> = ({
     </div>
   );
 };
+

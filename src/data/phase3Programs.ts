@@ -334,6 +334,7 @@ export function buildPhase3Workouts(ctx: Phase3ProgramBuildContext): DailyWorkou
       targetMuscles: ['Prsni mišići', 'Prednje rame', 'Triceps', 'Trup'],
       progressionNote: strengthBPushProgressionNote,
       ...(scale.pushLoadMetadata ? { defaultLoadMetadata: scale.pushLoadMetadata } : {}),
+      variantSignature: scale.pushupVariantSignature,
     },
     {
       id: 'band_split_stance_row',
@@ -565,6 +566,7 @@ export function buildPhase3Workouts(ctx: Phase3ProgramBuildContext): DailyWorkou
       targetMuscles: ['Prsa', 'Triceps', 'Prednje rame', 'Trup'],
       progressionNote: strengthBPushProgressionNote,
       ...(scale.pushLoadMetadata ? { defaultLoadMetadata: scale.pushLoadMetadata } : {}),
+      variantSignature: scale.pushupVariantSignature,
     },
     {
       id: 'legs_marching_glute_bridge',

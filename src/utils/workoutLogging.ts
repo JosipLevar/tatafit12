@@ -739,6 +739,9 @@ export function buildReliableWorkoutLog(params: BuildReliableWorkoutLogParams): 
       ...(shouldAttachLaterality ? { laterality: resolveExerciseLaterality(ex) } : {}),
       ...(cleanSets ? { sets: cleanSets } : {}),
       ...(cleanPainEvents ? { painEvents: cleanPainEvents } : {}),
+      ...(typeof ex.variantSignature === 'string' && ex.variantSignature.trim().length > 0
+        ? { variantSignature: ex.variantSignature.trim().slice(0, 80) }
+        : {}),
       activityType: meta.activityType,
       primaryCategory: meta.primaryCategory,
     });

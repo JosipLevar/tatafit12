@@ -18,6 +18,7 @@ import {
   computePushupChallengePlan,
   countUsableBenchmarkTests,
   countValidBenchmarkTests,
+  doesChallengeRecordMatchActiveVariant,
   evaluatePushupRegressionCalibrationStatus,
   formatInclineCalibrationSurfaceHr,
   formatInclineLoadLabel,
@@ -30,10 +31,17 @@ import {
   hasPreExistingPainOnly,
   isBenchmarkTestUsableForScaling,
   isStopReasonAllowedForValidTest,
+  isValidSetRir,
+  parseLegacyUnconfirmedPushupCalibration,
+  PUSHUP_VARIANT_SIGNATURE_DEFAULT,
+  PUSHUP_VARIANT_SIGNATURE_HANDLES_MID_HIGH,
+  PUSHUP_VARIANT_SIGNATURE_INCLINE_UNCALIBRATED,
+  PUSHUP_VARIANT_SIGNATURE_STANDARD_FLOOR,
   resolveConfirmedTodayBenchmarkValues,
   resolveQualityWithStopReason,
   sanitizeBenchmarkHistory,
   sanitizePushupRegressionCalibration,
+  STANDARD_FLOOR_LOAD_LABEL,
   validatePushupRegressionCalibration,
 } from '../src/utils/benchmarkProgression';
 import { getAdaptiveDailyPlan } from '../src/utils/dailyWorkoutGenerator';
@@ -41,6 +49,10 @@ import {
   buildBenchmarkResultFromDraft,
   buildInitialBenchmarkDraft,
 } from '../src/components/BenchmarkModal';
+import {
+  canSubmitCalibrationPainSelection,
+  resolveInitialCalibrationPainSelection,
+} from '../src/components/PushupCalibrationCard';
 import {
   BENCHMARK_WORKOUT_TEMPLATE,
   getWorkoutDatabase,
@@ -2314,5 +2326,916 @@ describe('Benchmark 2.0 – I. Low Pushup Zone (1–4 povišeni / 5–10 pod), k
     assert.equal(merged.progression.pushupRegressionCalibration?.heightPreset, 'couch_bench');
   });
 });
+
+// ============================================================================
+// BENCHMARK 2.0 – ZAVRŠNI TEHNIČKI REVIEW (KOREKCIJE 1, 2 I 3)
+// ============================================================================
+
+describe('Benchmark 2.0 – J. Korekcija 1: Potpunost RIR-a po svim završenim serijama Dnevnog izazova i deduplikacija sesija', () => {
+  const cal = makeValidInclineCalibration({
+    heightPreset: 'counter_table',
+    heightCm: 90,
+    calibratedWorkingReps: 10, // repsPerSet = 5, baseSets = 4, minSets = 3, maxSets = 6
+    calibratedRir: 3,
+    calibratedAt: '2026-12-01',
+    benchmarkDateKey: '2026-12-01',
+    benchmarkMaxPushups: 2,
+  });
+  const inclineLabel = formatInclineLoadLabel(cal);
+
+  function buildDetailedChallengeLog(params: {
+    dateKey: string;
+    workoutId?: string;
+    completedAt?: string;
+    plannedSets?: number;
+    variantSignature?: string;
+    loadLabel?: string;
+    sets: Array<{
+      setNumber: number;
+      status: 'completed' | 'partial' | 'skipped' | 'pending';
+      reps?: number;
+      rir?: unknown;
+      loadLabel?: string;
+    }>;
+    executionQuality?: 'clean' | 'solid' | 'compromised';
+    painEvents?: ExercisePainEvent[];
+  }): WorkoutLog {
+    const sets = params.sets.map(s => ({
+      setNumber: s.setNumber,
+      status: s.status,
+      ...(s.reps !== undefined ? { reps: s.reps } : {}),
+      ...(s.rir !== undefined ? { rir: s.rir as number } : {}),
+      ...(s.loadLabel !== undefined
+        ? { load: { type: 'bodyweight' as const, label: s.loadLabel } }
+        : params.loadLabel
+          ? { load: { type: 'bodyweight' as const, label: params.loadLabel } }
+          : {}),
+    }));
+    const completedReps = sets
+      .filter(s => s.status === 'completed' || s.status === 'partial')
+      .reduce((acc, s) => acc + (s.reps || 0), 0);
+
+    return {
+      dateKey: params.dateKey,
+      workoutId: params.workoutId ?? 'workout_challenge',
+      title: 'Dnevni izazov',
+      type: 'challenge',
+      status: 'completed',
+      completedAt: params.completedAt ?? `${params.dateKey}T18:00:00.000Z`,
+      durationMinutes: 12,
+      userNotes: '',
+      completedExerciseIds: ['chal_pushups'],
+      performedExercises: [
+        {
+          exerciseId: 'chal_pushups',
+          name: `Sklekovi: ${params.loadLabel ?? inclineLabel}`,
+          status: 'completed',
+          plannedSets: params.plannedSets ?? 4,
+          completedSets: sets.filter(s => s.status === 'completed').length,
+          actualCount: completedReps,
+          executionQuality: params.executionQuality ?? 'clean',
+          ...(params.variantSignature ? { variantSignature: params.variantSignature } : {}),
+          ...(params.painEvents ? { painEvents: params.painEvents } : {}),
+          sets,
+        },
+      ],
+    };
+  }
+
+  function evalSingleSessionIncline(log: WorkoutLog) {
+    return computePushupChallengePlan({
+      pushupSubZone: 'low_incline',
+      regressionStatus: 'calibrated',
+      activeCalibration: cal,
+      effectiveMaxPushups: 2,
+      pushWorkingReps: 10,
+      emomPushReps: 6,
+      midHighDailyTarget: 20,
+      workoutLogs: [log],
+      asOfDateKey: '2026-12-20',
+    });
+  }
+
+  it('isValidSetRir strogo prihvaća samo konačne brojeve 0–10', () => {
+    assert.equal(isValidSetRir(0), true);
+    assert.equal(isValidSetRir(4), true);
+    assert.equal(isValidSetRir(10), true);
+    assert.equal(isValidSetRir(undefined), false);
+    assert.equal(isValidSetRir(null), false);
+    assert.equal(isValidSetRir(Number.NaN), false);
+    assert.equal(isValidSetRir(Number.POSITIVE_INFINITY), false);
+    assert.equal(isValidSetRir(-1), false);
+    assert.equal(isValidSetRir(11), false);
+    assert.equal(isValidSetRir('4'), false);
+  });
+
+  it('pokriva svih 10 slučajeva iz tablice potpunosti RIR-a i serija', () => {
+    // 1. 4/4 completed, [4, 4, 4, 4] -> DA
+    const c1 = evalSingleSessionIncline(
+      buildDetailedChallengeLog({
+        dateKey: '2026-12-05',
+        variantSignature: cal.variantSignature,
+        loadLabel: inclineLabel,
+        sets: [4, 4, 4, 4].map((rir, i) => ({ setNumber: i + 1, status: 'completed', reps: 5, rir })),
+      })
+    );
+    assert.equal(c1.consecutiveQualifiedSessions, 1);
+
+    // 2. 4/4 completed, [5, 4, 6, 4] -> DA
+    const c2 = evalSingleSessionIncline(
+      buildDetailedChallengeLog({
+        dateKey: '2026-12-05',
+        variantSignature: cal.variantSignature,
+        loadLabel: inclineLabel,
+        sets: [5, 4, 6, 4].map((rir, i) => ({ setNumber: i + 1, status: 'completed', reps: 5, rir })),
+      })
+    );
+    assert.equal(c2.consecutiveQualifiedSessions, 1);
+
+    // 3. 4/4 completed, [5, 4, 3, 4] -> NE (minRir=3 < 4, prosjek 4.0 NE smije kvalificirati!)
+    const c3 = evalSingleSessionIncline(
+      buildDetailedChallengeLog({
+        dateKey: '2026-12-05',
+        variantSignature: cal.variantSignature,
+        loadLabel: inclineLabel,
+        sets: [5, 4, 3, 4].map((rir, i) => ({ setNumber: i + 1, status: 'completed', reps: 5, rir })),
+      })
+    );
+    assert.equal(c3.consecutiveQualifiedSessions, 0);
+
+    // 4. 4/4 completed, [5, null, null, null] -> NE
+    const c4 = evalSingleSessionIncline(
+      buildDetailedChallengeLog({
+        dateKey: '2026-12-05',
+        variantSignature: cal.variantSignature,
+        loadLabel: inclineLabel,
+        sets: [5, null, null, null].map((rir, i) => ({
+          setNumber: i + 1,
+          status: 'completed',
+          reps: 5,
+          rir,
+        })),
+      })
+    );
+    assert.equal(c4.consecutiveQualifiedSessions, 0);
+
+    // 5. 4/4 completed, [4, 4, 4, undefined] -> NE
+    const c5 = evalSingleSessionIncline(
+      buildDetailedChallengeLog({
+        dateKey: '2026-12-05',
+        variantSignature: cal.variantSignature,
+        loadLabel: inclineLabel,
+        sets: [4, 4, 4, undefined].map((rir, i) => ({
+          setNumber: i + 1,
+          status: 'completed',
+          reps: 5,
+          rir,
+        })),
+      })
+    );
+    assert.equal(c5.consecutiveQualifiedSessions, 0);
+
+    // 6. 4/4 completed, [null, null, null, null] -> NE
+    const c6 = evalSingleSessionIncline(
+      buildDetailedChallengeLog({
+        dateKey: '2026-12-05',
+        variantSignature: cal.variantSignature,
+        loadLabel: inclineLabel,
+        sets: [null, null, null, null].map((rir, i) => ({
+          setNumber: i + 1,
+          status: 'completed',
+          reps: 5,
+          rir,
+        })),
+      })
+    );
+    assert.equal(c6.consecutiveQualifiedSessions, 0);
+
+    // 7. 3/4 completed (plannedSets=4), [5, 5, 5] -> NE
+    const c7 = evalSingleSessionIncline(
+      buildDetailedChallengeLog({
+        dateKey: '2026-12-05',
+        plannedSets: 4,
+        variantSignature: cal.variantSignature,
+        loadLabel: inclineLabel,
+        sets: [5, 5, 5].map((rir, i) => ({ setNumber: i + 1, status: 'completed', reps: 7, rir })),
+      })
+    );
+    assert.equal(c7.consecutiveQualifiedSessions, 0);
+
+    // 8. 3/4 completed + 1 skipped, [5, 5, 5, null] -> NE
+    const c8 = evalSingleSessionIncline(
+      buildDetailedChallengeLog({
+        dateKey: '2026-12-05',
+        plannedSets: 4,
+        variantSignature: cal.variantSignature,
+        loadLabel: inclineLabel,
+        sets: [
+          { setNumber: 1, status: 'completed', reps: 6, rir: 5 },
+          { setNumber: 2, status: 'completed', reps: 6, rir: 5 },
+          { setNumber: 3, status: 'completed', reps: 6, rir: 5 },
+          { setNumber: 4, status: 'skipped', rir: null },
+        ],
+      })
+    );
+    assert.equal(c8.consecutiveQualifiedSessions, 0);
+
+    // 9. 4/4 completed, [5, 5, 5, 5] + pain during_exercise -> NE (i regresija!)
+    const c9 = evalSingleSessionIncline(
+      buildDetailedChallengeLog({
+        dateKey: '2026-12-05',
+        variantSignature: cal.variantSignature,
+        loadLabel: inclineLabel,
+        sets: [5, 5, 5, 5].map((rir, i) => ({ setNumber: i + 1, status: 'completed', reps: 5, rir })),
+        painEvents: [
+          { location: 'shoulder', side: 'right', intensity: 3, onset: 'during_exercise' },
+        ],
+      })
+    );
+    assert.equal(c9.consecutiveQualifiedSessions, 0);
+    assert.equal(c9.volumeAction, 'regress_tolerance');
+    assert.equal(c9.sets, 3);
+
+    // 10. 4/4 completed, [5, 5, 5, 5] + pain before_exercise -> DA (pre-existing pain se ignorira)
+    const c10 = evalSingleSessionIncline(
+      buildDetailedChallengeLog({
+        dateKey: '2026-12-05',
+        variantSignature: cal.variantSignature,
+        loadLabel: inclineLabel,
+        sets: [5, 5, 5, 5].map((rir, i) => ({ setNumber: i + 1, status: 'completed', reps: 5, rir })),
+        painEvents: [
+          { location: 'lower_back_lumbar', side: 'midline', intensity: 4, onset: 'before_exercise' },
+        ],
+      })
+    );
+    assert.equal(c10.consecutiveQualifiedSessions, 1);
+  });
+
+  it('odbija parcijalne serije, dodatne serije izvan propisanog broja, deduplicira dvostruko spremljenu sesiju i prekida niz kod sesije bez RIR-a', () => {
+    // Partial set -> NE
+    const partial = evalSingleSessionIncline(
+      buildDetailedChallengeLog({
+        dateKey: '2026-12-05',
+        plannedSets: 4,
+        variantSignature: cal.variantSignature,
+        loadLabel: inclineLabel,
+        sets: [
+          { setNumber: 1, status: 'completed', reps: 5, rir: 5 },
+          { setNumber: 2, status: 'completed', reps: 5, rir: 5 },
+          { setNumber: 3, status: 'completed', reps: 5, rir: 5 },
+          { setNumber: 4, status: 'partial', reps: 5, rir: 5 },
+        ],
+      })
+    );
+    assert.equal(partial.consecutiveQualifiedSessions, 0);
+
+    // Extra set (5 sets logged for plannedSets=4) -> NE
+    const extra = evalSingleSessionIncline(
+      buildDetailedChallengeLog({
+        dateKey: '2026-12-05',
+        plannedSets: 4,
+        variantSignature: cal.variantSignature,
+        loadLabel: inclineLabel,
+        sets: [1, 2, 3, 4, 5].map(n => ({ setNumber: n, status: 'completed', reps: 5, rir: 5 })),
+      })
+    );
+    assert.equal(extra.consecutiveQualifiedSessions, 0);
+
+    // Duplicate save / repeated sync of the SAME session MUST NOT count twice!
+    const dupLogA = buildDetailedChallengeLog({
+      dateKey: '2026-12-05',
+      workoutId: 'workout_challenge',
+      completedAt: '2026-12-05T18:00:00.000Z',
+      variantSignature: cal.variantSignature,
+      loadLabel: inclineLabel,
+      sets: [5, 5, 5, 5].map((rir, i) => ({ setNumber: i + 1, status: 'completed', reps: 5, rir })),
+    });
+    const dupLogB = buildDetailedChallengeLog({
+      dateKey: '2026-12-05',
+      workoutId: 'workout_challenge',
+      completedAt: '2026-12-05T18:05:00.000Z',
+      variantSignature: cal.variantSignature,
+      loadLabel: inclineLabel,
+      sets: [5, 5, 5, 5].map((rir, i) => ({ setNumber: i + 1, status: 'completed', reps: 5, rir })),
+    });
+    const dupPlan = computePushupChallengePlan({
+      pushupSubZone: 'low_incline',
+      regressionStatus: 'calibrated',
+      activeCalibration: cal,
+      effectiveMaxPushups: 2,
+      pushWorkingReps: 10,
+      emomPushReps: 6,
+      midHighDailyTarget: 20,
+      workoutLogs: [dupLogA, dupLogB],
+      asOfDateKey: '2026-12-20',
+    });
+    assert.equal(dupPlan.sets, 4, 'Duplicirana ista sesija NE smije povećati volumen');
+    assert.equal(dupPlan.consecutiveQualifiedSessions, 1);
+
+    // Missing RIR between two qualified sessions breaks the streak (no increase)
+    const s1 = buildDetailedChallengeLog({
+      dateKey: '2026-12-05',
+      variantSignature: cal.variantSignature,
+      loadLabel: inclineLabel,
+      sets: [5, 5, 5, 5].map((rir, i) => ({ setNumber: i + 1, status: 'completed', reps: 5, rir })),
+    });
+    const s2MissingOneRir = buildDetailedChallengeLog({
+      dateKey: '2026-12-07',
+      variantSignature: cal.variantSignature,
+      loadLabel: inclineLabel,
+      sets: [5, 5, 5, undefined].map((rir, i) => ({
+        setNumber: i + 1,
+        status: 'completed',
+        reps: 5,
+        rir,
+      })),
+    });
+    const s3 = buildDetailedChallengeLog({
+      dateKey: '2026-12-09',
+      variantSignature: cal.variantSignature,
+      loadLabel: inclineLabel,
+      sets: [5, 5, 5, 5].map((rir, i) => ({ setNumber: i + 1, status: 'completed', reps: 5, rir })),
+    });
+    const brokenStreakPlan = computePushupChallengePlan({
+      pushupSubZone: 'low_incline',
+      regressionStatus: 'calibrated',
+      activeCalibration: cal,
+      effectiveMaxPushups: 2,
+      pushWorkingReps: 10,
+      emomPushReps: 6,
+      midHighDailyTarget: 20,
+      workoutLogs: [s1, s2MissingOneRir, s3],
+      asOfDateKey: '2026-12-20',
+    });
+    assert.equal(brokenStreakPlan.sets, 4);
+    assert.equal(brokenStreakPlan.consecutiveQualifiedSessions, 1);
+  });
+
+  it('end-to-end integracija: buildReliableWorkoutLog -> computeBenchmarkScaling -> getWorkoutDatabase povećava volumen tek nakon 2 potpune sesije sa svim RIR ≥ 4', () => {
+    const prog: UserProgression = {
+      ...makeBaseProgression(),
+      benchmarkHistory: [makeValidBenchmark('2026-12-01', { maxPushups: 6 })],
+    };
+    const db0 = getWorkoutDatabase(prog, [], '2026-12-05');
+    const challengeTemplate = db0.find(w => w.type === 'challenge')!;
+    const chalEx0 = challengeTemplate.exercises.find(e => e.id === 'chal_pushups')!;
+    assert.equal(chalEx0.sets, 5); // 5×2 = 10 za benchmark 6 (floor)
+    assert.equal(chalEx0.variantSignature, PUSHUP_VARIANT_SIGNATURE_STANDARD_FLOOR);
+
+    // Sesija 1: 5/5 serija, ali 5. serija NEMA RIR -> ne kvalificira
+    const logPartialRir = buildReliableWorkoutLog({
+      dateKey: '2026-12-05',
+      plannedWorkout: challengeTemplate,
+      activeWorkout: challengeTemplate,
+      modeUsed: 'standard',
+      isVolumeReduced: false,
+      isRetroactiveDate: false,
+      todayState: {
+        dateKey: '2026-12-05',
+        workoutId: challengeTemplate.id,
+        completedExerciseIds: ['chal_pushups'],
+        skippedExerciseIds: [],
+        exerciseReps: {},
+      },
+      difficulty: 'just_right',
+      painRating: 1,
+      durationMinutes: 10,
+      userNotes: '',
+      exerciseSets: {
+        chal_pushups: [
+          { setNumber: 1, status: 'completed', reps: 2, rir: 5 },
+          { setNumber: 2, status: 'completed', reps: 2, rir: 5 },
+          { setNumber: 3, status: 'completed', reps: 2, rir: 4 },
+          { setNumber: 4, status: 'completed', reps: 2, rir: 4 },
+          { setNumber: 5, status: 'completed', reps: 2 },
+        ],
+      },
+      exerciseFeedback: {
+        chal_pushups: { executionQuality: 'clean', explicitPainFreeConfirmed: true },
+      },
+    });
+    assert.equal(
+      logPartialRir.performedExercises?.find(p => p.exerciseId === 'chal_pushups')?.variantSignature,
+      PUSHUP_VARIANT_SIGNATURE_STANDARD_FLOOR
+    );
+
+    // Sesija 2 i 3: svih 5/5 serija s eksplicitnim RIR >= 4 -> nakon 2 uzastopne povećava na 6 serija!
+    const makeFullRirSession = (dateKey: string) =>
+      buildReliableWorkoutLog({
+        dateKey,
+        plannedWorkout: challengeTemplate,
+        activeWorkout: challengeTemplate,
+        modeUsed: 'standard',
+        isVolumeReduced: false,
+        isRetroactiveDate: false,
+        todayState: {
+          dateKey,
+          workoutId: challengeTemplate.id,
+          completedExerciseIds: ['chal_pushups'],
+          skippedExerciseIds: [],
+          exerciseReps: {},
+        },
+        difficulty: 'just_right',
+        painRating: 1,
+        durationMinutes: 10,
+        userNotes: '',
+        exerciseSets: {
+          chal_pushups: [1, 2, 3, 4, 5].map(n => ({
+            setNumber: n,
+            status: 'completed' as const,
+            reps: 2,
+            rir: 4,
+          })),
+        },
+        exerciseFeedback: {
+          chal_pushups: { executionQuality: 'clean', explicitPainFreeConfirmed: true },
+        },
+      });
+
+    const logFull1 = makeFullRirSession('2026-12-07');
+    const logFull2 = makeFullRirSession('2026-12-09');
+
+    // Nakon [logPartialRir, logFull1]: samo 1 kvalificirana -> nema povećanja (ostaje 5 serija)
+    const scaleAfterPartialAndOneFull = computeBenchmarkScaling(
+      prog,
+      [logPartialRir, logFull1],
+      '2026-12-10'
+    );
+    assert.equal(scaleAfterPartialAndOneFull.pushupChallengePlan.sets, 5);
+    assert.equal(scaleAfterPartialAndOneFull.pushupChallengePlan.consecutiveQualifiedSessions, 1);
+
+    // Nakon [logPartialRir, logFull1, logFull2]: 2 uzastopne potpune -> povećanje na 6 serija (6×2 = 12)!
+    const dbAfterTwoFull = getWorkoutDatabase(
+      prog,
+      [logPartialRir, logFull1, logFull2],
+      '2026-12-10'
+    );
+    const chalExAfter = dbAfterTwoFull
+      .find(w => w.type === 'challenge')!
+      .exercises.find(e => e.id === 'chal_pushups')!;
+    assert.equal(chalExAfter.sets, 6);
+    assert.equal(chalExAfter.targetCount, 12);
+  });
+});
+
+describe('Benchmark 2.0 – K. Korekcija 2: Fail-closed podudaranje za standard_floor i stabilni variantSignature', () => {
+  const cal90 = makeValidInclineCalibration({
+    heightPreset: 'counter_table',
+    heightCm: 90,
+    calibratedWorkingReps: 10,
+    calibratedRir: 3,
+    calibratedAt: '2026-12-01',
+    benchmarkDateKey: '2026-12-01',
+    benchmarkMaxPushups: 2,
+  });
+  const label90 = formatInclineLoadLabel(cal90);
+
+  it('pokriva svih 8 slučajeva podudaranja varijante (strogo fail-closed za standard_floor)', () => {
+    // 1. standard_floor + standard_floor (kanonski variantSignature) -> prihvaća
+    assert.equal(
+      doesChallengeRecordMatchActiveVariant(
+        {
+          exerciseId: 'chal_pushups',
+          name: 'Standardni sklekovi na podu kroz dan',
+          status: 'completed',
+          variantSignature: PUSHUP_VARIANT_SIGNATURE_STANDARD_FLOOR,
+          sets: [
+            {
+              setNumber: 1,
+              status: 'completed',
+              reps: 3,
+              rir: 5,
+              load: { type: 'bodyweight', label: STANDARD_FLOOR_LOAD_LABEL },
+            },
+          ],
+        },
+        'standard_floor',
+        STANDARD_FLOOR_LOAD_LABEL,
+        null
+      ),
+      true
+    );
+
+    // 2. standard_floor + calibrated_incline -> odbija
+    assert.equal(
+      doesChallengeRecordMatchActiveVariant(
+        {
+          exerciseId: 'chal_pushups',
+          name: 'Povišeni sklekovi (Kuhinjski pult / stol (~90 cm)) kroz dan',
+          status: 'completed',
+          variantSignature: cal90.variantSignature,
+          sets: [
+            {
+              setNumber: 1,
+              status: 'completed',
+              reps: 5,
+              rir: 5,
+              load: { type: 'bodyweight', label: label90 },
+            },
+          ],
+        },
+        'standard_floor',
+        STANDARD_FLOOR_LOAD_LABEL,
+        null
+      ),
+      false
+    );
+
+    // 3. standard_floor + duboki sklekovi na ručkama (sa signatureom i bez signaturea) -> odbija
+    assert.equal(
+      doesChallengeRecordMatchActiveVariant(
+        {
+          exerciseId: 'chal_pushups',
+          name: 'Sklekovi na ručkama u serijama kroz dan',
+          status: 'completed',
+          variantSignature: PUSHUP_VARIANT_SIGNATURE_HANDLES_MID_HIGH,
+          sets: [{ setNumber: 1, status: 'completed', reps: 8, rir: 5 }],
+        },
+        'standard_floor',
+        STANDARD_FLOOR_LOAD_LABEL,
+        null
+      ),
+      false
+    );
+    assert.equal(
+      doesChallengeRecordMatchActiveVariant(
+        {
+          exerciseId: 'chal_pushups',
+          name: 'Duboki sklekovi na ručkama kroz dan',
+          status: 'completed',
+          sets: [{ setNumber: 1, status: 'completed', reps: 8, rir: 5 }],
+        },
+        'standard_floor',
+        STANDARD_FLOOR_LOAD_LABEL,
+        null
+      ),
+      false
+    );
+
+    // 4. standard_floor + legacy log bez oznake varijante / bez load.label -> odbija (fail-closed!)
+    assert.equal(
+      doesChallengeRecordMatchActiveVariant(
+        {
+          exerciseId: 'chal_pushups',
+          name: 'Sklekovi kroz dan',
+          status: 'completed',
+          sets: [{ setNumber: 1, status: 'completed', reps: 4, rir: 5 }],
+        },
+        'standard_floor',
+        STANDARD_FLOOR_LOAD_LABEL,
+        null
+      ),
+      false
+    );
+
+    // 5. standard_floor + nepoznata/nepotpuna varijanta -> odbija
+    assert.equal(
+      doesChallengeRecordMatchActiveVariant(
+        {
+          exerciseId: 'chal_pushups',
+          name: 'Sklekovi',
+          status: 'completed',
+          variantSignature: PUSHUP_VARIANT_SIGNATURE_DEFAULT,
+          sets: [{ setNumber: 1, status: 'completed', reps: 4, rir: 5 }],
+        },
+        'standard_floor',
+        STANDARD_FLOOR_LOAD_LABEL,
+        null
+      ),
+      false
+    );
+    assert.equal(
+      doesChallengeRecordMatchActiveVariant(
+        {
+          exerciseId: 'chal_pushups',
+          name: 'Sklekovi',
+          status: 'completed',
+          variantSignature: PUSHUP_VARIANT_SIGNATURE_INCLINE_UNCALIBRATED,
+          sets: [{ setNumber: 1, status: 'completed', reps: 5, rir: 5 }],
+        },
+        'standard_floor',
+        STANDARD_FLOOR_LOAD_LABEL,
+        null
+      ),
+      false
+    );
+
+    // 6. calibrated_incline + ista visina -> prihvaća
+    assert.equal(
+      doesChallengeRecordMatchActiveVariant(
+        {
+          exerciseId: 'chal_pushups',
+          name: 'Bilo koji prikazni naziv',
+          status: 'completed',
+          variantSignature: cal90.variantSignature,
+          sets: [
+            {
+              setNumber: 1,
+              status: 'completed',
+              reps: 5,
+              rir: 5,
+              load: { type: 'bodyweight', label: label90 },
+            },
+          ],
+        },
+        'calibrated_incline',
+        label90,
+        cal90
+      ),
+      true
+    );
+
+    // 7. calibrated_incline + druga visina -> odbija
+    assert.equal(
+      doesChallengeRecordMatchActiveVariant(
+        {
+          exerciseId: 'chal_pushups',
+          name: 'Povišeni sklekovi (Kauč / klupa (~45 cm))',
+          status: 'completed',
+          variantSignature: 'incline:couch_bench:45cm',
+          sets: [
+            {
+              setNumber: 1,
+              status: 'completed',
+              reps: 5,
+              rir: 5,
+              load: { type: 'bodyweight', label: 'Povišeno: Kauč / klupa (~45 cm)' },
+            },
+          ],
+        },
+        'calibrated_incline',
+        label90,
+        cal90
+      ),
+      false
+    );
+
+    // 8. standard_floor ostaje stabilan neovisno o promjeni display namea zahvaljujući variantSignature
+    assert.equal(
+      doesChallengeRecordMatchActiveVariant(
+        {
+          exerciseId: 'chal_pushups',
+          name: 'Horizontalni potisak vlastitom težinom (novi UI naziv)',
+          status: 'completed',
+          variantSignature: PUSHUP_VARIANT_SIGNATURE_STANDARD_FLOOR,
+          sets: [{ setNumber: 1, status: 'completed', reps: 3, rir: 5 }],
+        },
+        'standard_floor',
+        STANDARD_FLOOR_LOAD_LABEL,
+        null
+      ),
+      true
+    );
+  });
+
+  it('integracija: povijest dubokih sklekova na ručkama i legacy zapisa bez varijante ostaje netaknuta ali NE povećava volumen u low_floor zoni', () => {
+    const legacyHandlesLog1: WorkoutLog = {
+      dateKey: '2026-12-03',
+      workoutId: 'workout_challenge',
+      title: 'Dnevni izazov',
+      type: 'challenge',
+      status: 'completed',
+      completedAt: '2026-12-03T18:00:00.000Z',
+      durationMinutes: 15,
+      userNotes: 'Stari zapis na ručkama',
+      completedExerciseIds: ['chal_pushups'],
+      performedExercises: [
+        {
+          exerciseId: 'chal_pushups',
+          name: 'Sklekovi na ručkama u serijama kroz dan',
+          status: 'completed',
+          plannedSets: 5,
+          actualCount: 25,
+          executionQuality: 'clean',
+          sets: [1, 2, 3, 4, 5].map(n => ({ setNumber: n, status: 'completed', reps: 5, rir: 5 })),
+        },
+      ],
+    };
+    const legacyUnlabeledLog2: WorkoutLog = {
+      dateKey: '2026-12-05',
+      workoutId: 'workout_challenge',
+      title: 'Dnevni izazov',
+      type: 'challenge',
+      status: 'completed',
+      completedAt: '2026-12-05T18:00:00.000Z',
+      durationMinutes: 15,
+      userNotes: 'Stari zapis bez oznake varijante',
+      completedExerciseIds: ['chal_pushups'],
+      performedExercises: [
+        {
+          exerciseId: 'chal_pushups',
+          name: 'Dnevni sklekovi',
+          status: 'completed',
+          plannedSets: 5,
+          actualCount: 20,
+          executionQuality: 'clean',
+          sets: [1, 2, 3, 4, 5].map(n => ({ setNumber: n, status: 'completed', reps: 4, rir: 5 })),
+        },
+      ],
+    };
+
+    const logs = [legacyHandlesLog1, legacyUnlabeledLog2];
+    const prog: UserProgression = {
+      ...makeBaseProgression(),
+      benchmarkHistory: [makeValidBenchmark('2026-12-06', { maxPushups: 8 })],
+    };
+
+    const scaling = computeBenchmarkScaling(prog, logs, '2026-12-10');
+    assert.equal(scaling.pushupSubZone, 'low_floor');
+    assert.equal(scaling.pushupChallengePlan.sets, 5, 'Legacy i ručke NE smiju povećati volumen standard_floor');
+    assert.equal(scaling.pushupChallengePlan.consecutiveQualifiedSessions, 0);
+    // Povijesni zapisi ostaju netaknuti (ne brišu se niti mijenjaju)
+    assert.equal(logs.length, 2);
+    assert.equal(logs[0].performedExercises?.[0].name, 'Sklekovi na ručkama u serijama kroz dan');
+    assert.equal(logs[1].performedExercises?.[0].name, 'Dnevni sklekovi');
+  });
+
+  it('variantSignature prolazi neoštećeno kroz sanitizeWorkoutLogForFirestore i normalized Firestore codec round-trip', () => {
+    const prog: UserProgression = {
+      ...makeBaseProgression(),
+      benchmarkHistory: [makeValidBenchmark('2026-12-01', { maxPushups: 7 })],
+    };
+    const challengeWorkout = getWorkoutDatabase(prog, [], '2026-12-10').find(
+      w => w.type === 'challenge'
+    )!;
+    const reliableLog = buildReliableWorkoutLog({
+      dateKey: '2026-12-10',
+      plannedWorkout: challengeWorkout,
+      activeWorkout: challengeWorkout,
+      modeUsed: 'standard',
+      isVolumeReduced: false,
+      isRetroactiveDate: false,
+      todayState: {
+        dateKey: '2026-12-10',
+        workoutId: challengeWorkout.id,
+        completedExerciseIds: ['chal_pushups'],
+        skippedExerciseIds: [],
+        exerciseReps: {},
+      },
+      difficulty: 'just_right',
+      painRating: 1,
+      durationMinutes: 12,
+      userNotes: '',
+      exerciseSets: {
+        chal_pushups: [1, 2, 3, 4, 5].map(n => ({
+          setNumber: n,
+          status: 'completed' as const,
+          reps: 2,
+          rir: 4,
+        })),
+      },
+      exerciseFeedback: {
+        chal_pushups: { executionQuality: 'clean', explicitPainFreeConfirmed: true },
+      },
+    });
+
+    const sanitized = sanitizeWorkoutLogForFirestore(reliableLog, 'uid_test');
+    const deserialized = deserializeWorkoutLogFromFirestore(sanitized);
+    assert.equal(
+      deserialized.performedExercises?.find(p => p.exerciseId === 'chal_pushups')?.variantSignature,
+      PUSHUP_VARIANT_SIGNATURE_STANDARD_FLOOR
+    );
+
+    const bundle = buildNormalizedWorkoutLogBundle(reliableLog, 'uid_test');
+    const peDoc = bundle.performedExercises.find(p => p.data.exerciseId === 'chal_pushups');
+    assert.equal(peDoc?.data.variantSignature, PUSHUP_VARIANT_SIGNATURE_STANDARD_FLOOR);
+
+    const reassembled = reassembleWorkoutLogFromSubcollections(bundle.parentDoc, {
+      performedExercises: bundle.performedExercises.map(p => ({ ...p.data })),
+      sets: bundle.sets.map(s => ({ ...s.data })),
+      painEvents: bundle.painEvents.map(e => ({ ...e.data })),
+    });
+    assert.equal(
+      reassembled.performedExercises?.find(p => p.exerciseId === 'chal_pushups')?.variantSignature,
+      PUSHUP_VARIANT_SIGNATURE_STANDARD_FLOOR
+    );
+  });
+});
+
+describe('Benchmark 2.0 – L. Korekcija 3: Eksplicitna potvrda hadExercisePain === false, 3-state UI i sigurna legacy migracija', () => {
+  const baseDraft = {
+    heightPreset: 'counter_table' as const,
+    heightCm: 90,
+    calibratedWorkingReps: 10,
+    calibratedRir: 3,
+    executionQuality: 'clean' as const,
+    calibratedAt: '2026-12-10',
+    benchmarkDateKey: '2026-12-10',
+    benchmarkMaxPushups: 2,
+  };
+
+  it('strogo prihvaća samo hadExercisePain === false i odbija true, undefined, null, "false", 0', () => {
+    const valid = validatePushupRegressionCalibration({ ...baseDraft, hadExercisePain: false });
+    assert.equal(valid.valid, true);
+    assert.equal(valid.calibration?.hadExercisePain, false);
+
+    assert.equal(validatePushupRegressionCalibration({ ...baseDraft, hadExercisePain: true }).valid, false);
+    assert.equal(validatePushupRegressionCalibration({ ...baseDraft }).valid, false);
+    assert.equal(validatePushupRegressionCalibration({ ...baseDraft, hadExercisePain: undefined }).valid, false);
+    assert.equal(validatePushupRegressionCalibration({ ...baseDraft, hadExercisePain: null }).valid, false);
+    assert.equal(validatePushupRegressionCalibration({ ...baseDraft, hadExercisePain: 'false' }).valid, false);
+    assert.equal(validatePushupRegressionCalibration({ ...baseDraft, hadExercisePain: 0 }).valid, false);
+
+    // sanitizePushupRegressionCalibration NIKADA ne pretvara missing u false
+    assert.equal(sanitizePushupRegressionCalibration({ ...baseDraft }), undefined);
+    assert.equal(sanitizePushupRegressionCalibration({ ...baseDraft, hadExercisePain: null }), undefined);
+    assert.equal(sanitizePushupRegressionCalibration({ ...baseDraft, hadExercisePain: 'false' }), undefined);
+  });
+
+  it('UI 3-state modeli: inicijalno stanje bez aktivne potvrđene kalibracije je null (neodgovoreno), nikad false', () => {
+    assert.equal(resolveInitialCalibrationPainSelection(null), null);
+    assert.equal(canSubmitCalibrationPainSelection(null), false);
+    assert.equal(canSubmitCalibrationPainSelection(true), false);
+    assert.equal(canSubmitCalibrationPainSelection(false), true);
+
+    const activeValid = makeValidInclineCalibration({ hadExercisePain: false });
+    assert.equal(resolveInitialCalibrationPainSelection(activeValid), false);
+  });
+
+  it('legacy zapis bez hadExercisePain prelazi u reconfirmation_needed bez izmišljanja hadExercisePain: false i sigurno se normalizira pri syncu', () => {
+    const legacyRawWithoutPain = {
+      variant: 'incline_pushup' as const,
+      heightPreset: 'counter_table' as const,
+      heightCm: 90,
+      calibratedWorkingReps: 10,
+      calibratedRir: 3,
+      executionQuality: 'clean' as const,
+      calibratedAt: '2026-12-10',
+      benchmarkDateKey: '2026-12-10',
+      benchmarkMaxPushups: 2,
+      variantSignature: 'incline:counter_table:90cm',
+    };
+
+    // Prepoznaje se kao legacy zapis (bez hadExercisePain), ali nije valjana aktivna kalibracija
+    const parsedLegacy = parseLegacyUnconfirmedPushupCalibration(legacyRawWithoutPain);
+    assert.ok(parsedLegacy);
+    assert.equal('hadExercisePain' in parsedLegacy!, false);
+
+    const progWithLegacy = {
+      ...makeBaseProgression(),
+      xp: 450,
+      benchmarkHistory: [makeValidBenchmark('2026-12-10', { maxPushups: 2 })],
+      pushupRegressionCalibration: legacyRawWithoutPain as unknown as PushupRegressionCalibration,
+    };
+
+    const scaling = computeBenchmarkScaling(progWithLegacy, [], '2026-12-12');
+    assert.equal(scaling.pushupRegressionStatus, 'reconfirmation_needed');
+    assert.equal(scaling.activePushupCalibration, null);
+    assert.equal(scaling.stalePushupCalibration, null);
+    assert.ok(scaling.legacyUnconfirmedPushupCalibration);
+    assert.equal(scaling.pushupChallengePlan.mode, 'calibration_temporary');
+    assert.equal(scaling.pushupChallengePlan.dailyTarget, 15);
+    assert.ok(scaling.pushupReconfirmationReasonHr?.toLowerCase().includes('odsutnosti boli'));
+
+    // Deterministička i idempotentna normalizacija za Firestore: uklanja nepotvrđenu legacy kalibraciju, čuva ostatak profila
+    const sanitizedOnce = sanitizeProgressionForFirestore(progWithLegacy);
+    assert.equal(sanitizedOnce.pushupRegressionCalibration, undefined);
+    assert.equal(sanitizedOnce.xp, 450);
+    const sanitizedTwice = sanitizeProgressionForFirestore(
+      sanitizedOnce as unknown as UserProgression
+    );
+    assert.equal(sanitizedTwice.pushupRegressionCalibration, undefined);
+    assert.equal(sanitizedTwice.xp, 450);
+
+    // mergeCloudAndLocalData: valjana kalibracija pobjeđuje legacy, a legacy-only se sigurno uklanja bez izmišljanja false
+    const dummyToday: TodayState = {
+      dateKey: '2026-12-12',
+      completedExerciseIds: [],
+      exerciseReps: {},
+    };
+    const mergedLegacyOnly = mergeCloudAndLocalData(
+      progWithLegacy,
+      [],
+      dummyToday,
+      progWithLegacy,
+      [],
+      null,
+      { asOfDateKey: '2026-12-12' }
+    );
+    assert.equal(mergedLegacyOnly.progression.pushupRegressionCalibration, undefined);
+
+    const validConfirmedCal = makeValidInclineCalibration({
+      calibratedAt: '2026-12-12',
+      benchmarkDateKey: '2026-12-10',
+      benchmarkMaxPushups: 2,
+      hadExercisePain: false,
+    });
+    const mergedValidBeatsLegacy = mergeCloudAndLocalData(
+      { ...progWithLegacy, pushupRegressionCalibration: validConfirmedCal },
+      [],
+      dummyToday,
+      progWithLegacy,
+      [],
+      null,
+      { asOfDateKey: '2026-12-12' }
+    );
+    assert.equal(mergedValidBeatsLegacy.progression.pushupRegressionCalibration?.hadExercisePain, false);
+    assert.equal(
+      mergedValidBeatsLegacy.progression.pushupRegressionCalibration?.calibratedAt,
+      '2026-12-12'
+    );
+  });
+});
+
 
 

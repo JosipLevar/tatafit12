@@ -944,3 +944,275 @@ describe('Benchmark 2.0 Emulator – Opcionalni painRating/difficultyFeedback i 
   });
 });
 
+describe('Benchmark 2.0 Emulator – Eksplicitna potvrda hadExercisePain === false u kalibraciji, legacy migracija i variantSignature', () => {
+  const makeValidCalibrationPayload = (overrides: Record<string, unknown> = {}) => ({
+    variant: 'incline_pushup',
+    heightPreset: 'counter_table',
+    heightCm: 90,
+    calibratedWorkingReps: 10,
+    calibratedRir: 3,
+    executionQuality: 'clean',
+    hadExercisePain: false,
+    calibratedAt: DATE_KEY,
+    benchmarkDateKey: DATE_KEY,
+    benchmarkMaxPushups: 2,
+    variantSignature: 'incline:counter_table:90cm',
+    ...overrides,
+  });
+
+  const makeLegacyCalibrationWithoutPainFlag = () => ({
+    variant: 'incline_pushup',
+    heightPreset: 'counter_table',
+    heightCm: 90,
+    calibratedWorkingReps: 10,
+    calibratedRir: 3,
+    executionQuality: 'clean',
+    calibratedAt: DATE_KEY,
+    benchmarkDateKey: DATE_KEY,
+    benchmarkMaxPushups: 2,
+    variantSignature: 'incline:counter_table:90cm',
+  });
+
+  it('1. prihvaća kalibraciju s eksplicitnim hadExercisePain: false', async () => {
+    await seedOwnerProfile();
+    const db = ownerDb();
+    const profileRef = doc(db, 'users', OWNER_UID);
+
+    await assertSucceeds(
+      updateDoc(profileRef, {
+        progression: {
+          ...makeBaseProgression(),
+          pushupRegressionCalibration: makeValidCalibrationPayload({ hadExercisePain: false }),
+        },
+        updatedAt: serverTimestamp(),
+      })
+    );
+  });
+
+  it('2. odbija kalibraciju s hadExercisePain: true', async () => {
+    await seedOwnerProfile();
+    const db = ownerDb();
+    const profileRef = doc(db, 'users', OWNER_UID);
+
+    await assertFails(
+      updateDoc(profileRef, {
+        progression: {
+          ...makeBaseProgression(),
+          pushupRegressionCalibration: makeValidCalibrationPayload({ hadExercisePain: true }),
+        },
+        updatedAt: serverTimestamp(),
+      })
+    );
+  });
+
+  it('3. odbija kalibraciju bez polja hadExercisePain na create i na novom updateu', async () => {
+    const db = ownerDb();
+    const profileRef = doc(db, 'users', OWNER_UID);
+
+    // Create profile with missing hadExercisePain MUST FAIL
+    await assertFails(
+      setDoc(profileRef, {
+        ownerId: OWNER_UID,
+        displayName: 'Joza',
+        progression: {
+          ...makeBaseProgression(),
+          pushupRegressionCalibration: makeLegacyCalibrationWithoutPainFlag(),
+        },
+        todayState: {
+          dateKey: DATE_KEY,
+          workoutId: null,
+          completedExerciseIds: [],
+          skippedExerciseIds: [],
+        },
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Seed clean profile without calibration, then attempt to add calibration without hadExercisePain -> MUST FAIL
+    await seedOwnerProfile();
+    await assertFails(
+      updateDoc(profileRef, {
+        progression: {
+          ...makeBaseProgression(),
+          pushupRegressionCalibration: makeLegacyCalibrationWithoutPainFlag(),
+        },
+        updatedAt: serverTimestamp(),
+      })
+    );
+  });
+
+  it('4. odbija kalibraciju s hadExercisePain: null i hadExercisePain: "false"', async () => {
+    await seedOwnerProfile();
+    const db = ownerDb();
+    const profileRef = doc(db, 'users', OWNER_UID);
+
+    await assertFails(
+      updateDoc(profileRef, {
+        progression: {
+          ...makeBaseProgression(),
+          pushupRegressionCalibration: makeValidCalibrationPayload({ hadExercisePain: null }),
+        },
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    await assertFails(
+      updateDoc(profileRef, {
+        progression: {
+          ...makeBaseProgression(),
+          pushupRegressionCalibration: makeValidCalibrationPayload({ hadExercisePain: 'false' }),
+        },
+        updatedAt: serverTimestamp(),
+      })
+    );
+  });
+
+  it('5. dopušta nepovezano ažuriranje i sigurnu migraciju (uklanjanje) postojećeg legacy dokumenta bez hadExercisePain, te zahtijeva hadExercisePain: false za novu kalibraciju', async () => {
+    const legacyProg = {
+      ...makeBaseProgression(),
+      pushupRegressionCalibration: makeLegacyCalibrationWithoutPainFlag(),
+    };
+
+    // Seed pre-existing legacy user document bypassing rules (simulating historical production doc)
+    await testEnv.withSecurityRulesDisabled(async context => {
+      await setDoc(doc(context.firestore(), 'users', OWNER_UID), {
+        ownerId: OWNER_UID,
+        displayName: 'Joza',
+        progression: legacyProg,
+        todayState: {
+          dateKey: DATE_KEY,
+          workoutId: null,
+          completedExerciseIds: [],
+          skippedExerciseIds: [],
+        },
+        createdAt: Timestamp.fromDate(new Date('2026-12-10T08:00:00.000Z')),
+        updatedAt: Timestamp.fromDate(new Date('2026-12-10T08:00:00.000Z')),
+      });
+    });
+
+    const db = ownerDb();
+    const profileRef = doc(db, 'users', OWNER_UID);
+
+    // 5a. Unrelated todayState update on doc with legacy calibration MUST SUCCEED
+    await assertSucceeds(
+      updateDoc(profileRef, {
+        todayState: {
+          dateKey: DATE_KEY,
+          workoutId: 'workout_challenge',
+          completedExerciseIds: ['chal_pushups'],
+          skippedExerciseIds: [],
+        },
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // 5b. Unrelated progression.xp update leaving legacy calibration untouched MUST SUCCEED
+    await assertSucceeds(
+      updateDoc(profileRef, {
+        progression: {
+          ...legacyProg,
+          xp: 1250,
+        },
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // 5c. Mutating the legacy calibration WITHOUT adding hadExercisePain: false MUST FAIL
+    await assertFails(
+      updateDoc(profileRef, {
+        progression: {
+          ...legacyProg,
+          pushupRegressionCalibration: {
+            ...makeLegacyCalibrationWithoutPainFlag(),
+            calibratedWorkingReps: 11,
+          },
+        },
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // 5d. Safe deterministic client migration: omitting legacy calibration (NEVER fabricating hadExercisePain: false) MUST SUCCEED
+    await assertSucceeds(
+      updateDoc(profileRef, {
+        progression: {
+          ...makeBaseProgression(),
+          xp: 1250,
+        },
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // 5e. After migration, saving a calibration WITHOUT hadExercisePain MUST FAIL
+    await assertFails(
+      updateDoc(profileRef, {
+        progression: {
+          ...makeBaseProgression(),
+          xp: 1250,
+          pushupRegressionCalibration: makeLegacyCalibrationWithoutPainFlag(),
+        },
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // 5f. After migration, saving a new calibration WITH explicit hadExercisePain: false MUST SUCCEED
+    await assertSucceeds(
+      updateDoc(profileRef, {
+        progression: {
+          ...makeBaseProgression(),
+          xp: 1250,
+          pushupRegressionCalibration: makeValidCalibrationPayload({ hadExercisePain: false }),
+        },
+        updatedAt: serverTimestamp(),
+      })
+    );
+  });
+
+  it('6. dopušta spremanje kanonskog polja variantSignature na workoutLogs/{logId}/performedExercises dokumentu', async () => {
+    await seedOwnerProfile();
+    const db = ownerDb();
+    const logId = `${DATE_KEY}__workout_challenge`;
+    const logRef = doc(db, 'users', OWNER_UID, 'workoutLogs', logId);
+
+    const batch = writeBatch(db);
+    batch.set(logRef, {
+      ownerId: OWNER_UID,
+      dateKey: DATE_KEY,
+      workoutId: 'workout_challenge',
+      title: 'Dnevni Izazov',
+      type: 'challenge',
+      status: 'completed',
+      completedAt: '2026-12-18T17:00:00.000Z',
+      durationMinutes: 12,
+      userNotes: '',
+      completedExerciseIds: ['chal_pushups'],
+      schemaVersion: 2,
+      detailsMode: 'normalized',
+      detailsStatus: 'complete',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(
+      doc(db, 'users', OWNER_UID, 'workoutLogs', logId, 'performedExercises', makeWorkoutPerformedExerciseDocId(0)),
+      {
+        ownerId: OWNER_UID,
+        logId,
+        dateKey: DATE_KEY,
+        orderIndex: 0,
+        exerciseId: 'chal_pushups',
+        name: 'Standardni sklekovi na podu kroz dan',
+        status: 'completed',
+        plannedSets: 5,
+        completedSets: 5,
+        actualCount: 15,
+        executionQuality: 'clean',
+        variantSignature: 'standard:floor_low',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }
+    );
+    await assertSucceeds(batch.commit());
+  });
+});
+
+

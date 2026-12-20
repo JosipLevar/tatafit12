@@ -176,6 +176,8 @@ export interface ExerciseItem {
   targetRpeRange?: string;
   /** Optional variant/elevation load metadata propagated into performed sets when not overridden by the user. */
   defaultLoadMetadata?: PerformedSetLoad;
+  /** Canonical display-name-independent variant identifier (e.g. 'standard:floor_low', 'incline:counter_table:90cm'). */
+  variantSignature?: string;
   metadata?: ExerciseMetadata; // TataFit 2.0 Phase 1 standardized classification & equipment metadata
 }
 
@@ -386,6 +388,8 @@ export interface PerformedExerciseRecord {
   wasReplaced?: boolean;
   activityType?: ActivityType;
   primaryCategory?: BalanceCategory;
+  /** Canonical display-name-independent variant identifier persisted for safe progression matching. */
+  variantSignature?: string;
 }
 
 export interface ReplacedExerciseLogEntry {
@@ -506,8 +510,8 @@ export interface PushupRegressionCalibration {
   calibratedRir: number;
   /** Explicit execution quality during calibration ('clean' or 'solid' required; 'compromised' rejected). */
   executionQuality: PushupCalibrationExecutionQuality;
-  /** Explicit confirmation whether exercise-attributed pain occurred during calibration (must be false). */
-  hadExercisePain?: boolean;
+  /** Explicit confirmation whether exercise-attributed pain occurred during calibration (MUST be explicitly false). */
+  hadExercisePain: boolean;
   /** YYYY-MM-DD date calibration was confirmed. */
   calibratedAt: string;
   /** Exact standard pushup benchmark dateKey (1..4) this calibration is bound to. */
