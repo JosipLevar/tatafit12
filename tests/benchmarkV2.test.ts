@@ -68,14 +68,21 @@ import {
   processBenchmarkCompletion,
   recordBenchmarkResult,
 } from '../src/utils/progressionEngine';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import {
   deserializeWorkoutLogFromFirestore,
+  generateWorkoutSessionId,
+  getCanonicalWorkoutLogIdentity,
   makeSafeLogDocId,
+  MAX_WORKOUT_SESSION_ID_LENGTH,
+  MIN_WORKOUT_SESSION_ID_LENGTH,
   sanitizeWorkoutLogForFirestore,
   sanitizeWorkoutSessionId,
 } from '../src/utils/workoutLogSanitizer';
 import {
   buildNormalizedWorkoutLogBundle,
+  getWorkoutLogKey,
   persistWorkoutLogWithAdapter,
   reassembleWorkoutLogFromSubcollections,
   WorkoutLogPersistenceAdapter,
@@ -3974,6 +3981,365 @@ describe('Benchmark 2.0 – N. Kanonski identitet trening-sesije, deduplikacija 
     }
   });
 });
+
+describe('Benchmark 2.0 – O. sessionId duljina (1..64), injektivnost Firestore docId-ja i sinkronizacija pravila', () => {
+  function makeSampleLog(overrides: Partial<WorkoutLog> = {}): WorkoutLog {
+    return {
+      schemaVersion: 2,
+      dateKey: '2026-12-18',
+      workoutId: 'workout_challenge',
+      title: 'Dnevni Izazov',
+      type: 'challenge',
+      status: 'completed',
+      completedAt: '2026-12-18T10:00:00.000Z',
+      durationMinutes: 12,
+      userNotes: '',
+      completedExerciseIds: ['chal_pushups'],
+      ...overrides,
+    };
+  }
+
+  it('1. najkraći dopušteni sessionId (1 znak) je valjan i proizvodi jednoznačan docId unutar Firestore granice', () => {
+    assert.equal(MIN_WORKOUT_SESSION_ID_LENGTH, 1);
+    for (const shortId of ['a', 'Z', '0', '_', '-']) {
+      assert.equal(sanitizeWorkoutSessionId(shortId), shortId);
+      const log = makeSampleLog({ sessionId: shortId });
+      const docId = makeSafeLogDocId(log);
+      assert.equal(docId, `2026-12-18__sid__${shortId}`);
+      assert.ok(docId.length <= 128);
+      assert.match(docId, /^[a-zA-Z0-9_\-]{1,128}$/);
+      assert.equal(getCanonicalWorkoutLogIdentity(log), `session::${shortId}`);
+      assert.equal(getWorkoutLogKey(log), `2026-12-18__sid__${shortId}`);
+    }
+  });
+
+  it('2. najduži dopušteni sessionId (64 znaka) je valjan, čuva se bez skraćivanja i docId ima točno 81 znak (<= 128)', () => {
+    assert.equal(MAX_WORKOUT_SESSION_ID_LENGTH, 64);
+    const maxId = 'a'.repeat(63) + 'Z';
+    assert.equal(maxId.length, 64);
+    assert.equal(sanitizeWorkoutSessionId(maxId), maxId);
+
+    const log = makeSampleLog({
+      workoutId: 'workout_' + 'w'.repeat(90),
+      sessionId: maxId,
+    });
+    const docId = makeSafeLogDocId(log);
+    assert.equal(docId, `2026-12-18__sid__${maxId}`);
+    assert.equal(docId.length, 81);
+    assert.ok(docId.length <= 128);
+    assert.match(docId, /^[a-zA-Z0-9_\-]{1,128}$/);
+
+    const sanitized = sanitizeWorkoutLogForFirestore(log, 'uid_max');
+    assert.equal(sanitized.sessionId, maxId);
+  });
+
+  it('3. sessionId dulji od dopuštene granice (>64 znaka) ili s nevaljanim znakovima se odbija bez tihog skraćivanja', () => {
+    const overlong65 = 'a'.repeat(65);
+    const overlong128 = 'b'.repeat(128);
+    assert.equal(sanitizeWorkoutSessionId(''), undefined);
+    assert.equal(sanitizeWorkoutSessionId(overlong65), undefined);
+    assert.equal(sanitizeWorkoutSessionId(overlong128), undefined);
+    assert.equal(sanitizeWorkoutSessionId(' sess_padded '), undefined);
+    assert.equal(sanitizeWorkoutSessionId('bad!id'), undefined);
+    assert.equal(sanitizeWorkoutSessionId('bad/id'), undefined);
+    assert.equal(sanitizeWorkoutSessionId(null), undefined);
+    assert.equal(sanitizeWorkoutSessionId(12345), undefined);
+
+    // sanitizeWorkoutLogForFirestore NE smije tiho skratiti overlong sessionId na 64 znaka
+    const logWithOverlong = makeSampleLog({ sessionId: overlong65 });
+    const sanitized = sanitizeWorkoutLogForFirestore(logWithOverlong, 'uid_overlong');
+    assert.equal('sessionId' in sanitized, false);
+  });
+
+  it('4. dva dugačka sessionId-ja s istim početkom (63 znaka) i različitim završetkom nikad ne koliziraju', () => {
+    const sharedPrefix63 = 'sess_20261218_workout_challenge_identical_prefix_0123456789abcd';
+    assert.equal(sharedPrefix63.length, 63);
+    const sidA = `${sharedPrefix63}A`;
+    const sidB = `${sharedPrefix63}B`;
+    assert.equal(sidA.length, 64);
+    assert.equal(sidB.length, 64);
+
+    const logA = makeSampleLog({ sessionId: sidA });
+    const logB = makeSampleLog({ sessionId: sidB });
+
+    const docIdA = makeSafeLogDocId(logA);
+    const docIdB = makeSafeLogDocId(logB);
+    assert.notEqual(docIdA, docIdB);
+    assert.ok(docIdA.endsWith('A'));
+    assert.ok(docIdB.endsWith('B'));
+    assert.notEqual(getCanonicalWorkoutLogIdentity(logA), getCanonicalWorkoutLogIdentity(logB));
+    assert.notEqual(getWorkoutLogKey(logA), getWorkoutLogKey(logB));
+
+    // Delimiter-split napad (različiti workoutId + različiti sessionId koji sadrže '__') također nikad ne kolizira
+    const split1 = makeSampleLog({ workoutId: 'a', sessionId: 'b__c' });
+    const split2 = makeSampleLog({ workoutId: 'a__b', sessionId: 'c' });
+    assert.notEqual(makeSafeLogDocId(split1), makeSafeLogDocId(split2));
+    assert.notEqual(getWorkoutLogKey(split1), getWorkoutLogKey(split2));
+
+    // Matrica injektivnosti kroz cijeli raspon duljina 1..64 i generirane ID-jeve -> 0 kolizija
+    const validCandidates: Array<{ workoutId: string; sessionId: string }> = [];
+    for (let len = 1; len <= MAX_WORKOUT_SESSION_ID_LENGTH; len++) {
+      validCandidates.push({ workoutId: 'workout_challenge', sessionId: 'x'.repeat(len) });
+      if (len >= 2) {
+        validCandidates.push({
+          workoutId: 'workout_challenge',
+          sessionId: `${'x'.repeat(len - 1)}y`,
+        });
+      }
+    }
+    for (let i = 0; i < 200; i++) {
+      const generated = generateWorkoutSessionId(
+        '2026-12-18',
+        `very_long_workout_identifier_number_${i}_${'z'.repeat(80)}`
+      );
+      assert.ok(
+        generated.length >= MIN_WORKOUT_SESSION_ID_LENGTH &&
+          generated.length <= MAX_WORKOUT_SESSION_ID_LENGTH,
+        `Generated sessionId must fit 1..64 chars, got ${generated.length}`
+      );
+      assert.equal(sanitizeWorkoutSessionId(generated), generated);
+      validCandidates.push({ workoutId: 'workout_challenge', sessionId: generated });
+    }
+
+    const docIdSet = new Set<string>();
+    const logKeySet = new Set<string>();
+    const identitySet = new Set<string>();
+    for (const c of validCandidates) {
+      const l = makeSampleLog({ workoutId: c.workoutId, sessionId: c.sessionId });
+      const docId = makeSafeLogDocId(l);
+      assert.ok(docId.length <= 128);
+      assert.match(docId, /^[a-zA-Z0-9_\-]{1,128}$/);
+      docIdSet.add(docId);
+      logKeySet.add(getWorkoutLogKey(l));
+      identitySet.add(getCanonicalWorkoutLogIdentity(l));
+    }
+    assert.equal(docIdSet.size, validCandidates.length);
+    assert.equal(logKeySet.size, validCandidates.length);
+    assert.equal(identitySet.size, validCandidates.length);
+  });
+
+  it('5. ponovljeno generiranje document ID-ja za isti sessionId je 100% determinističko', () => {
+    const sid = 'sess_20261218_stable_determinism_01';
+    const log = makeSampleLog({ sessionId: sid });
+    const firstDocId = makeSafeLogDocId(log);
+    const firstBundle = buildNormalizedWorkoutLogBundle(log, 'uid_det');
+    for (let i = 0; i < 10; i++) {
+      assert.equal(makeSafeLogDocId(log), firstDocId);
+      assert.equal(buildNormalizedWorkoutLogBundle(log, 'uid_det').logId, firstDocId);
+      assert.equal(firstBundle.logId, firstDocId);
+    }
+  });
+
+  it('6. uređivanje postojeće sesije čuva isti sessionId i isti Firestore document ID', () => {
+    const baseProg: UserProgression = {
+      ...makeBaseProgression(),
+      benchmarkHistory: [makeValidBenchmark('2026-12-10', { maxPushups: 8 })],
+    };
+    const workout = getWorkoutDatabase(baseProg, [], '2026-12-18').find(
+      w => w.type === 'challenge'
+    )!;
+    const today: TodayState = {
+      dateKey: '2026-12-18',
+      workoutId: workout.id,
+      completedExerciseIds: ['chal_pushups'],
+      exerciseReps: {},
+    };
+
+    const initialLog = buildReliableWorkoutLog({
+      dateKey: '2026-12-18',
+      plannedWorkout: workout,
+      activeWorkout: workout,
+      modeUsed: 'standard',
+      isVolumeReduced: false,
+      isRetroactiveDate: false,
+      todayState: today,
+      difficulty: 'just_right',
+      painRating: 1,
+      userNotes: 'Inicijalna bilješka',
+      durationMinutes: 10,
+    });
+    assert.ok(initialLog.sessionId);
+    assert.ok(initialLog.sessionId!.length <= MAX_WORKOUT_SESSION_ID_LENGTH);
+
+    const editedLog = buildReliableWorkoutLog({
+      dateKey: '2026-12-18',
+      plannedWorkout: workout,
+      activeWorkout: workout,
+      modeUsed: 'standard',
+      isVolumeReduced: false,
+      isRetroactiveDate: false,
+      todayState: today,
+      difficulty: 'too_easy',
+      painRating: 1,
+      userNotes: 'Ažurirana bilješka nakon uređivanja',
+      durationMinutes: 14,
+      existingCompletedLog: initialLog,
+    });
+
+    assert.equal(editedLog.sessionId, initialLog.sessionId);
+    assert.equal(makeSafeLogDocId(editedLog), makeSafeLogDocId(initialLog));
+    assert.equal(getWorkoutLogKey(editedLog), getWorkoutLogKey(initialLog));
+    assert.equal(
+      getCanonicalWorkoutLogIdentity(editedLog),
+      getCanonicalWorkoutLogIdentity(initialLog)
+    );
+  });
+
+  it('7. local/cloud round-trip preko persistWorkoutLogWithAdapter, reassemble i mergeCloudAndLocalData čuva isti sessionId i docId', async () => {
+    const sid = 'sess_20261218_rt_' + 'k'.repeat(47);
+    assert.equal(sid.length, 64);
+    const localLog = makeSampleLog({
+      sessionId: sid,
+      performedExercises: [
+        {
+          exerciseId: 'chal_pushups',
+          name: 'Standardni sklekovi na podu kroz dan',
+          status: 'completed',
+          plannedSets: 5,
+          completedSets: 5,
+          actualCount: 15,
+          executionQuality: 'clean',
+          variantSignature: PUSHUP_VARIANT_SIGNATURE_STANDARD_FLOOR,
+          sets: [1, 2, 3, 4, 5].map(setNumber => ({
+            setNumber,
+            status: 'completed' as const,
+            reps: 3,
+            rir: 4,
+            load: { type: 'bodyweight' as const, label: STANDARD_FLOOR_LOAD_LABEL },
+          })),
+        },
+      ],
+    });
+
+    const expectedDocId = makeSafeLogDocId(localLog);
+    assert.equal(expectedDocId, `2026-12-18__sid__${sid}`);
+
+    const stored: { parent: Record<string, unknown> | null } = { parent: null };
+    const storedPe: Array<{ id: string; data: Record<string, unknown> }> = [];
+    const storedSets: Array<{ id: string; data: Record<string, unknown> }> = [];
+    const storedPain: Array<{ id: string; data: Record<string, unknown> }> = [];
+
+    const adapter: WorkoutLogPersistenceAdapter = {
+      getExistingParent: async () => stored.parent,
+      createAtomicSingleBatch: async (parentPayload, childOps) => {
+        stored.parent = parentPayload;
+        for (const op of childOps) {
+          if (op.subcollection === 'performedExercises') storedPe.push({ id: op.docId, data: op.payload });
+          if (op.subcollection === 'sets') storedSets.push({ id: op.docId, data: op.payload });
+          if (op.subcollection === 'painEvents') storedPain.push({ id: op.docId, data: op.payload });
+        }
+      },
+      createParentDoc: async parentPayload => {
+        stored.parent = parentPayload;
+      },
+      finalizeParentComplete: async () => {},
+      updateParentDoc: async parentPayload => {
+        stored.parent = parentPayload;
+      },
+      fetchAllExistingChildren: async () => ({
+        performedExercises: { docs: storedPe, complete: true },
+        sets: { docs: storedSets, complete: true },
+        painEvents: { docs: storedPain, complete: true },
+      }),
+      commitChildUpsertBatches: async () => {},
+      commitChildDeleteBatches: async () => {},
+      createServerTimestamp: () => 'SERVER_TS',
+    };
+
+    const persistRes = await persistWorkoutLogWithAdapter({
+      log: localLog,
+      ownerId: 'uid_rt',
+      logId: expectedDocId,
+      adapter,
+    });
+    assert.equal(persistRes.outcome, 'created_atomic');
+    assert.equal(persistRes.finalizedComplete, true);
+    assert.ok(stored.parent);
+    assert.equal(stored.parent.sessionId, sid);
+    assert.equal(storedPe.length, 1);
+    assert.equal(storedPe[0].data.logId, expectedDocId);
+    assert.equal(storedSets.length, 5);
+    assert.equal(storedSets[0].data.logId, expectedDocId);
+
+    const cloudReassembled = reassembleWorkoutLogFromSubcollections(stored.parent, {
+      performedExercises: storedPe.map(d => d.data),
+      sets: storedSets.map(d => d.data),
+      painEvents: storedPain.map(d => d.data),
+    });
+    assert.equal(cloudReassembled.sessionId, sid);
+    assert.equal(makeSafeLogDocId(cloudReassembled), expectedDocId);
+    assert.equal(getWorkoutLogKey(cloudReassembled), getWorkoutLogKey(localLog));
+
+    const baseProg = makeBaseProgression();
+    const dummyToday: TodayState = {
+      dateKey: '2026-12-18',
+      completedExerciseIds: [],
+      exerciseReps: {},
+    };
+    const merged = mergeCloudAndLocalData(
+      baseProg,
+      [localLog],
+      dummyToday,
+      baseProg,
+      [cloudReassembled],
+      null,
+      { asOfDateKey: '2026-12-18' }
+    );
+    assert.equal(merged.workoutLogs.length, 1);
+    assert.equal(merged.workoutLogs[0].sessionId, sid);
+    assert.equal(makeSafeLogDocId(merged.workoutLogs[0]), expectedDocId);
+  });
+
+  it('8–9. legacy log bez sessionId-ja zadržava nepromijenjeni legacy docId i deterministički identitet bez izmišljanja ID-a', () => {
+    const legacyLog = makeSampleLog({
+      dateKey: '2026-11-13',
+      workoutId: 'workout_back_bulletproof_primary_2026-11-13',
+    });
+    assert.equal(legacyLog.sessionId, undefined);
+    assert.equal(
+      makeSafeLogDocId(legacyLog),
+      '2026-11-13__workout_back_bulletproof_primary_2026-11-13'
+    );
+    assert.equal(
+      getWorkoutLogKey(legacyLog),
+      '2026-11-13_workout_back_bulletproof_primary_2026-11-13'
+    );
+    assert.equal(
+      getCanonicalWorkoutLogIdentity(legacyLog),
+      'legacy::2026-11-13__workout_back_bulletproof_primary_2026-11-13'
+    );
+
+    const sanitized = sanitizeWorkoutLogForFirestore(legacyLog, 'uid_legacy');
+    assert.equal('sessionId' in sanitized, false);
+    const deserialized = deserializeWorkoutLogFromFirestore(sanitized);
+    assert.equal(deserialized.sessionId, undefined);
+    assert.equal(makeSafeLogDocId(deserialized), makeSafeLogDocId(legacyLog));
+  });
+
+  it('10. Firestore pravila (firestore.rules) i firebase-blueprint.json sinkronizirano ograničavaju sessionId na 1..64 znaka i odbijaju nevaljane vrijednosti', () => {
+    const rulesSrc = readFileSync(resolve(process.cwd(), 'firestore.rules'), 'utf8');
+    const blueprint = JSON.parse(
+      readFileSync(resolve(process.cwd(), 'firebase-blueprint.json'), 'utf8')
+    );
+
+    assert.ok(
+      rulesSrc.includes(
+        "function isValidWorkoutSessionId(id) {\n      return id is string && id.size() >= 1 && id.size() <= 64 && id.matches('^[a-zA-Z0-9_\\\\-]+$');\n    }"
+      ),
+      'firestore.rules must enforce isValidWorkoutSessionId with 1..64 length and ^[a-zA-Z0-9_\\-]+$ regex'
+    );
+    assert.ok(
+      rulesSrc.includes("&& (!('sessionId' in data) || isValidWorkoutSessionId(data.sessionId))"),
+      'isValidWorkoutLog must validate optional sessionId via isValidWorkoutSessionId'
+    );
+
+    const bpSessionId = blueprint.entities.WorkoutLogDoc.properties.sessionId;
+    assert.equal(bpSessionId.minLength, MIN_WORKOUT_SESSION_ID_LENGTH);
+    assert.equal(bpSessionId.maxLength, MAX_WORKOUT_SESSION_ID_LENGTH);
+    assert.equal(bpSessionId.pattern, '^[a-zA-Z0-9_\\-]+$');
+  });
+});
+
 
 
 

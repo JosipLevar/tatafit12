@@ -496,25 +496,41 @@ export function sanitizeExerciseFeedbackMap(
   return result;
 }
 
-const VALID_SESSION_ID_PATTERN = /^[a-zA-Z0-9_\-]{1,128}$/;
+export const MIN_WORKOUT_SESSION_ID_LENGTH = 1;
+/**
+ * Maximum length of a canonical WorkoutLog `sessionId`.
+ * Chosen so `${dateKey}__sid__${sessionId}` is strictly 18..81 chars (<= 128 Firestore docId limit)
+ * with ZERO truncation and 100% injectivity across all valid sessionIds.
+ * Synchronized verbatim with `firestore.rules` (`isValidWorkoutSessionId`) and `firebase-blueprint.json`.
+ */
+export const MAX_WORKOUT_SESSION_ID_LENGTH = 64;
+
+const VALID_SESSION_ID_PATTERN = /^[a-zA-Z0-9_\-]{1,64}$/;
 
 let fallbackSessionCounter = 0;
 
 /**
  * Validates an existing WorkoutLog `sessionId`.
- * Returns a trimmed Firestore-safe ID (`^[a-zA-Z0-9_\-]{1,128}$`), or `undefined` if absent/invalid.
+ * Strictly enforces `1 <= length <= 64` and `^[a-zA-Z0-9_\-]+$` with NO silent truncation or trimming
+ * (1-to-1 parity with `firestore.rules` `isValidWorkoutSessionId`).
  * NEVER fabricates a `sessionId` for legacy logs.
  */
 export function sanitizeWorkoutSessionId(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
-  const trimmed = raw.trim();
-  if (!trimmed || !VALID_SESSION_ID_PATTERN.test(trimmed)) return undefined;
-  return trimmed;
+  if (
+    raw.length < MIN_WORKOUT_SESSION_ID_LENGTH ||
+    raw.length > MAX_WORKOUT_SESSION_ID_LENGTH ||
+    !VALID_SESSION_ID_PATTERN.test(raw)
+  ) {
+    return undefined;
+  }
+  return raw;
 }
 
 /**
  * Generates a unique, stable, Firestore-safe canonical session ID for a newly created WorkoutLog.
- * Called ONCE on creation; NEVER called on read/deserialization/merge.
+ * Guaranteed strictly <= `MAX_WORKOUT_SESSION_ID_LENGTH` (64 chars) without ever truncating
+ * sequence/random entropy. Called ONCE on creation; NEVER called on read/deserialization/merge.
  */
 export function generateWorkoutSessionId(dateKey: string, workoutId?: string): string {
   const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(dateKey)
@@ -538,15 +554,23 @@ export function generateWorkoutSessionId(dateKey: string, workoutId?: string): s
       .toString(16)
       .padStart(8, '0');
   }
-  const tag = (workoutId || 'w')
-    .replace(/[^a-zA-Z0-9_\-]/g, '_')
-    .slice(0, 16);
-  return `sess_${cleanDate}_${tag}_${tsPart}_${seqPart}_${randPart}`.slice(0, 128);
+
+  const fixedPrefix = `sess_${cleanDate}_`;
+  const fixedSuffix = `_${tsPart}_${seqPart}_${randPart}`;
+  const availableForTag = Math.max(
+    1,
+    Math.min(16, MAX_WORKOUT_SESSION_ID_LENGTH - fixedPrefix.length - fixedSuffix.length)
+  );
+  const tag =
+    (workoutId || 'w')
+      .replace(/[^a-zA-Z0-9_\-]/g, '_')
+      .slice(0, availableForTag) || 'w';
+  return `${fixedPrefix}${tag}${fixedSuffix}`;
 }
 
 /**
  * Canonical identity key for deduplicating WorkoutLog records:
- * - New logs with `sessionId` -> `session::<sessionId>` (distinguishes two legitimate sessions on the same date + workoutId)
+ * - New logs with valid `sessionId` -> `session::<sessionId>` (distinguishes two legitimate sessions on the same date + workoutId)
  * - Legacy logs without `sessionId` -> deterministic `legacy::<dateKey>__<workoutId>` (never fabricates random IDs on load)
  */
 export function getCanonicalWorkoutLogIdentity(
@@ -566,21 +590,17 @@ export function getCanonicalWorkoutLogIdentity(
 
 export function makeSafeLogDocId(log: WorkoutLog): string {
   const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(log.dateKey) ? log.dateKey : getZagrebDateString();
-  const cleanWorkout = (log.workoutId || 'workout')
-    .replace(/[^a-zA-Z0-9_\-]/g, '_')
-    .slice(0, 100) || 'session';
   const cleanSession = sanitizeWorkoutSessionId(log.sessionId);
   if (cleanSession) {
-    // Preserve full sessionId suffix within 128-char Firestore ID bound so two sessions
-    // on the same dateKey + workoutId NEVER collide in Firestore while remaining stable on edits.
-    const prefix = `${cleanDate}__`;
-    const suffix = `__${cleanSession}`;
-    const maxWorkoutLen = Math.max(0, 128 - prefix.length - suffix.length);
-    if (maxWorkoutLen > 0) {
-      return `${prefix}${cleanWorkout.slice(0, maxWorkoutLen)}${suffix}`.slice(0, 128);
-    }
-    return `${prefix}${cleanSession}`.slice(0, 128);
+    // Injective, zero-truncation document ID:
+    // cleanDate (10) + '__sid__' (7) + cleanSession (1..64) = 18..81 chars (strictly <= 128).
+    // Two distinct valid sessionIds can NEVER collide regardless of shared prefix or workoutId.
+    return `${cleanDate}__sid__${cleanSession}`;
   }
+  const cleanWorkout =
+    (log.workoutId || 'workout')
+      .replace(/[^a-zA-Z0-9_\-]/g, '_')
+      .slice(0, 100) || 'session';
   return `${cleanDate}__${cleanWorkout}`.slice(0, 128);
 }
 

@@ -26,6 +26,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidWorkoutSessionId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 64 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
     function isValidDateKey(dk) {
       return dk is string && dk.size() == 10 && dk.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
     }
@@ -797,7 +801,7 @@ service cloud.firestore {
         ])
         && isValidId(data.ownerId)
         && data.ownerId == request.auth.uid
-        && (!('sessionId' in data) || isValidId(data.sessionId))
+        && (!('sessionId' in data) || isValidWorkoutSessionId(data.sessionId))
         && isValidDateKey(data.dateKey)
         && isValidCanonicalWorkoutId(data.workoutId)
         && data.title is string

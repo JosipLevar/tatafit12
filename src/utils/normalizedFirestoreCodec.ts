@@ -1184,7 +1184,7 @@ export function getWorkoutLogKey(
 ): string {
   const cleanSession = sanitizeWorkoutSessionId(log.sessionId);
   if (cleanSession) {
-    return `${log.dateKey}_${log.workoutId}__${cleanSession}`;
+    return `${log.dateKey}__sid__${cleanSession}`;
   }
   return `${log.dateKey}_${log.workoutId}`;
 }

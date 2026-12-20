@@ -327,9 +327,9 @@
         },
         "sessionId": {
           "type": "string",
-          "description": "Optional canonical execution identity generated once per newly logged session (omitted on legacy logs).",
+          "description": "Optional canonical execution identity generated once per newly logged session (omitted on legacy logs; 1-64 chars).",
           "minLength": 1,
-          "maxLength": 128,
+          "maxLength": 64,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
         "completedAt": {

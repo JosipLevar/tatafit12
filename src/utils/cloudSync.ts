@@ -38,6 +38,8 @@ import {
   generateWorkoutSessionId,
   getCanonicalWorkoutLogIdentity,
   makeSafeLogDocId,
+  MAX_WORKOUT_SESSION_ID_LENGTH,
+  MIN_WORKOUT_SESSION_ID_LENGTH,
   sanitizeWorkoutLogForFirestore,
   sanitizeWorkoutSessionId,
 } from './workoutLogSanitizer';
@@ -120,6 +122,8 @@ export {
   isIncompleteWritingCloudLog,
   isTrustedCompleteLocalWorkoutLog,
   makeSafeLogDocId,
+  MAX_WORKOUT_SESSION_ID_LENGTH,
+  MIN_WORKOUT_SESSION_ID_LENGTH,
   makeTodayFeedbackDocId,
   makeTodayPainEventDocId,
   makeTodaySetDocId,
