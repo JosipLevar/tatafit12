@@ -85,7 +85,7 @@ export function processWorkoutCompletion(
     ? getCanonicalWorkoutLogIdentity(currentSessionLog)
     : currentSessionIdentity;
   const alreadyCountedSession =
-    Boolean(currentSessionIdentityResolved) &&
+    typeof currentSessionIdentityResolved === 'string' &&
     Array.isArray(currentProgression.completionEventIds) &&
     currentProgression.completionEventIds.includes(currentSessionIdentityResolved);
 
