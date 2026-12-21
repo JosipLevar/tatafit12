@@ -873,10 +873,11 @@ function isStringArray(value: unknown, maxItems = 10000): value is string[] {
 }
 
 function sanitizeBackupProgression(raw: unknown): UserProgression | null {
+  const fail = (reason: string): null => { console.error('[C6.2 backup progression validation]', reason); return null; };
   if (!isPlainBackupRecord(raw) ||
       typeof raw.xp !== 'number' || !Number.isFinite(raw.xp) || raw.xp < 0 ||
       typeof raw.totalWorkoutsCompleted !== 'number' ||
-      !Number.isFinite(raw.totalWorkoutsCompleted) || raw.totalWorkoutsCompleted < 0) return null;
+      !Number.isFinite(raw.totalWorkoutsCompleted) || raw.totalWorkoutsCompleted < 0) return fail('core xp or totalWorkoutsCompleted');
 
   const defaults = getDefaultProgression();
   const numericKeys = [
@@ -890,29 +891,29 @@ function sanitizeBackupProgression(raw: unknown): UserProgression | null {
     if (raw[key] !== undefined &&
         (typeof raw[key] !== 'number' || !Number.isFinite(raw[key]) || (raw[key] as number) < 0)) return null;
   }
-  if (raw.unlockedBadges !== undefined && !isStringArray(raw.unlockedBadges, 1000)) return null;
-  if (raw.equipmentInventory !== undefined && !isStringArray(raw.equipmentInventory, 100)) return null;
-  if (raw.preferences !== undefined && !isPlainBackupRecord(raw.preferences)) return null;
+  if (raw.unlockedBadges !== undefined && !isStringArray(raw.unlockedBadges, 1000)) return fail('unlockedBadges');
+  if (raw.equipmentInventory !== undefined && !isStringArray(raw.equipmentInventory, 100)) return fail('equipmentInventory');
+  if (raw.preferences !== undefined && !isPlainBackupRecord(raw.preferences)) return fail('preferences object');
   const preferences = isPlainBackupRecord(raw.preferences) ? raw.preferences : {};
   for (const key of ['dadMode', 'soundEnabled', 'backInjuryAwareness', 'voiceCuesEnabled'] as const) {
-    if (preferences[key] !== undefined && typeof preferences[key] !== 'boolean') return null;
+    if (preferences[key] !== undefined && typeof preferences[key] !== 'boolean') return fail('preference ' + key);
   }
   if (preferences.activeTataMode !== undefined &&
-      !['standard', 'micro', 'full'].includes(String(preferences.activeTataMode))) return null;
+      !['standard', 'micro', 'full'].includes(String(preferences.activeTataMode))) return fail('activeTataMode');
 
   for (const key of ['lastCompletedDate', 'lastSkippedDate'] as const) {
-    if (raw[key] !== undefined && raw[key] !== null && !isValidBackupDateKey(raw[key])) return null;
+    if (raw[key] !== undefined && raw[key] !== null && !isValidBackupDateKey(raw[key])) return fail('date ' + key + ': ' + String(raw[key]));
   }
-  if (raw.completionEventIds !== undefined && !isStringArray(raw.completionEventIds)) return null;
-  if (raw.xpLegacyLogKeys !== undefined && !isStringArray(raw.xpLegacyLogKeys)) return null;
-  if (raw.redeemedRewardIds !== undefined && !isStringArray(raw.redeemedRewardIds, 5000)) return null;
+  if (raw.completionEventIds !== undefined && !isStringArray(raw.completionEventIds)) return fail('completionEventIds');
+  if (raw.xpLegacyLogKeys !== undefined && !isStringArray(raw.xpLegacyLogKeys)) return fail('xpLegacyLogKeys');
+  if (raw.redeemedRewardIds !== undefined && !isStringArray(raw.redeemedRewardIds, 5000)) return fail('redeemedRewardIds');
   if (raw.xpLegacyCutoffDate !== undefined && raw.xpLegacyCutoffDate !== null &&
-      !isValidBackupDateKey(raw.xpLegacyCutoffDate)) return null;
+      !isValidBackupDateKey(raw.xpLegacyCutoffDate)) return fail('xpLegacyCutoffDate');
   if (raw.xpMigratedAt !== undefined &&
-      (typeof raw.xpMigratedAt !== 'string' || !Number.isFinite(Date.parse(raw.xpMigratedAt)))) return null;
-  if (raw.xpLedger !== undefined && !isPlainBackupRecord(raw.xpLedger)) return null;
-  if (raw.readinessHistory !== undefined && !isPlainBackupRecord(raw.readinessHistory)) return null;
-  if (raw.benchmarkHistory !== undefined && !Array.isArray(raw.benchmarkHistory)) return null;
+      (typeof raw.xpMigratedAt !== 'string' || !Number.isFinite(Date.parse(raw.xpMigratedAt)))) return fail('xpMigratedAt');
+  if (raw.xpLedger !== undefined && !isPlainBackupRecord(raw.xpLedger)) return fail('xpLedger object');
+  if (raw.readinessHistory !== undefined && !isPlainBackupRecord(raw.readinessHistory)) return fail('readinessHistory');
+  if (raw.benchmarkHistory !== undefined && !Array.isArray(raw.benchmarkHistory)) return fail('benchmarkHistory');
 
   return {
     ...defaults,
