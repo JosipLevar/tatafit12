@@ -6,6 +6,9 @@ import {
   sortBenchmarkHistory,
 } from './benchmarkProgression';
 import { getZagrebDateString } from './dateUtils';
+import { analyzeCompletedLogExecution } from './trainingBalanceEngine';
+import { classifyActualStrengthSlot } from './trainingQueueEngine';
+import { dedupeWorkoutLogsByCanonicalIdentity } from './workoutLogSanitizer';
 import { applyXpReconciliation, getActivityXpEventId, getWorkoutLogIdentityKey, getWorkoutLogKey } from './xpEngine';
 
 export interface CompletionResult {
@@ -108,6 +111,23 @@ export function processWorkoutCompletion(
     updated.bestStreak = updated.currentStreak;
   }
 
+  // Resolve the exact latest completed session for this workout/date. Strength A/B/C/D
+  // global level progression must meet the same verified-execution threshold as the queue.
+  const currentSessionLog = dedupeWorkoutLogsByCanonicalIdentity(allLogs).find(
+    log =>
+      log.status === 'completed' &&
+      log.dateKey === effectiveDateStr &&
+      log.workoutId === workoutId &&
+      log.type === workoutType
+  );
+  const analyzedCurrentSession = currentSessionLog
+    ? analyzeCompletedLogExecution(currentSessionLog, effectiveDateStr)
+    : null;
+  const verifiedStrengthSlot = analyzedCurrentSession
+    ? classifyActualStrengthSlot(analyzedCurrentSession)
+    : null;
+  const isVerifiedStrengthSession = verifiedStrengthSlot !== null;
+
   // Global workout-level progression is reserved for standard/full sessions.
   // Micro sessions still earn XP and Training Balance credit, but must not scale the
   // next full program level from a deliberately abbreviated exposure.
@@ -152,7 +172,11 @@ export function processWorkoutCompletion(
       workoutType === 'strength_c' ||
       workoutType === 'strength_d'
     ) {
-      if (difficultyFeedback !== 'too_hard') {
+      if (
+        difficultyFeedback !== 'too_hard' &&
+        (!['strength_a', 'strength_b', 'strength_c', 'strength_d'].includes(workoutType) ||
+          isVerifiedStrengthSession)
+      ) {
         updated.calisthenicsLevel = Math.min(10, updated.calisthenicsLevel + 1);
       }
       if (workoutType === 'squat_challenge' && difficultyFeedback !== 'too_hard') {
