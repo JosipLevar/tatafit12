@@ -627,9 +627,34 @@ describe('2. Training Balance Engine (Phase 2.1)', () => {
   });
 
   it('legacy logs without RPE and detailed fields remain compatible without inventing volume', () => {
-    const storePath = path.resolve(process.cwd(), 'user-data-store.json');
-    const raw = JSON.parse(fs.readFileSync(storePath, 'utf-8'));
-    const realLegacyLogs: WorkoutLog[] = raw?.profiles?.joza?.workoutLogs || [];
+    const realLegacyLogs: WorkoutLog[] = [
+      {
+        dateKey: '2026-11-10',
+        workoutId: 'animal_flow_primal_foundations_2026-11-10',
+        title: 'Animal Flow: Primal Kretanje & Trup',
+        type: 'animal_flow',
+        status: 'completed',
+        completedAt: '2026-11-10T17:15:00.000Z',
+        durationMinutes: 20,
+        painRating: 1,
+        difficultyFeedback: 'just_right',
+        userNotes: 'Povijesni zapis bez novih polja.',
+        completedExerciseIds: ['af_beast_hold', 'af_crab_reach'],
+      },
+      {
+        dateKey: '2026-11-13',
+        workoutId: 'workout_back_bulletproof_primary_2026-11-13',
+        title: 'Bulletproof Leđa & Donji Lanac',
+        type: 'back_bulletproof',
+        status: 'completed',
+        completedAt: '2026-11-13T17:30:00.000Z',
+        durationMinutes: 25,
+        painRating: 1,
+        difficultyFeedback: 'just_right',
+        userNotes: 'Povijesni zapis za leđa.',
+        completedExerciseIds: ['back_tibialis_raise', 'back_back_extensions'],
+      },
+    ];
 
     const legacyV1NoRpe: WorkoutLog = {
       dateKey: '2026-12-15',

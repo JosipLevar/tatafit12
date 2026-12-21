@@ -35,6 +35,12 @@ import {
   sanitizeBenchmarkHistory,
   sortBenchmarkHistory,
 } from './benchmarkProgression';
+import {
+  authenticatedFetch,
+  clearInMemoryProfileTokens,
+  getInMemoryProfileToken,
+  setInMemoryProfileToken,
+} from './authClient';
 
 const LEGACY_KEYS = {
   PROGRESSION: 'ossdaily_progression_v1',
@@ -102,7 +108,61 @@ export function getDefaultProgression(_profileId: ProfileId = 'joza'): UserProgr
   };
 }
 
+/**
+ * Clean neutral starting progression for a newly signed-in Google account with no prior cloud data.
+ * Never injects demo/seed workout counts, XP, badges, or historical dates.
+ */
+export function getCleanInitialProgression(): UserProgression {
+  return {
+    calisthenicsLevel: 1,
+    runningLevel: 1,
+    runningDistanceKm: 1.0,
+    cardioEngineLevel: 1,
+    challengePushups: 100,
+    walkingStepsTarget: 10000,
+    coreChallengeReps: 100,
+    squatsChallengeReps: 100,
+    shadowBoxingLevel: 1,
+    bjjFlowLevel: 1,
+    animalFlowLevel: 1,
+    backRehabCount: 0,
+    totalWorkoutsCompleted: 0,
+    skippedWorkoutsCount: 0,
+    currentStreak: 0,
+    bestStreak: 0,
+    lastCompletedDate: null,
+    lastSkippedDate: null,
+    xp: 0,
+    spentXp: 0,
+    redeemedRewardIds: [],
+    restDaysCount: 0,
+    streakFreezes: 2,
+    unlockedBadges: [],
+    readinessHistory: {},
+    benchmarkHistory: [],
+    equipmentInventory: [...DEFAULT_USER_EQUIPMENT],
+    preferences: {
+      dadMode: true,
+      activeTataMode: 'standard',
+      soundEnabled: true,
+      backInjuryAwareness: true,
+    },
+  };
+}
+
+function scrubLegacyStoredAuthTokens(profileId: ProfileId = 'joza'): void {
+  try {
+    sessionStorage.removeItem(sessionTokenKey(profileId));
+    sessionStorage.removeItem(rememberedTokenKey(profileId));
+  } catch {}
+  try {
+    localStorage.removeItem(sessionTokenKey(profileId));
+    localStorage.removeItem(rememberedTokenKey(profileId));
+  } catch {}
+}
+
 export function getActiveProfileId(): ProfileId | null {
+  scrubLegacyStoredAuthTokens('joza');
   try {
     const raw = sessionStorage.getItem(ACTIVE_PROFILE_KEY) || localStorage.getItem(ACTIVE_PROFILE_KEY);
     if (raw === 'joza') return 'joza';
@@ -113,63 +173,67 @@ export function getActiveProfileId(): ProfileId | null {
 }
 
 export function setActiveProfileSession(profileId: ProfileId, token: string, rememberDevice: boolean): void {
+  // Never persist auth tokens in localStorage or sessionStorage; hold dev v2 tokens strictly in memory.
+  scrubLegacyStoredAuthTokens(profileId);
+  if (token) {
+    setInMemoryProfileToken(profileId, token);
+  }
   try {
     sessionStorage.setItem(ACTIVE_PROFILE_KEY, profileId);
-    sessionStorage.setItem(sessionTokenKey(profileId), token);
     if (rememberDevice) {
       localStorage.setItem(ACTIVE_PROFILE_KEY, profileId);
-      localStorage.setItem(rememberedTokenKey(profileId), token);
     } else {
       localStorage.removeItem(ACTIVE_PROFILE_KEY);
-      localStorage.removeItem(rememberedTokenKey(profileId));
     }
   } catch {}
 }
 
 export function clearActiveProfileSession(): void {
+  clearInMemoryProfileTokens();
+  scrubLegacyStoredAuthTokens('joza');
   try {
     sessionStorage.removeItem(ACTIVE_PROFILE_KEY);
+  } catch {}
+  try {
     localStorage.removeItem(ACTIVE_PROFILE_KEY);
-    sessionStorage.removeItem(sessionTokenKey('joza'));
   } catch {}
 }
 
 export function getProfileToken(profileId: ProfileId): string {
-  try {
-    return (
-      sessionStorage.getItem(sessionTokenKey(profileId)) ||
-      localStorage.getItem(rememberedTokenKey(profileId)) ||
-      ''
-    );
-  } catch {
-    return '';
-  }
+  return getInMemoryProfileToken(profileId);
 }
 
 let syncTimeout: ReturnType<typeof setTimeout> | null = null;
 let cloudPrimaryActive = false;
+let serverLocalStoreDisabled = false;
 
 export function setCloudPrimaryActive(active: boolean): void {
   cloudPrimaryActive = active;
 }
 
 export function triggerBackgroundServerSync(profileId: ProfileId = 'joza') {
-  if (typeof window === 'undefined' || cloudPrimaryActive) return;
+  if (typeof window === 'undefined' || cloudPrimaryActive || serverLocalStoreDisabled) return;
   if (syncTimeout) clearTimeout(syncTimeout);
   syncTimeout = setTimeout(() => {
     try {
       const progression = loadProgression(profileId);
       const workoutLogs = loadWorkoutLogs(profileId);
       const todayState = loadTodayState(getZagrebDateString(), profileId);
-      const token = getProfileToken(profileId);
-      fetch('/api/user-data', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { 'x-profile-token': token } : {}),
+      authenticatedFetch(
+        '/api/user-data',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ profileId, progression, workoutLogs, todayState }),
         },
-        body: JSON.stringify({ profileId, progression, workoutLogs, todayState }),
-      }).catch(err => console.warn('Background sync warning:', err));
+        { profileId, notifyOnUnauthorized: false }
+      )
+        .then(res => {
+          if (res.status === 410) {
+            serverLocalStoreDisabled = true;
+          }
+        })
+        .catch(err => console.warn('Background sync warning:', err));
     } catch {}
   }, 1000);
 }
@@ -527,15 +591,31 @@ export async function syncUserDataWithServer(profileId: ProfileId = 'joza'): Pro
   const localProgression = loadProgression(profileId);
   const localLogs = loadWorkoutLogs(profileId);
   const localToday = loadTodayState(getZagrebDateString(), profileId);
-  const token = getProfileToken(profileId);
+  if (serverLocalStoreDisabled) {
+    return {
+      progression: localProgression,
+      workoutLogs: localLogs,
+      todayState: localToday,
+      synced: false,
+    };
+  }
 
   try {
-    const res = await fetch(`/api/user-data?profileId=${encodeURIComponent(profileId)}`, {
-      headers: {
-        ...(token ? { 'x-profile-token': token } : {}),
-      },
-    });
-    if (res.status === 401) {
+    const res = await authenticatedFetch(
+      `/api/user-data?profileId=${encodeURIComponent(profileId)}`,
+      {},
+      { profileId, notifyOnUnauthorized: false }
+    );
+    if (res.status === 410) {
+      serverLocalStoreDisabled = true;
+      return {
+        progression: localProgression,
+        workoutLogs: localLogs,
+        todayState: localToday,
+        synced: false,
+      };
+    }
+    if (res.status === 401 || res.status === 403) {
       return {
         progression: localProgression,
         workoutLogs: localLogs,
@@ -735,20 +815,21 @@ export async function syncUserDataWithServer(profileId: ProfileId = 'joza'): Pro
         JSON.stringify(serverProg.pushupRegressionCalibration || null) ||
       JSON.stringify(mergedProg.challengeState || null) !== JSON.stringify(serverProg.challengeState || null);
 
-    if (needsPushToServer) {
-      fetch('/api/user-data', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { 'x-profile-token': token } : {}),
+    if (needsPushToServer && !serverLocalStoreDisabled) {
+      authenticatedFetch(
+        '/api/user-data',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            profileId,
+            progression: mergedProg,
+            workoutLogs: mergedLogs,
+            todayState: mergedToday,
+          }),
         },
-        body: JSON.stringify({
-          profileId,
-          progression: mergedProg,
-          workoutLogs: mergedLogs,
-          todayState: mergedToday,
-        }),
-      }).catch(err => console.warn('Push merged sync warning:', err));
+        { profileId, notifyOnUnauthorized: false }
+      ).catch(err => console.warn('Push merged sync warning:', err));
     }
 
     return { progression: mergedProg, workoutLogs: mergedLogs, todayState: mergedToday, synced: true };

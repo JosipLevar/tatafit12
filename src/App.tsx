@@ -1,14 +1,29 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
-import { auth } from './firebase';
+import { auth, signOutFromGoogle } from './firebase';
 import {
   deleteWorkoutLogFromCloud,
+  loadCloudOnlyForUser,
   mergeCloudAndLocalData,
   saveProfileToCloud,
   saveWorkoutLogToCloud,
   subscribeToCloudData,
   syncAllWithCloud,
 } from './utils/cloudSync';
+import {
+  authenticatedFetch,
+  logoutProfileSession,
+  registerUnauthorizedHandler,
+} from './utils/authClient';
+import {
+  archiveAndClearActiveLocalCache,
+  bindLocalCacheToUid,
+  createPreMigrationLocalBackup,
+  evaluateLocalMigrationState,
+  LocalMigrationEvaluation,
+  readRawLocalDataForMigration,
+} from './utils/localDataMigration';
+import { LocalDataMigrationModal } from './components/LocalDataMigrationModal';
 import { Header } from './components/Header';
 import { BottomNav, NavTab } from './components/BottomNav';
 import { DailyWorkoutCard } from './components/DailyWorkoutCard';
@@ -70,6 +85,7 @@ import {
 } from './utils/workoutExecution';
 import { 
   loadProgression, 
+  getCleanInitialProgression,
   saveProgression, 
   loadWorkoutLogs, 
   saveWorkoutLog,
@@ -78,7 +94,6 @@ import {
   saveTodayState, 
   loadBadges,
   syncUserDataWithServer,
-  getActiveProfileId,
   setActiveProfileSession,
   clearActiveProfileSession,
   getProfileToken,
@@ -130,6 +145,8 @@ import {
 } from './utils/challengeEngine';
 import { Sparkles, Target, Trophy, Zap } from 'lucide-react';
 
+let postProfileDataDisabled = false;
+
 function postProfileData(
   profileId: ProfileId,
   payload: {
@@ -139,46 +156,93 @@ function postProfileData(
     removedLogKeys?: string[];
   }
 ) {
-  if (auth.currentUser?.emailVerified) {
+  if (auth.currentUser?.emailVerified || postProfileDataDisabled) {
     return Promise.resolve();
   }
-  const token = getProfileToken(profileId);
-  return fetch('/api/user-data', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token ? { 'x-profile-token': token } : {}),
+  return authenticatedFetch(
+    '/api/user-data',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        profileId,
+        ...payload,
+      }),
     },
-    body: JSON.stringify({
-      profileId,
-      ...payload,
-    }),
-  }).catch(e => console.warn('Sync error:', e));
+    { profileId, notifyOnUnauthorized: false }
+  )
+    .then(res => {
+      if (res.status === 410) {
+        postProfileDataDisabled = true;
+      }
+    })
+    .catch(e => console.warn('Sync error:', e));
 }
 
 export default function App() {
-  const [activeProfileId, setActiveProfileId] = useState<ProfileId | null>(() => getActiveProfileId());
+  const [activeProfileId, setActiveProfileId] = useState<ProfileId | null>(null);
+  const [isProfileLocked, setIsProfileLocked] = useState<boolean>(false);
+  const isProfileLockedRef = useRef<boolean>(false);
+  isProfileLockedRef.current = isProfileLocked;
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState<boolean>(false);
+
+  // Lock/Leave profile: revokes any dev PIN session token & clears local session keys,
+  // but intentionally keeps Firebase Auth signed in so user can unlock or explicitly sign out.
+  const handleLockProfile = useCallback(() => {
+    void logoutProfileSession('joza');
+    clearActiveProfileSession();
+    isProfileLockedRef.current = true;
+    setIsProfileLocked(true);
+    setActiveProfileId(null);
+  }, []);
+
+  // Full sign-out: revokes server session token, clears all local session tokens, and signs out of Google/Firebase.
+  const handleFullSignOut = useCallback(async () => {
+    await logoutProfileSession('joza');
+    clearActiveProfileSession();
+    try {
+      await signOutFromGoogle();
+    } catch (err) {
+      console.warn('Google sign-out warning:', err);
+    }
+    isProfileLockedRef.current = false;
+    setIsProfileLocked(false);
+    setActiveProfileId(null);
+  }, []);
+
+  useEffect(() => {
+    registerUnauthorizedHandler(() => {
+      if (!auth.currentUser?.emailVerified) {
+        handleLockProfile();
+      }
+    });
+    return () => registerUnauthorizedHandler(null);
+  }, [handleLockProfile]);
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, user => {
       setFirebaseUser(user);
       setAuthReady(true);
-      if (user) {
-        setActiveProfileSession('joza', '', true);
-        setActiveProfileId('joza');
+      if (user && user.emailVerified) {
+        if (!isProfileLockedRef.current) {
+          setActiveProfileSession('joza', '', true);
+          setActiveProfileId('joza');
+        }
+      } else if (!getProfileToken('joza')) {
+        setActiveProfileId(null);
       }
     });
     return () => unsub();
   }, []);
 
-  const handleLockOrSwitchProfile = () => {
-    clearActiveProfileSession();
-    setActiveProfileId(null);
-  };
+  const handleAuthenticated = useCallback((id: ProfileId) => {
+    isProfileLockedRef.current = false;
+    setIsProfileLocked(false);
+    setActiveProfileId(id);
+  }, []);
 
-  if (!authReady && !activeProfileId) {
+  if (!authReady) {
     return (
       <div className="min-h-screen bg-slate-950 text-slate-300 flex items-center justify-center">
         <div className="text-xs font-semibold tracking-wide text-slate-400">
@@ -189,16 +253,24 @@ export default function App() {
   }
 
   if (!activeProfileId) {
-    return <ProfileSelectScreen onAuthenticated={id => setActiveProfileId(id)} />;
+    return (
+      <ProfileSelectScreen
+        firebaseUser={firebaseUser}
+        isProfileLocked={isProfileLocked}
+        onAuthenticated={handleAuthenticated}
+        onFullSignOut={handleFullSignOut}
+      />
+    );
   }
 
   return (
     <TataFitDashboard
-      key={activeProfileId}
+      key={`${activeProfileId}_${firebaseUser?.uid || 'dev'}`}
       profileId={activeProfileId}
       firebaseUser={firebaseUser}
       authReady={authReady}
-      onSwitchProfile={handleLockOrSwitchProfile}
+      onSwitchProfile={handleLockProfile}
+      onFullSignOut={handleFullSignOut}
     />
   );
 }
@@ -208,6 +280,7 @@ interface TataFitDashboardProps {
   firebaseUser: User | null;
   authReady: boolean;
   onSwitchProfile: () => void;
+  onFullSignOut: () => Promise<void>;
 }
 
 function TataFitDashboard({
@@ -215,14 +288,51 @@ function TataFitDashboard({
   firebaseUser,
   authReady,
   onSwitchProfile,
+  onFullSignOut,
 }: TataFitDashboardProps) {
   const isHealthProfile = profileId === 'joza';
   const [currentDateStr, setCurrentDateStr] = useState<string>(getZagrebDateString());
-  const [progression, setProgression] = useState<UserProgression>(() => loadProgression(profileId));
-  const [workoutLogs, setWorkoutLogs] = useState<WorkoutLog[]>(() => loadWorkoutLogs(profileId));
+
+  // Evaluate UID isolation & local migration state BEFORE touching loadProgression/loadWorkoutLogs
+  // so ensureSeedData() never pollutes an empty browser before migration check!
+  const initialMigrationDecision = useMemo(() => {
+    if (!firebaseUser || !firebaseUser.emailVerified) return null;
+    return evaluateLocalMigrationState(profileId, {
+      uid: firebaseUser.uid,
+      email: firebaseUser.email,
+    });
+  }, [firebaseUser, profileId]);
+
+  const shouldDeferLocalLoad = Boolean(
+    initialMigrationDecision && initialMigrationDecision.decision !== 'matched_uid'
+  );
+
+  const [progression, setProgression] = useState<UserProgression>(() =>
+    shouldDeferLocalLoad ? getCleanInitialProgression() : loadProgression(profileId)
+  );
+  const [workoutLogs, setWorkoutLogs] = useState<WorkoutLog[]>(() =>
+    shouldDeferLocalLoad ? [] : loadWorkoutLogs(profileId)
+  );
   const workoutLogsRef = useRef<WorkoutLog[]>(workoutLogs);
   workoutLogsRef.current = workoutLogs;
-  const [todayState, setTodayState] = useState<TodayState>(() => loadTodayState(currentDateStr, profileId));
+  const [todayState, setTodayState] = useState<TodayState>(() =>
+    shouldDeferLocalLoad
+      ? {
+          dateKey: currentDateStr,
+          workoutId: null,
+          completedExerciseIds: [],
+          skippedExerciseIds: [],
+          exerciseReps: {},
+          exerciseReplacements: {},
+          exerciseSets: {},
+          exerciseFeedback: {},
+          sessionStartedAt: null,
+          customWorkoutSwap: null,
+          customAiWorkout: null,
+          warmupCompleted: false,
+        }
+      : loadTodayState(currentDateStr, profileId)
+  );
   const todayStateRef = useRef<TodayState>(todayState);
   todayStateRef.current = todayState;
   const [activeTab, setActiveTab] = useState<NavTab>('daily');
@@ -234,6 +344,18 @@ function TataFitDashboard({
     progression.preferences.activeTataMode || 'standard'
   );
   const cloudProfileWriteTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Explicit non-destructive local-to-cloud migration & UID isolation state
+  const [pendingMigration, setPendingMigration] = useState<LocalMigrationEvaluation | null>(() =>
+    initialMigrationDecision &&
+    (initialMigrationDecision.decision === 'needs_confirmation_unbound' ||
+      initialMigrationDecision.decision === 'needs_confirmation_different_uid')
+      ? initialMigrationDecision
+      : null
+  );
+  const [migrationBusy, setMigrationBusy] = useState<boolean>(false);
+  const [migrationError, setMigrationError] = useState<string | null>(null);
+  const [cloudSessionVersion, setCloudSessionVersion] = useState<number>(0);
 
   // Modals (active daily exercise controlled strictly by exercise ID; history preview kept separate)
   const [selectedActiveExerciseId, setSelectedActiveExerciseId] = useState<string | null>(null);
@@ -387,7 +509,91 @@ function TataFitDashboard({
     return true;
   }, [firebaseUser, profileId, applyMergedStateLocally]);
 
-  // Sync with local Express fallback when not using Firebase Cloud, or with Firebase Firestore when authenticated
+  const handleConfirmMergeLocalToCloud = useCallback(async () => {
+    if (!firebaseUser || !firebaseUser.emailVerified || !pendingMigration) return;
+    if (pendingMigration.decision !== 'needs_confirmation_unbound') return;
+    setMigrationBusy(true);
+    setMigrationError(null);
+    try {
+      // Non-destructive backup snapshot BEFORE any cloud sync
+      createPreMigrationLocalBackup(profileId, `merge_to_${firebaseUser.uid}`);
+
+      const rawLocal = readRawLocalDataForMigration(profileId);
+      const baseProg: UserProgression = {
+        ...getCleanInitialProgression(),
+        ...(rawLocal.progression || {}),
+        preferences: {
+          ...getCleanInitialProgression().preferences,
+          ...(rawLocal.progression?.preferences || {}),
+          backInjuryAwareness: true,
+        },
+      };
+      const baseToday: TodayState = {
+        dateKey: getZagrebDateString(),
+        workoutId: null,
+        completedExerciseIds: [],
+        skippedExerciseIds: [],
+        exerciseReps: {},
+        exerciseReplacements: {},
+        exerciseSets: {},
+        exerciseFeedback: {},
+        sessionStartedAt: null,
+        customWorkoutSwap: null,
+        customAiWorkout: null,
+        warmupCompleted: false,
+        ...(rawLocal.todayState || {}),
+      };
+
+      const merged = await syncAllWithCloud(
+        firebaseUser,
+        baseProg,
+        rawLocal.workoutLogs,
+        baseToday
+      );
+      bindLocalCacheToUid(firebaseUser.uid, firebaseUser.email || '');
+      applyMergedStateLocally(merged);
+      setPendingMigration(null);
+      setCloudSessionVersion(v => v + 1);
+    } catch (err: any) {
+      setMigrationError(
+        'Prijenos u Firestore nije uspio. Tvoji lokalni podaci ostali su potpuno netaknuti. Provjeri vezu i pokušaj ponovno.'
+      );
+      console.warn('Confirmed local-to-cloud migration failed:', err);
+    } finally {
+      setMigrationBusy(false);
+    }
+  }, [firebaseUser, pendingMigration, profileId, applyMergedStateLocally]);
+
+  const handleUseCloudOnlyAndArchiveLocal = useCallback(async () => {
+    if (!firebaseUser || !firebaseUser.emailVerified || !pendingMigration) return;
+    setMigrationBusy(true);
+    setMigrationError(null);
+    try {
+      const archiveTag = pendingMigration.inspection.boundOwner?.uid || 'unbound';
+      const archivedKey = archiveAndClearActiveLocalCache(profileId, archiveTag);
+      if (!archivedKey) {
+        setMigrationError(
+          'Nije moguće sigurno arhivirati postojeće lokalne podatke u pregledniku. Pokušaj ponovno ili se odjavi.'
+        );
+        return;
+      }
+
+      const cloudOnly = await loadCloudOnlyForUser(firebaseUser, getCleanInitialProgression());
+      bindLocalCacheToUid(firebaseUser.uid, firebaseUser.email || '');
+      applyMergedStateLocally(cloudOnly);
+      setPendingMigration(null);
+      setCloudSessionVersion(v => v + 1);
+    } catch (err: any) {
+      setMigrationError(
+        'Učitavanje Cloud podataka nije uspjelo. Arhivirana lokalna kopija ostaje sačuvana. Pokušaj ponovno.'
+      );
+      console.warn('Cloud-only load failed:', err);
+    } finally {
+      setMigrationBusy(false);
+    }
+  }, [firebaseUser, pendingMigration, profileId, applyMergedStateLocally]);
+
+  // Sync with local Express fallback (dev only) or with Firebase Firestore (production & authenticated cloud)
   useEffect(() => {
     if (!authReady) return;
 
@@ -395,6 +601,7 @@ function TataFitDashboard({
     setCloudPrimaryActive(isCloudPrimary);
 
     if (!firebaseUser || !firebaseUser.emailVerified) {
+      setPendingMigration(null);
       syncUserDataWithServer(profileId).then(res => {
         if (res.authInvalid) {
           onSwitchProfile();
@@ -421,20 +628,43 @@ function TataFitDashboard({
       return;
     }
 
+    // UID isolation & explicit migration gate BEFORE any cloud read/write
+    const migrationEval = evaluateLocalMigrationState(profileId, {
+      uid: firebaseUser.uid,
+      email: firebaseUser.email,
+    });
+
+    if (
+      migrationEval.decision === 'needs_confirmation_unbound' ||
+      migrationEval.decision === 'needs_confirmation_different_uid'
+    ) {
+      setPendingMigration(migrationEval);
+      return;
+    }
+
+    setPendingMigration(null);
     let cancelled = false;
     let unsubscribe: (() => void) | null = null;
 
-    syncAllWithCloud(
-      firebaseUser,
-      loadProgression(profileId),
-      loadWorkoutLogs(profileId),
-      loadTodayState(getZagrebDateString(), profileId)
-    )
+    const initialSyncPromise =
+      migrationEval.decision === 'no_local_data'
+        ? loadCloudOnlyForUser(firebaseUser, getCleanInitialProgression()).then(res => {
+            bindLocalCacheToUid(firebaseUser.uid, firebaseUser.email || '');
+            return res;
+          })
+        : syncAllWithCloud(
+            firebaseUser,
+            loadProgression(profileId),
+            loadWorkoutLogs(profileId),
+            loadTodayState(getZagrebDateString(), profileId)
+          );
+
+    initialSyncPromise
       .then(merged => {
         if (cancelled) return;
         applyMergedStateLocally(merged);
 
-        // Attach real-time Firestore listeners ONLY after auth is ready & verified
+        // Attach real-time Firestore listeners ONLY after auth & UID ownership are verified
         unsubscribe = subscribeToCloudData(
           firebaseUser,
           (cloudProg, cloudToday) => {
@@ -479,7 +709,15 @@ function TataFitDashboard({
         clearTimeout(cloudProfileWriteTimer.current);
       }
     };
-  }, [authReady, firebaseUser, profileId, applyMergedStateLocally]);
+  }, [
+    authReady,
+    firebaseUser,
+    profileId,
+    cloudSessionVersion,
+    applyMergedStateLocally,
+    onSwitchProfile,
+    scheduleCloudProfileSave,
+  ]);
 
   // Periodically check if date changed (at midnight Zagreb time)
   useEffect(() => {
@@ -501,13 +739,14 @@ function TataFitDashboard({
 
   // Transition expired active challenges cleanly when calendar date advances past endDateKey
   useEffect(() => {
+    if (pendingMigration) return;
     const active = normalizeChallengeState(progression.challengeState).active;
     if (!active.some(c => currentDateStr > c.endDateKey)) return;
     const outcome = reconcileChallengesAndXp(progression, workoutLogs, currentDateStr);
     setProgression(outcome.updatedProgression);
     saveProgression(outcome.updatedProgression, profileId);
     scheduleCloudProfileSave(outcome.updatedProgression, todayStateRef.current);
-  }, [currentDateStr, progression, workoutLogs, profileId, scheduleCloudProfileSave]);
+  }, [currentDateStr, progression, workoutLogs, profileId, scheduleCloudProfileSave, pendingMigration]);
 
   // Today's readiness assessment
   const todayReadiness = progression.readinessHistory?.[currentDateStr];
@@ -515,13 +754,14 @@ function TataFitDashboard({
 
   // Auto-open morning readiness questionnaire when opening app if not yet assessed today
   useEffect(() => {
+    if (pendingMigration) return;
     if (!hasAssessedToday && !hasDismissedReadinessPrompt) {
       const timer = setTimeout(() => {
         setIsReadinessModalOpen(true);
       }, 500);
       return () => clearTimeout(timer);
     }
-  }, [currentDateStr, hasAssessedToday, hasDismissedReadinessPrompt]);
+  }, [currentDateStr, hasAssessedToday, hasDismissedReadinessPrompt, pendingMigration]);
 
   const handleCloseReadinessModal = () => {
     setIsReadinessModalOpen(false);
@@ -1122,7 +1362,7 @@ function TataFitDashboard({
   // Guard: keep TodayState strictly bound to the active displayedWorkout.id and strip any stale foreign IDs
   // (prevents 25.11.2026 anomaly where IDs from a previous workout bled into a newly generated workout)
   useEffect(() => {
-    if (isCurrentWorkoutAlreadyLogged) return;
+    if (pendingMigration || isCurrentWorkoutAlreadyLogged) return;
     const current = todayStateRef.current;
     const { scopedState, didStripStaleIds } = scopeTodayStateToWorkout(
       current,
@@ -1139,6 +1379,7 @@ function TataFitDashboard({
       }
     }
   }, [
+    pendingMigration,
     displayedWorkout.id,
     isCurrentWorkoutAlreadyLogged,
     tataWorkoutMode,
@@ -1749,6 +1990,21 @@ function TataFitDashboard({
         )
       : undefined;
 
+  if (pendingMigration) {
+    return (
+      <LocalDataMigrationModal
+        evaluation={pendingMigration}
+        busy={migrationBusy}
+        errorMsg={migrationError}
+        onConfirmMergeToCloud={handleConfirmMergeLocalToCloud}
+        onUseCloudOnlyAndArchiveLocal={handleUseCloudOnlyAndArchiveLocal}
+        onSignOut={() => {
+          void onFullSignOut();
+        }}
+      />
+    );
+  }
+
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col pb-20 font-sans">
       {/* Header */}
@@ -2322,6 +2578,7 @@ function TataFitDashboard({
         workoutLogs={workoutLogs}
         firebaseUser={firebaseUser}
         onTriggerCloudSync={triggerManualCloudSync}
+        onFullSignOut={onFullSignOut}
         onDataRestored={() => {
           const restoredProg = loadProgression(profileId);
           const restoredLogs = loadWorkoutLogs(profileId);

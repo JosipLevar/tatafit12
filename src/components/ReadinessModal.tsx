@@ -60,7 +60,7 @@ function deriveBucketFromReadiness(r?: DailyReadiness): SleepBucketId {
 }
 
 const INITIAL_AI_GREETING =
-  'Bok Joža! Znam da se sa suprugom mijenjaš u smjenama uz bebu pa nema klasične razlike dana i noći. Reci mi kratko: koliko si otprilike ukupno spavao u zadnja 24 sata, kakva ti je energija i jesu li leđa i desni kuk mirni?';
+  'Bok! Reci mi kratko: koliko si otprilike ukupno spavao u zadnja 24 sata, kakva ti je energija i jesu li leđa, kukovi i zglobovi mirni?';
 
 export const ReadinessModal: React.FC<ReadinessModalProps> = ({
   isOpen,
@@ -329,7 +329,7 @@ export const ReadinessModal: React.FC<ReadinessModalProps> = ({
                 Procjena Spremnosti
               </h2>
               <p className="text-xs text-slate-400">
-                Prilagođeno 24h smjenama uz bebu
+                Prilagođeno 24h ritmu sna i oporavka
               </p>
             </div>
           </div>
@@ -439,7 +439,7 @@ export const ReadinessModal: React.FC<ReadinessModalProps> = ({
             <div>
               <label className="flex items-center gap-2 text-xs font-semibold text-rose-300 mb-2">
                 <HeartPulse className="w-4 h-4 text-rose-400" />
-                <span>3. Leđa, desni kuk i zglobovi?</span>
+                <span>3. Leđa, kukovi i zglobovi?</span>
               </label>
               <div className="grid grid-cols-2 gap-2 text-xs">
                 {[

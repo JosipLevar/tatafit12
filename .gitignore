@@ -6,3 +6,7 @@ coverage/
 *.log
 .env*
 !.env.example
+user-data-store.json
+user-data-store.json.tmp*
+*.local.json
+

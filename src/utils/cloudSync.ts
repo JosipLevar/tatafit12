@@ -1524,6 +1524,45 @@ export async function syncAllWithCloud(
   return merged;
 }
 
+/**
+ * Loads ONLY the authenticated Google user's Firestore data without merging any local browser logs.
+ * Used when starting on a clean browser or when switching Google accounts so foreign local data
+ * is never written into another user's Firestore document/subcollections.
+ */
+export async function loadCloudOnlyForUser(
+  user: User,
+  cleanDefaultProgression: UserProgression
+): Promise<{
+  progression: UserProgression;
+  workoutLogs: WorkoutLog[];
+  todayState: TodayState;
+}> {
+  const emptyToday: TodayState = {
+    dateKey: getZagrebDateString(),
+    workoutId: null,
+    completedExerciseIds: [],
+    skippedExerciseIds: [],
+    exerciseReps: {},
+    exerciseReplacements: {},
+    exerciseSets: {},
+    exerciseFeedback: {},
+    sessionStartedAt: null,
+    customWorkoutSwap: null,
+    customAiWorkout: null,
+    warmupCompleted: false,
+  };
+
+  if (!user.emailVerified) {
+    return {
+      progression: cleanDefaultProgression,
+      workoutLogs: [],
+      todayState: emptyToday,
+    };
+  }
+
+  return syncAllWithCloud(user, cleanDefaultProgression, [], emptyToday);
+}
+
 export function subscribeToCloudData(
   user: User,
   onProfileUpdate: (progression: Partial<UserProgression>, todayState: Partial<TodayState>) => void,

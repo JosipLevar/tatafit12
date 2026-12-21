@@ -160,12 +160,12 @@ export const Header: React.FC<HeaderProps> = ({
             <Info className="w-4 h-4 text-emerald-400" />
           </button>
 
-          {/* Switch / Lock Profile */}
+          {/* Lock Profile (keeps Google sign-in active; full sign-out is separate) */}
           {onSwitchProfile && (
             <button
               onClick={onSwitchProfile}
               className="w-9 h-9 rounded-xl bg-slate-900 border border-slate-800 hover:border-amber-500/40 flex items-center justify-center text-slate-300 hover:text-amber-300 transition-colors shrink-0 cursor-pointer"
-              title="Zaključaj profil"
+              title="Zaključaj profil (Google prijava ostaje aktivna)"
             >
               <Lock className="w-3.5 h-3.5 text-amber-400" />
             </button>

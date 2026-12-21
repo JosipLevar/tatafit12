@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import { ProfileId, UserProgression, WorkoutLog } from '../types/workout';
 import { exportBackupJSON, importBackupJSON } from '../utils/storage';
-import { signInWithGoogle, signOutFromGoogle } from '../firebase';
+import { signInWithGoogle } from '../firebase';
 
 interface BackupSyncModalProps {
   isOpen: boolean;
@@ -29,6 +29,7 @@ interface BackupSyncModalProps {
   firebaseUser: User | null;
   onTriggerCloudSync: () => Promise<boolean>;
   onDataRestored: () => void;
+  onFullSignOut: () => Promise<void>;
 }
 
 export const BackupSyncModal: React.FC<BackupSyncModalProps> = ({
@@ -40,6 +41,7 @@ export const BackupSyncModal: React.FC<BackupSyncModalProps> = ({
   firebaseUser,
   onTriggerCloudSync,
   onDataRestored,
+  onFullSignOut,
 }) => {
   const [copied, setCopied] = useState<boolean>(false);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
@@ -110,13 +112,10 @@ export const BackupSyncModal: React.FC<BackupSyncModalProps> = ({
     setAuthBusy(true);
     setSyncStatusMessage(null);
     try {
-      await signOutFromGoogle();
-      setSyncStatusMessage({
-        ok: true,
-        text: 'Odjavljen si iz clouda. Lokalni podaci ostaju sačuvani na ovom uređaju.',
-      });
+      await onFullSignOut();
+      onClose();
     } catch {
-      setSyncStatusMessage({ ok: false, text: 'Greška pri odjavi iz clouda.' });
+      setSyncStatusMessage({ ok: false, text: 'Greška pri odjavi iz Google računa.' });
     } finally {
       setAuthBusy(false);
     }

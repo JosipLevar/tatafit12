@@ -221,9 +221,34 @@ describe('Phase 2.2 — Workout Logging: Explicit Session Confirmation (Tests 1�
   });
 
   it('Test 5: legacy logs without new optional fields remain 100% backward compatible', () => {
-    const storePath = path.resolve(process.cwd(), 'user-data-store.json');
-    const raw = JSON.parse(fs.readFileSync(storePath, 'utf-8'));
-    const realLegacyLogs: WorkoutLog[] = raw?.profiles?.joza?.workoutLogs || [];
+    const realLegacyLogs: WorkoutLog[] = [
+      {
+        dateKey: '2026-11-10',
+        workoutId: 'animal_flow_primal_foundations_2026-11-10',
+        title: 'Animal Flow: Primal Kretanje & Trup',
+        type: 'animal_flow',
+        status: 'completed',
+        completedAt: '2026-11-10T17:15:00.000Z',
+        durationMinutes: 20,
+        painRating: 1,
+        difficultyFeedback: 'just_right',
+        userNotes: 'Povijesni zapis bez novih polja.',
+        completedExerciseIds: ['af_beast_hold', 'af_crab_reach'],
+      },
+      {
+        dateKey: '2026-11-13',
+        workoutId: 'workout_back_bulletproof_primary_2026-11-13',
+        title: 'Bulletproof Leđa & Donji Lanac',
+        type: 'back_bulletproof',
+        status: 'completed',
+        completedAt: '2026-11-13T17:30:00.000Z',
+        durationMinutes: 25,
+        painRating: 1,
+        difficultyFeedback: 'just_right',
+        userNotes: 'Povijesni zapis za leđa.',
+        completedExerciseIds: ['back_tibialis_raise', 'back_back_extensions'],
+      },
+    ];
 
     const legacyV1: WorkoutLog = {
       dateKey: '2026-11-18',
@@ -248,8 +273,8 @@ describe('Phase 2.2 — Workout Logging: Explicit Session Confirmation (Tests 1�
     assert.equal(normalized.sessionConfirmedWithoutExerciseTracking, undefined);
     assert.equal(normalized.performedExercises?.[0].completedSets, undefined);
 
-    // Real persisted logs from user-data-store.json must process without error
-    assert.ok(realLegacyLogs.length > 0, 'Expected real historical logs in user-data-store.json');
+    // Anonymized historical legacy logs must process without error
+    assert.ok(realLegacyLogs.length > 0, 'Expected anonymized historical legacy logs');
     const balance = computeTrainingBalance([...realLegacyLogs, legacyV1], asOfDate, DEFAULT_USER_EQUIPMENT);
     assert.ok(balance.categories.horizontal_push);
   });
