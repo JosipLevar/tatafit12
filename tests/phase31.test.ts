@@ -449,6 +449,52 @@ describe('Phase 3.1 — Korekcija A: Exercise Progression Integrity & Real Data 
     );
   });
 
+  it('C3: partial strength sessions do not advance the global program level', () => {
+    const initial = getDefaultProgression();
+    const template = getTemplate('strength_a', '2026-12-19');
+    const partialLog = makeVerifiedLog('strength_a', '2026-12-19', {
+      subsetIds: [template.exercises[0].id],
+      sessionPainRating: 1,
+    });
+    const fullLog = makeVerifiedLog('strength_a', '2026-12-19', {
+      sessionPainRating: 1,
+    });
+
+    const partialResult = processWorkoutCompletion(
+      'strength_a',
+      partialLog.workoutId,
+      'just_right',
+      1,
+      initial,
+      [partialLog],
+      'standard',
+      partialLog.completedExerciseIds,
+      '2026-12-19'
+    );
+    const fullResult = processWorkoutCompletion(
+      'strength_a',
+      fullLog.workoutId,
+      'just_right',
+      1,
+      initial,
+      [fullLog],
+      'standard',
+      fullLog.completedExerciseIds,
+      '2026-12-19'
+    );
+
+    assert.equal(
+      partialResult.updatedProgression.calisthenicsLevel,
+      initial.calisthenicsLevel,
+      'A single confirmed exercise is insufficient to raise the full-program level'
+    );
+    assert.equal(
+      fullResult.updatedProgression.calisthenicsLevel,
+      initial.calisthenicsLevel + 1,
+      'A verified full strength session may raise the global program level'
+    );
+  });
+
   it('C3: micro sessions earn completion credit but do not advance global workout levels', () => {
     const initial = getDefaultProgression();
     const microLog = makeVerifiedLog('strength_a', '2026-12-19', {
