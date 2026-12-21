@@ -28,6 +28,7 @@ import {
   ALLOWED_SET_STATUSES,
   classifySessionLogDocId,
   deserializeWorkoutLogFromFirestore,
+  getCanonicalWorkoutLogIdentity,
   isPreviousFormatSessionDocId,
   makePreviousSessionLogDocId,
   makeSafeLogDocId,
@@ -1187,16 +1188,9 @@ export function isCloudWorkoutLogIncompleteWriting(
 export function getWorkoutLogKey(
   log: Pick<WorkoutLog, 'dateKey' | 'workoutId' | 'sessionId'>
 ): string {
-  const resolved = resolveAnyStoredWorkoutSessionId(log.sessionId);
-  if (resolved?.format === 'canonical') {
-    return `${log.dateKey}__sid__${resolved.sessionId}`;
-  }
-  if (resolved?.format === 'historical_extended') {
-    // Dedicated compatibility namespace for pre-cutoff 65..128 sessionIds:
-    // preserves original identity without truncation or colliding with legacy `${dateKey}_${workoutId}`.
-    return `${log.dateKey}__hsid__${resolved.sessionId}`;
-  }
-  return `${log.dateKey}_${log.workoutId}`;
+  // Shared in-memory identity used by local/cloud merges, XP and Weekly Review.
+  // Firestore document IDs remain separately encoded by makeSafeLogDocId().
+  return getCanonicalWorkoutLogIdentity(log);
 }
 
 export type WorkoutLogCandidateSource = 'canonical_cloud' | 'previous_cloud' | 'local';
