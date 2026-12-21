@@ -20,7 +20,7 @@ import {
 import { sanitizeWorkoutLogForImport } from '../src/utils/workoutLogSanitizer';
 import { mergeCloudAndLocalData } from '../src/utils/cloudSync';
 import { computeWeeklyReview } from '../src/utils/weeklyReviewEngine';
-import type { TodayState } from '../src/utils/storage';
+
 
 const DATE = '2026-12-19';
 
