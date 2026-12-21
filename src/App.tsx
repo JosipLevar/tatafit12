@@ -1541,8 +1541,7 @@ function TataFitDashboard({
       targetMode,
       completedExIds,
       effectiveDate,
-      extras?.metrics,
-      newLog.sessionId
+      extras?.metrics
     );
 
     const finalProgression = applyXpReconciliation(
