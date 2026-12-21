@@ -873,12 +873,12 @@ function isStringArray(value: unknown, maxItems = 10000): value is string[] {
 }
 
 function sanitizeBackupProgression(raw: unknown): UserProgression | null {
-  if (!isPlainBackupRecord(raw)) return null;
-  const defaults = getDefaultProgression();
-  if (typeof raw.xp !== 'number' || !Number.isFinite(raw.xp) || raw.xp < 0 ||
+  if (!isPlainBackupRecord(raw) ||
+      typeof raw.xp !== 'number' || !Number.isFinite(raw.xp) || raw.xp < 0 ||
       typeof raw.totalWorkoutsCompleted !== 'number' ||
       !Number.isFinite(raw.totalWorkoutsCompleted) || raw.totalWorkoutsCompleted < 0) return null;
 
+  const defaults = getDefaultProgression();
   const numericKeys = [
     'calisthenicsLevel', 'runningLevel', 'runningDistanceKm', 'cardioEngineLevel',
     'challengePushups', 'walkingStepsTarget', 'coreChallengeReps', 'squatsChallengeReps',
@@ -887,12 +887,11 @@ function sanitizeBackupProgression(raw: unknown): UserProgression | null {
     'xp', 'spentXp', 'streakFreezes', 'restDaysCount', 'xpBaseline',
   ];
   for (const key of numericKeys) {
-    const value = raw[key];
-    if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) ||
-        value < 0 || value > 1000000000)) return null;
+    if (raw[key] !== undefined &&
+        (typeof raw[key] !== 'number' || !Number.isFinite(raw[key]) || (raw[key] as number) < 0)) return null;
   }
-
   if (raw.unlockedBadges !== undefined && !isStringArray(raw.unlockedBadges, 1000)) return null;
+  if (raw.equipmentInventory !== undefined && !isStringArray(raw.equipmentInventory, 100)) return null;
   if (raw.preferences !== undefined && !isPlainBackupRecord(raw.preferences)) return null;
   const preferences = isPlainBackupRecord(raw.preferences) ? raw.preferences : {};
   for (const key of ['dadMode', 'soundEnabled', 'backInjuryAwareness', 'voiceCuesEnabled'] as const) {
@@ -911,16 +910,9 @@ function sanitizeBackupProgression(raw: unknown): UserProgression | null {
       !isValidBackupDateKey(raw.xpLegacyCutoffDate)) return null;
   if (raw.xpMigratedAt !== undefined &&
       (typeof raw.xpMigratedAt !== 'string' || !Number.isFinite(Date.parse(raw.xpMigratedAt)))) return null;
-  if (raw.xpLedger !== undefined) {
-    if (!isPlainBackupRecord(raw.xpLedger)) return null;
-    const entries = Object.entries(raw.xpLedger);
-    if (entries.length > 50000 || entries.some(([key, value]) =>
-      !key || key.length > 256 || typeof value !== 'number' || !Number.isFinite(value) || value < 0
-    )) return null;
-  }
+  if (raw.xpLedger !== undefined && !isPlainBackupRecord(raw.xpLedger)) return null;
   if (raw.readinessHistory !== undefined && !isPlainBackupRecord(raw.readinessHistory)) return null;
   if (raw.benchmarkHistory !== undefined && !Array.isArray(raw.benchmarkHistory)) return null;
-  if (raw.equipmentInventory !== undefined && !isStringArray(raw.equipmentInventory, 100)) return null;
 
   return {
     ...defaults,
