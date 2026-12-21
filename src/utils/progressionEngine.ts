@@ -6,7 +6,7 @@ import {
   sortBenchmarkHistory,
 } from './benchmarkProgression';
 import { getZagrebDateString } from './dateUtils';
-import { applyXpReconciliation, getActivityXpEventId, getWorkoutLogKey } from './xpEngine';
+import { applyXpReconciliation, getActivityXpEventId, getWorkoutLogIdentityKey, getWorkoutLogKey } from './xpEngine';
 
 export interface CompletionResult {
   updatedProgression: UserProgression;
@@ -468,7 +468,19 @@ export function processBenchmarkCompletion(
     sessionId: benchmarkLog.sessionId,
   };
   const benchmarkLogKey = getWorkoutLogKey(benchmarkIdentity);
-  const benchmarkEventId = getActivityXpEventId(benchmarkIdentity);
+  const sameWorkoutSessions = allLogs
+    .filter(log => getWorkoutLogKey(log) === benchmarkLogKey)
+    .slice()
+    .sort((a, b) => {
+      const byTime = (a.completedAt || '').localeCompare(b.completedAt || '');
+      return byTime !== 0
+        ? byTime
+        : getWorkoutLogIdentityKey(a).localeCompare(getWorkoutLogIdentityKey(b));
+    });
+  const isAdditionalSameDaySession =
+    sameWorkoutSessions.length > 1 &&
+    getWorkoutLogIdentityKey(sameWorkoutSessions[0]) !== getWorkoutLogIdentityKey(benchmarkLog);
+  const benchmarkEventId = getActivityXpEventId(benchmarkIdentity, isAdditionalSameDaySession);
   const wasAlreadyCountedInLedger = Boolean(
     currentProgression.xpLedger?.[benchmarkEventId] !== undefined ||
       currentProgression.xpLegacyLogKeys?.includes(benchmarkLogKey)
