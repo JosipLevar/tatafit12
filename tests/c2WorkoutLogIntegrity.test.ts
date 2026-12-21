@@ -7,6 +7,7 @@ import {
   computeXpReconciliation,
   getActivityXpEventId,
   getWorkoutLogKey,
+  getWorkoutLogIdentityKey,
 } from '../src/utils/xpEngine';
 import {
   createWorkoutLogEditTarget,
@@ -63,7 +64,7 @@ describe('C2 WorkoutLog integrity', () => {
       metrics: { plannedDistanceKm: 2.8, actualDistanceKm: 3.1, actualDurationSec: 1320 },
     });
 
-    assert.notEqual(getWorkoutLogKey(first), getWorkoutLogKey(second));
+    assert.notEqual(getWorkoutLogIdentityKey(first), getWorkoutLogIdentityKey(second));
     assert.notEqual(getActivityXpEventId(first), getActivityXpEventId(second, true));
 
     const reconciliation = computeXpReconciliation(makeMigratedProgression(), [first, second]);
