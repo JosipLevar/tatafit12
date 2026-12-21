@@ -287,6 +287,50 @@ describe('Phase 3 — 3, 4 & 5: Rolling Queue Order, Rest Days, Cardio & Mobilit
     assert.ok(recB.recommendedCategoriesHr && recB.recommendedCategoriesHr.length > 0);
   });
 
+  it('orders multiple same-day strength sessions by completion time, independent of input array order', () => {
+    const earlierA = {
+      ...makeVerifiedCompletedLog('strength_a', '2026-12-19'),
+      sessionId: 'c3_same_day_a',
+      completedAt: '2026-12-19T08:00:00.000Z',
+    };
+    const laterB = {
+      ...makeVerifiedCompletedLog('strength_b', '2026-12-19'),
+      sessionId: 'c3_same_day_b',
+      completedAt: '2026-12-19T18:00:00.000Z',
+    };
+
+    const forward = computeStrengthQueueState([earlierA, laterB], '2026-12-20');
+    const reversed = computeStrengthQueueState([laterB, earlierA], '2026-12-20');
+
+    assert.equal(forward.lastCompletedSlot, 'B');
+    assert.equal(reversed.lastCompletedSlot, 'B');
+    assert.equal(forward.nextNaturalSlot, 'C');
+    assert.equal(reversed.nextNaturalSlot, 'C');
+  });
+
+  it('does not count a date as a consecutive rest day when a completed workout also exists that date', () => {
+    const workout = {
+      ...makeVerifiedCompletedLog('strength_a', '2026-12-19'),
+      sessionId: 'c3_workout_on_rest_date',
+      completedAt: '2026-12-19T18:00:00.000Z',
+    };
+    const rest: WorkoutLog = {
+      dateKey: '2026-12-19',
+      workoutId: 'rest_2026-12-19',
+      title: 'Dan odmora',
+      type: 'recovery_choice',
+      status: 'rest_day',
+      completedAt: '2026-12-19T08:00:00.000Z',
+      durationMinutes: 0,
+      userNotes: '',
+      completedExerciseIds: [],
+    };
+
+    const queue = computeStrengthQueueState([workout, rest], '2026-12-20');
+    assert.equal(queue.consecutiveRestDays, 0);
+    assert.equal(queue.lastCompletedSlot, 'A');
+  });
+
   it('preserves exact Strength Queue order after Rest Days without resetting or creating debt', () => {
     const logA = makeVerifiedCompletedLog('strength_a', '2026-12-11');
     const rest1: WorkoutLog = {
@@ -334,6 +378,38 @@ describe('Phase 3 — 3, 4 & 5: Rolling Queue Order, Rest Days, Cardio & Mobilit
     assert.equal(queue.lastCompletedSlot, 'A');
     assert.equal(queue.nextNaturalSlot, 'B');
     assert.equal(queue.strengthCompletedCount7d, 1);
+  });
+});
+
+describe('C3 — Deterministic exercise progression across same-day sessions', () => {
+  it('uses the latest completedAt exposure when the same exercise is logged twice on one date', () => {
+    const template = getTemplate('strength_a', '2026-12-19');
+    const exerciseId = template.exercises[0].id;
+    const earlier = {
+      ...makeVerifiedCompletedLog('strength_a', '2026-12-19'),
+      sessionId: 'c3_exposure_earlier',
+      completedAt: '2026-12-19T08:00:00.000Z',
+    };
+    const later = {
+      ...makeVerifiedCompletedLog('strength_a', '2026-12-19'),
+      sessionId: 'c3_exposure_later',
+      completedAt: '2026-12-19T18:00:00.000Z',
+    };
+
+    const earlierCount = 8;
+    const laterCount = 14;
+    earlier.performedExercises = earlier.performedExercises?.map(record =>
+      record.exerciseId === exerciseId ? { ...record, actualCount: earlierCount } : record
+    );
+    later.performedExercises = later.performedExercises?.map(record =>
+      record.exerciseId === exerciseId ? { ...record, actualCount: laterCount } : record
+    );
+
+    const forward = extractVerifiedExerciseExposures(exerciseId, [earlier, later], '2026-12-19');
+    const reversed = extractVerifiedExerciseExposures(exerciseId, [later, earlier], '2026-12-19');
+
+    assert.equal(forward[0]?.actualCount, laterCount);
+    assert.equal(reversed[0]?.actualCount, laterCount);
   });
 });
 
