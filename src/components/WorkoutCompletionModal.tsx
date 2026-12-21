@@ -46,8 +46,8 @@ export interface WorkoutCompletionSubmitInput {
 export function dispatchWorkoutCompletionSubmit(
   input: WorkoutCompletionSubmitInput,
   onSubmitLog: (
-    difficulty?: 'too_easy' | 'just_right' | 'too_hard',
-    painRating?: number,
+    difficulty: 'too_easy' | 'just_right' | 'too_hard' | undefined,
+    painRating: number | undefined,
     notes: string,
     extras?: WorkoutCompletionExtras
   ) => void
