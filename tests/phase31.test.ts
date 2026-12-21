@@ -448,6 +448,54 @@ describe('Phase 3.1 — Korekcija A: Exercise Progression Integrity & Real Data 
     );
   });
 
+  it('C3: selected knee and foot/Achilles soreness blocks progression for matching lower-limb exercises', () => {
+    const kneeLog = makeVerifiedLog('strength_a', '2026-12-19', {
+      sessionPainRating: 1,
+      allExerciseFeedback: { rpe: 6, executionQuality: 'clean', painRating: 1 },
+    });
+    kneeLog.metrics = { soreAreas: ['Koljena'] };
+    kneeLog.performedExercises = [{
+      exerciseId: 'legs_tempo_box_squat',
+      name: 'Tempo box squat',
+      status: 'completed',
+      completedSets: 3,
+      actualCount: 30,
+      rpe: 6,
+      executionQuality: 'clean',
+      painRating: 1,
+    }];
+    kneeLog.completedExerciseIds = ['legs_tempo_box_squat'];
+
+    assert.equal(
+      evaluateExerciseProgression('legs_tempo_box_squat', [kneeLog], '2026-12-20').action,
+      'hold_or_regress',
+      'Selected knee soreness must block progression for knee-dominant exercises'
+    );
+
+    const footLog = makeVerifiedLog('strength_a', '2026-12-19', {
+      sessionPainRating: 1,
+      allExerciseFeedback: { rpe: 6, executionQuality: 'clean', painRating: 1 },
+    });
+    footLog.metrics = { soreAreas: ['Stopala/Ahilova'] };
+    footLog.performedExercises = [{
+      exerciseId: 'short_foot_arch_control',
+      name: 'Short foot arch control',
+      status: 'completed',
+      completedSets: 3,
+      actualCount: 30,
+      rpe: 6,
+      executionQuality: 'clean',
+      painRating: 1,
+    }];
+    footLog.completedExerciseIds = ['short_foot_arch_control'];
+
+    assert.equal(
+      evaluateExerciseProgression('short_foot_arch_control', [footLog], '2026-12-20').action,
+      'hold_or_regress',
+      'Selected foot/Achilles soreness must block progression for foot-strength exercises'
+    );
+  });
+
   it('A9: Jefferson Curl (back_jefferson_curl) NEVER progresses without explicit exercise-level RPE, quality, and pain=1 across >= 3 sessions spanning >= 14 days', () => {
     // 3 sessions spanning 14 days with session pain=1 & session rpe=5, but NO per-exercise feedback
     const s1NoEx = makeVerifiedLog('spine_thoracic', '2026-12-01', { sessionRpe: 5, sessionPainRating: 1 });
