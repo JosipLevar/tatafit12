@@ -435,7 +435,7 @@ export function computeStrengthQueueState(
       slotLastDates[slot] = log.dateKey;
       const completionTime =
         typeof log.completedAt === 'string'
-          ? log.completedAt.match(/T(\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?)/)?.[1]
+          ? log.completedAt.match(/T(\d{2}:\d{2}:\d{2}(?:\.\d+)?)/)?.[1]
           : null;
       slotLastCompletedAt[slot] =
         `${log.dateKey}T${completionTime || '00:00:00.000'}`;
