@@ -374,8 +374,18 @@ describe('Phase 3 — 3, 4 & 5: Rolling Queue Order, Rest Days, Cardio & Mobilit
     };
 
     const queue = computeStrengthQueueState([workout, rest], '2026-12-20');
+    const balance = computeTrainingBalance(
+      [workout, rest, { ...rest, workoutId: 'duplicate_rest_same_date' }],
+      '2026-12-20',
+      DEFAULT_USER_EQUIPMENT
+    );
     assert.equal(queue.consecutiveRestDays, 0);
     assert.equal(queue.lastCompletedSlot, 'A');
+    assert.equal(
+      balance.sessionBreakdown7d.restDays,
+      0,
+      'A date with a completed workout must not also be reported as a rest day'
+    );
   });
 
   it('preserves exact Strength Queue order after Rest Days without resetting or creating debt', () => {
