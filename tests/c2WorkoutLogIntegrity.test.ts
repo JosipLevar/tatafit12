@@ -2,6 +2,9 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { WorkoutLog } from '../src/types/workout';
 import { getDefaultProgression } from '../src/utils/storage';
+import type { TodayState } from '../src/utils/storage';
+import { getWorkoutDatabase } from '../src/data/workouts';
+import { buildReliableWorkoutLog } from '../src/utils/workoutLogging';
 import {
   computeRawWorkoutXp,
   computeXpReconciliation,
@@ -60,6 +63,47 @@ function makeMigratedProgression() {
 }
 
 describe('C2 WorkoutLog integrity', () => {
+  it('keeps unreported feedback, duration and actual distance/steps unknown when saving', () => {
+    const progression = getDefaultProgression('joza');
+    const runningWorkout = getWorkoutDatabase(progression).find(workout => workout.type === 'running');
+    assert.ok(runningWorkout);
+    const todayState: TodayState = {
+      dateKey: DATE,
+      workoutId: runningWorkout.id,
+      completedExerciseIds: [],
+      skippedExerciseIds: [],
+      exerciseReps: {},
+      exerciseReplacements: {},
+      exerciseSets: {},
+      exerciseFeedback: {},
+      warmupCompleted: false,
+    };
+
+    const log = buildReliableWorkoutLog({
+      dateKey: DATE,
+      plannedWorkout: runningWorkout,
+      activeWorkout: runningWorkout,
+      modeUsed: 'standard',
+      isVolumeReduced: false,
+      isRetroactiveDate: false,
+      todayState,
+      difficulty: undefined,
+      painRating: undefined,
+      userNotes: '',
+      durationMinutes: undefined,
+      extras: { metrics: { plannedDistanceKm: 2.8, plannedSteps: 10000 } },
+      sessionConfirmedWithoutExerciseTracking: false,
+    });
+
+    assert.equal(log.painRating, undefined);
+    assert.equal(log.difficultyFeedback, undefined);
+    assert.equal(log.durationMinutes, 0);
+    assert.equal(log.metrics?.plannedDistanceKm, 2.8);
+    assert.equal(log.metrics?.plannedSteps, 10000);
+    assert.equal(log.metrics?.actualDistanceKm, undefined);
+    assert.equal(log.metrics?.actualSteps, undefined);
+  });
+
   it('keeps two same-day executions of the same workout distinct by sessionId', () => {
     const first = makeRunningLog('session_first');
     const second = makeRunningLog('session_second', {
