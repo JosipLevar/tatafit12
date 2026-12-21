@@ -15,6 +15,9 @@ import {
   resolveExistingLogForEditTarget,
 } from '../src/utils/dailyActivityStatus';
 import { sanitizeWorkoutLogForImport } from '../src/utils/workoutLogSanitizer';
+import { mergeCloudAndLocalData } from '../src/utils/cloudSync';
+import { computeWeeklyReview } from '../src/utils/weeklyReviewEngine';
+import type { TodayState } from '../src/utils/storage';
 
 const DATE = '2026-12-19';
 
@@ -71,6 +74,51 @@ describe('C2 WorkoutLog integrity', () => {
     const activityEvents = reconciliation.breakdown.filter(event => event.kind === 'activity');
     assert.equal(activityEvents.length, 2);
     assert.equal(reconciliation.earnedLedgerXp, 160);
+  });
+
+  it('keeps same-day sessions separate when local and cloud logs are merged', () => {
+    const first = makeRunningLog('session_local');
+    const second = makeRunningLog('session_cloud', {
+      completedAt: '2026-12-19T11:00:00.000Z',
+    });
+    const todayState = {
+      dateKey: DATE,
+      workoutId: null,
+      completedExerciseIds: [],
+      skippedExerciseIds: [],
+      exerciseReps: {},
+      exerciseReplacements: {},
+      exerciseSets: {},
+      exerciseFeedback: {},
+      warmupCompleted: false,
+    } as TodayState;
+
+    const merged = mergeCloudAndLocalData(
+      makeMigratedProgression(),
+      [first],
+      todayState,
+      makeMigratedProgression(),
+      [second],
+      todayState,
+      { authoritativeCloudLogs: true, asOfDateKey: DATE }
+    );
+
+    assert.equal(merged.workoutLogs.length, 2);
+    assert.deepEqual(
+      new Set(merged.workoutLogs.map(log => log.sessionId)),
+      new Set(['session_local', 'session_cloud'])
+    );
+  });
+
+  it('counts both verified same-day sessions independently in Weekly Review', () => {
+    const first = makeRunningLog('weekly_session_one');
+    const second = makeRunningLog('weekly_session_two', {
+      completedAt: '2026-12-19T11:00:00.000Z',
+      metrics: { plannedDistanceKm: 2.8, actualDistanceKm: 3.1, actualDurationSec: 1320 },
+    });
+
+    const report = computeWeeklyReview(makeMigratedProgression(), [first, second], DATE);
+    assert.equal(report.activity.current.confirmedActivities, 2);
   });
 
   it('preserves the historical identity key for legacy logs without sessionId', () => {
