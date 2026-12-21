@@ -160,9 +160,6 @@ export function getLevelInfo(totalXp: number): XpLevelInfo {
 // ----------------------------------------------------------------------------
 
 /**
- * Stable unique event key for a WorkoutLog (aligned with Firestore doc ID key).
- */
-/**
  * Historical XP key. Intentionally remains dateKey + workoutId so existing
  * xpLegacyLogKeys and persisted activity event IDs remain compatible.
  */
@@ -854,7 +851,7 @@ function getIsoWeekEndDateKey(weekId: string): string {
 /**
  * Deterministic, idempotent XP Engine Lite reconciliation.
  *
- * - Deduplicates logs by stable event key (`dateKey__workoutId`).
+ * - Deduplicates records by canonical session identity; XP event IDs retain legacy keys and suffix additional same-day sessions.
  * - Never awards retroactive XP to pre-migration legacy logs (via `xpLegacyCutoffDate` + `xpLegacyLogKeys`).
  * - Enforces daily caps: max 1 main strength workout/day, max 220 XP/day main, max 90 XP/day Tata Mode.
  * - Enforces Tata Mode same-category diminishing returns (100% / 50% / 0%) & max 1 partial/category/day.
