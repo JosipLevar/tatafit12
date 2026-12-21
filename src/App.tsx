@@ -106,7 +106,7 @@ import {
 import { applyXpReconciliation, getWorkoutLogKey } from './utils/xpEngine';
 import { getEffectiveDailyTarget, getWorkoutDurationInfo, transformExerciseForMode } from './utils/exerciseTarget';
 import { resolvePlannedRunningDistanceKm } from './utils/workoutMetrics';
-import { generateWorkoutSessionId } from './utils/workoutLogSanitizer';
+import { generateWorkoutSessionId, getCanonicalWorkoutLogIdentity } from './utils/workoutLogSanitizer';
 import {
   computeBenchmarkScaling,
   enforceBenchmarkPushupConstraintsOnExercise,
@@ -1071,14 +1071,12 @@ function TataFitDashboard({
     if (yesterdayOccupied) return;
 
     const oldLogKey = `${todayActiveLog.dateKey}_${todayActiveLog.workoutId}`;
-    const movedWorkoutId = todayActiveLog.workoutId.includes(currentDateStr)
-      ? todayActiveLog.workoutId.replace(currentDateStr, yesterdayStr)
-      : `${todayActiveLog.workoutId}_${yesterdayStr}`;
+    const originalIdentity = getCanonicalWorkoutLogIdentity(todayActiveLog);
 
+    // Keep workoutId and sessionId unchanged; only the date changes when moving a session.
     const movedLog: WorkoutLog = {
       ...todayActiveLog,
       dateKey: yesterdayStr,
-      workoutId: movedWorkoutId,
     };
 
     const nextLogs = replaceWorkoutLogs(
@@ -1086,7 +1084,7 @@ function TataFitDashboard({
         movedLog,
         ...workoutLogs.filter(
           l =>
-            !(l.dateKey === currentDateStr && l.workoutId === todayActiveLog.workoutId) &&
+            getCanonicalWorkoutLogIdentity(l) !== originalIdentity &&
             !(l.dateKey === yesterdayStr && l.status === 'skipped')
         ),
       ],
