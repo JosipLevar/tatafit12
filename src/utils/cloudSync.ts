@@ -717,83 +717,89 @@ export function mergeCloudAndLocalData(
   workoutLogs: WorkoutLog[];
   todayState: TodayState;
 } {
-  const localLogMap = new Map<string, WorkoutLog>();
-  localLogs.forEach(l => localLogMap.set(getWorkoutLogKey(l), l));
+  const localLogsByLegacyKey = new Map<string, WorkoutLog[]>();
+  localLogs.forEach(log => {
+    const legacyKey = getWorkoutLogKey(log);
+    const matches = localLogsByLegacyKey.get(legacyKey) || [];
+    matches.push(log);
+    localLogsByLegacyKey.set(legacyKey, matches);
+  });
 
-  // Phase 5.1.3.1: Cloud records in `detailsStatus: 'writing'` are potentially incomplete and
-  // MUST NEVER become authoritative or overwrite a complete local WorkoutLog.
-  // Benchmark 2.0: Deduplicate multiple complete cloud records for the same canonical key
-  // deterministically by authoritativeness (never by arbitrary documentId alphabetical order).
+  // Incomplete-write markers remain keyed by historical date+workoutId for compatibility.
+  // Complete records are merged by canonical session identity so separate same-day sessions survive.
   const incompleteWritingKeys = new Set<string>(options?.incompleteWritingLogKeys || []);
-  const completeCloudByKey = new Map<string, WorkoutLog>();
+  const discoveredIncompleteKeys = new Set<string>();
+  const completeCloudLegacyKeys = new Set<string>();
+  const completeCloudByIdentity = new Map<string, WorkoutLog>();
   for (const cl of cloudLogs) {
-    const key = getWorkoutLogKey(cl);
+    const legacyKey = getWorkoutLogKey(cl);
     if (isIncompleteWritingCloudLog(cl)) {
-      if (!completeCloudByKey.has(key)) {
-        incompleteWritingKeys.add(key);
-      }
+      discoveredIncompleteKeys.add(legacyKey);
       continue;
     }
-    if (incompleteWritingKeys.has(key) && !options?.incompleteWritingLogKeys?.has(key)) {
-      // Complete cloud record arrived alongside an incomplete marker for the same key
-      incompleteWritingKeys.delete(key);
-    } else if (options?.incompleteWritingLogKeys?.has(key)) {
+    if (options?.incompleteWritingLogKeys?.has(legacyKey)) {
       continue;
     }
-    const existingCloud = completeCloudByKey.get(key);
+    completeCloudLegacyKeys.add(legacyKey);
+    const identity = getCanonicalWorkoutLogIdentity(cl);
+    const existingCloud = completeCloudByIdentity.get(identity);
     if (!existingCloud) {
-      completeCloudByKey.set(key, cl);
+      completeCloudByIdentity.set(identity, cl);
     } else {
       const winner = chooseAuthoritativeWorkoutLogCandidate(
         { log: existingCloud, source: 'canonical_cloud', isComplete: true },
         { log: cl, source: 'previous_cloud', isComplete: true }
       );
-      completeCloudByKey.set(key, winner.log);
+      completeCloudByIdentity.set(identity, winner.log);
     }
   }
-  const completeCloudLogs = Array.from(completeCloudByKey.values());
+  for (const key of discoveredIncompleteKeys) {
+    if (!completeCloudLegacyKeys.has(key) && !options?.incompleteWritingLogKeys?.has(key)) {
+      incompleteWritingKeys.add(key);
+    }
+  }
+  const completeCloudLogs = Array.from(completeCloudByIdentity.values());
 
   const logMap = new Map<string, WorkoutLog>();
   if (options?.authoritativeCloudLogs) {
-    completeCloudLogs.forEach(l => logMap.set(getWorkoutLogKey(l), l));
+    completeCloudLogs.forEach(log => logMap.set(getCanonicalWorkoutLogIdentity(log), log));
     for (const key of incompleteWritingKeys) {
-      const localMatch = localLogMap.get(key);
-      if (localMatch && !isIncompleteWritingCloudLog(localMatch)) {
-        logMap.set(key, localMatch);
+      for (const localMatch of localLogsByLegacyKey.get(key) || []) {
+        if (!isIncompleteWritingCloudLog(localMatch)) {
+          logMap.set(getCanonicalWorkoutLogIdentity(localMatch), localMatch);
+        }
       }
     }
   } else {
-    localLogs.forEach(l => {
-      if (!isIncompleteWritingCloudLog(l)) {
-        const key = getWorkoutLogKey(l);
-        const prev = logMap.get(key);
+    localLogs.forEach(log => {
+      if (!isIncompleteWritingCloudLog(log)) {
+        const identity = getCanonicalWorkoutLogIdentity(log);
+        const prev = logMap.get(identity);
         if (!prev) {
-          logMap.set(key, l);
+          logMap.set(identity, log);
         } else {
           logMap.set(
-            key,
+            identity,
             chooseAuthoritativeWorkoutLogCandidate(
               { log: prev, source: 'local', isComplete: true },
-              { log: l, source: 'local', isComplete: true }
+              { log, source: 'local', isComplete: true }
             ).log
           );
         }
       }
     });
     completeCloudLogs.forEach(cl => {
-      const key = getWorkoutLogKey(cl);
-      const localMatch = logMap.get(key);
+      const identity = getCanonicalWorkoutLogIdentity(cl);
+      const localMatch = logMap.get(identity);
       if (!localMatch) {
-        logMap.set(key, cl);
+        logMap.set(identity, cl);
       } else {
         const localMs = getWorkoutLogEffectiveRecencyMs(localMatch);
         const cloudMs = getWorkoutLogEffectiveRecencyMs(cl);
         if (localMs !== null && cloudMs !== null && localMs > cloudMs) {
-          // Local copy has a strictly newer effective timestamp (e.g. offline edit)
-          logMap.set(key, localMatch);
+          logMap.set(identity, localMatch);
         } else {
-          // Cloud is newer or timestamps tie -> preserve existing cloud-authoritative merge behavior
-          logMap.set(key, cl);
+          logMap.set(identity, cl);
         }
       }
     });
@@ -830,7 +836,9 @@ export function mergeCloudAndLocalData(
   });
 
   const completedLogsCount = mergedLogs.filter(l => l.status === 'completed').length;
-  const restLogsCount = mergedLogs.filter(l => l.status === 'rest_day').length;
+  const restLogsCount = new Set(
+    mergedLogs.filter(l => l.status === 'rest_day').map(l => l.dateKey)
+  ).size;
   const consecutiveChain = countConsecutiveLogChain(mergedLogs, mergedLastCompletedDate);
 
   const chosenStreak = cloudIsNewer
@@ -1519,15 +1527,15 @@ export async function syncAllWithCloud(
   // Ensure parent profile exists and active session subcollections are synced first (Master Gate!)
   await saveProfileToCloud(user, merged.progression, merged.todayState);
 
-  const cloudByKey = new Map<string, WorkoutLog>();
+  const cloudByIdentity = new Map<string, WorkoutLog>();
   for (const cl of cloudLogs) {
-    cloudByKey.set(getWorkoutLogKey(cl), cl);
+    cloudByIdentity.set(getCanonicalWorkoutLogIdentity(cl), cl);
   }
 
   // Push any merged logs not yet stored in cloud, or strictly newer offline local updates
   for (const log of merged.workoutLogs) {
     const docId = makeSafeLogDocId(log);
-    const existingCloudLog = cloudByKey.get(getWorkoutLogKey(log));
+    const existingCloudLog = cloudByIdentity.get(getCanonicalWorkoutLogIdentity(log));
     const localMs = getWorkoutLogEffectiveRecencyMs(log);
     const cloudMs = existingCloudLog ? getWorkoutLogEffectiveRecencyMs(existingCloudLog) : null;
     const isStrictlyNewerLocalUpdate =

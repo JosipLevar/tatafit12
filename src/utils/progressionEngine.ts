@@ -17,6 +17,21 @@ export interface CompletionResult {
   xpGained: number;
 }
 
+const MAX_PROCESSED_WORKOUT_LOG_EVENTS = 500;
+
+function hasProcessedWorkoutLogEvent(progression: UserProgression, identity: string): boolean {
+  return Array.isArray(progression.completionEventIds) &&
+    progression.completionEventIds.includes(identity);
+}
+
+function markWorkoutLogEventProcessed(progression: UserProgression, identity: string): void {
+  const prior = Array.isArray(progression.completionEventIds)
+    ? progression.completionEventIds.filter(id => typeof id === 'string' && id.length > 0)
+    : [];
+  progression.completionEventIds = Array.from(new Set([...prior, identity]))
+    .slice(-MAX_PROCESSED_WORKOUT_LOG_EVENTS);
+}
+
 function getDaysBetweenDateKeys(fromDateKey: string, toDateKey: string): number {
   const [fy, fm, fd] = fromDateKey.split('-').map(Number);
   const [ty, tm, td] = toDateKey.split('-').map(Number);
@@ -106,12 +121,7 @@ export function processWorkoutCompletion(
   if (!alreadyCountedSession) {
     updated.totalWorkoutsCompleted += 1;
     if (currentSessionIdentityResolved) {
-      const priorIds = Array.isArray(updated.completionEventIds)
-        ? updated.completionEventIds.filter(id => typeof id === 'string').slice(-499)
-        : [];
-      updated.completionEventIds = Array.from(
-        new Set([...priorIds, currentSessionIdentityResolved])
-      ).slice(-500);
+      markWorkoutLogEventProcessed(updated, currentSessionIdentityResolved);
     }
   }
 
@@ -359,35 +369,49 @@ export function processRestDayLog(
 
   const { updatedProgression: updated } = applyXpReconciliation(updatedBase, allLogs);
   const xpGained = 0;
-  updated.restDaysCount = (updated.restDaysCount || 0) + 1;
+  const restDayLog = allLogs.find(
+    log => log.dateKey === effectiveDateStr && log.status === 'rest_day'
+  );
+  const restDayIdentity = restDayLog
+    ? getCanonicalWorkoutLogIdentity(restDayLog)
+    : getCanonicalWorkoutLogIdentity({
+        dateKey: effectiveDateStr,
+        workoutId: `rest_${effectiveDateStr}`,
+      });
+  const alreadyCountedRestDay = hasProcessedWorkoutLogEvent(updated, restDayIdentity);
 
-  // Dan odmora čuva i nastavlja kontinuitet (i za naknadni unos prošlih dana)
-  const lastDate = updated.lastCompletedDate;
-  if (!lastDate) {
-    updated.currentStreak = Math.max(1, computeConsecutiveStreak(allLogs, effectiveDateStr));
-    updated.lastCompletedDate = effectiveDateStr;
-  } else if (effectiveDateStr > lastDate) {
-    const diffDays = getDaysBetweenDateKeys(lastDate, effectiveDateStr);
-    const missedDays = Math.max(0, diffDays - 1);
+  if (!alreadyCountedRestDay) {
+    updated.restDaysCount = (updated.restDaysCount || 0) + 1;
+    markWorkoutLogEventProcessed(updated, restDayIdentity);
 
-    if (diffDays <= 1) {
-      updated.currentStreak += 1;
-    } else if (missedDays >= 1 && (updated.streakFreezes || 0) >= missedDays) {
-      updated.streakFreezes -= missedDays;
-      updated.currentStreak += 1;
-    } else {
-      updated.currentStreak = 1;
+    // Dan odmora čuva i nastavlja kontinuitet (i za naknadni unos prošlih dana).
+    const lastDate = updated.lastCompletedDate;
+    if (!lastDate) {
+      updated.currentStreak = Math.max(1, computeConsecutiveStreak(allLogs, effectiveDateStr));
+      updated.lastCompletedDate = effectiveDateStr;
+    } else if (effectiveDateStr > lastDate) {
+      const diffDays = getDaysBetweenDateKeys(lastDate, effectiveDateStr);
+      const missedDays = Math.max(0, diffDays - 1);
+
+      if (diffDays <= 1) {
+        updated.currentStreak += 1;
+      } else if (missedDays >= 1 && (updated.streakFreezes || 0) >= missedDays) {
+        updated.streakFreezes -= missedDays;
+        updated.currentStreak += 1;
+      } else {
+        updated.currentStreak = 1;
+      }
+      updated.lastCompletedDate = effectiveDateStr;
+      const chain = computeConsecutiveStreak(allLogs, updated.lastCompletedDate);
+      updated.currentStreak = Math.max(updated.currentStreak, chain);
+    } else if (effectiveDateStr < lastDate) {
+      const chain = computeConsecutiveStreak(allLogs, lastDate);
+      updated.currentStreak = Math.max(updated.currentStreak, chain);
     }
-    updated.lastCompletedDate = effectiveDateStr;
-    const chain = computeConsecutiveStreak(allLogs, updated.lastCompletedDate);
-    updated.currentStreak = Math.max(updated.currentStreak, chain);
-  } else if (effectiveDateStr < lastDate) {
-    const chain = computeConsecutiveStreak(allLogs, lastDate);
-    updated.currentStreak = Math.max(updated.currentStreak, chain);
-  }
 
-  if (updated.currentStreak > updated.bestStreak) {
-    updated.bestStreak = updated.currentStreak;
+    if (updated.currentStreak > updated.bestStreak) {
+      updated.bestStreak = updated.currentStreak;
+    }
   }
 
   const existingBadges = new Set(updated.unlockedBadges);
@@ -421,10 +445,19 @@ export function processRestDayLog(
  */
 export function processWorkoutSkip(
   _workoutType: WorkoutType,
-  currentProgression: UserProgression
+  currentProgression: UserProgression,
+  currentSessionIdentity?: string,
+  targetDateKey?: string
 ): UserProgression {
-  const todayStr = getZagrebDateString();
+  const todayStr = targetDateKey || getZagrebDateString();
   const updated: UserProgression = JSON.parse(JSON.stringify(currentProgression));
+
+  if (currentSessionIdentity && hasProcessedWorkoutLogEvent(updated, currentSessionIdentity)) {
+    return updated;
+  }
+  if (currentSessionIdentity) {
+    markWorkoutLogEventProcessed(updated, currentSessionIdentity);
+  }
 
   updated.skippedWorkoutsCount += 1;
   updated.lastSkippedDate = todayStr;
@@ -560,10 +593,13 @@ export function processBenchmarkCompletion(
     sameWorkoutSessions.length > 1 &&
     getWorkoutLogIdentityKey(sameWorkoutSessions[0]) !== getWorkoutLogIdentityKey(benchmarkLog);
   const benchmarkEventId = getActivityXpEventId(benchmarkIdentity, isAdditionalSameDaySession);
-  const wasAlreadyCountedInLedger = Boolean(
+  const benchmarkIdentityKey = getCanonicalWorkoutLogIdentity(benchmarkIdentity);
+  // completionEventIds is authoritative for new data; XP history remains a compatibility
+  // fallback for benchmarks already processed before the progression-event ledger existed.
+  const wasAlreadyCounted =
+    hasProcessedWorkoutLogEvent(currentProgression, benchmarkIdentityKey) ||
     currentProgression.xpLedger?.[benchmarkEventId] !== undefined ||
-      currentProgression.xpLegacyLogKeys?.includes(benchmarkLogKey)
-  );
+    currentProgression.xpLegacyLogKeys?.includes(benchmarkLogKey) === true;
 
   const { updatedProgression: updated, xpDelta: xpGained } = applyXpReconciliation(
     updatedBase,
@@ -572,37 +608,38 @@ export function processBenchmarkCompletion(
       excludeLogKeysFromLegacyBaseline: [benchmarkLogKey],
     }
   );
-  if (!wasAlreadyCountedInLedger) {
+  if (!wasAlreadyCounted) {
     updated.totalWorkoutsCompleted += 1;
-  }
+    markWorkoutLogEventProcessed(updated, benchmarkIdentityKey);
 
-  // Identična streak logika kao za redovnu trening aktivnost
-  const lastDate = updated.lastCompletedDate;
-  if (!lastDate) {
-    updated.currentStreak = Math.max(1, computeConsecutiveStreak(allLogs, effectiveDateStr));
-    updated.lastCompletedDate = effectiveDateStr;
-  } else if (effectiveDateStr > lastDate) {
-    const diffDays = getDaysBetweenDateKeys(lastDate, effectiveDateStr);
-    const missedDays = Math.max(0, diffDays - 1);
+    // Identična streak logika kao za redovnu trening aktivnost.
+    const lastDate = updated.lastCompletedDate;
+    if (!lastDate) {
+      updated.currentStreak = Math.max(1, computeConsecutiveStreak(allLogs, effectiveDateStr));
+      updated.lastCompletedDate = effectiveDateStr;
+    } else if (effectiveDateStr > lastDate) {
+      const diffDays = getDaysBetweenDateKeys(lastDate, effectiveDateStr);
+      const missedDays = Math.max(0, diffDays - 1);
 
-    if (diffDays <= 1) {
-      updated.currentStreak += 1;
-    } else if (missedDays >= 1 && (updated.streakFreezes || 0) >= missedDays) {
-      updated.streakFreezes -= missedDays;
-      updated.currentStreak += 1;
-    } else {
-      updated.currentStreak = 1;
+      if (diffDays <= 1) {
+        updated.currentStreak += 1;
+      } else if (missedDays >= 1 && (updated.streakFreezes || 0) >= missedDays) {
+        updated.streakFreezes -= missedDays;
+        updated.currentStreak += 1;
+      } else {
+        updated.currentStreak = 1;
+      }
+      updated.lastCompletedDate = effectiveDateStr;
+      const chain = computeConsecutiveStreak(allLogs, updated.lastCompletedDate);
+      updated.currentStreak = Math.max(updated.currentStreak, chain);
+    } else if (effectiveDateStr < lastDate) {
+      const chain = computeConsecutiveStreak(allLogs, lastDate);
+      updated.currentStreak = Math.max(updated.currentStreak, chain);
     }
-    updated.lastCompletedDate = effectiveDateStr;
-    const chain = computeConsecutiveStreak(allLogs, updated.lastCompletedDate);
-    updated.currentStreak = Math.max(updated.currentStreak, chain);
-  } else if (effectiveDateStr < lastDate) {
-    const chain = computeConsecutiveStreak(allLogs, lastDate);
-    updated.currentStreak = Math.max(updated.currentStreak, chain);
-  }
 
-  if (updated.currentStreak > updated.bestStreak) {
-    updated.bestStreak = updated.currentStreak;
+    if (updated.currentStreak > updated.bestStreak) {
+      updated.bestStreak = updated.currentStreak;
+    }
   }
 
   const existingBadges = new Set(updated.unlockedBadges);

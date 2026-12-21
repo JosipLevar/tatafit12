@@ -1732,7 +1732,12 @@ function TataFitDashboard({
     workoutLogsRef.current = updatedLogs;
     setWorkoutLogs(updatedLogs);
 
-    const updatedProgression = processWorkoutSkip(displayedWorkout.type, progression);
+    const updatedProgression = processWorkoutSkip(
+      displayedWorkout.type,
+      progression,
+      getCanonicalWorkoutLogIdentity(newLog),
+      currentDateStr
+    );
     setProgression(updatedProgression);
     saveProgression(updatedProgression, profileId);
 

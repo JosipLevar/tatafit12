@@ -28,6 +28,7 @@ import {
   ALLOWED_SET_STATUSES,
   classifySessionLogDocId,
   deserializeWorkoutLogFromFirestore,
+  getCanonicalWorkoutLogIdentity,
   isPreviousFormatSessionDocId,
   makePreviousSessionLogDocId,
   makeSafeLogDocId,
@@ -2105,10 +2106,11 @@ export async function hydrateWorkoutLogSnapshotsWithAdapter(
     painEvents: Array<{ id: string; data: Record<string, unknown> }>;
   }>
 ): Promise<HydratedWorkoutLogsResult> {
-  const completeByKey = new Map<
+  const completeByIdentity = new Map<
     string,
     WorkoutLogAuthoritativeCandidate & { docId: string; rawParent: Record<string, unknown> }
   >();
+  const completeLegacyKeys = new Set<string>();
   const incompleteWritingLogs: IncompleteWritingCloudLogInfo[] = [];
   const rawIncompleteWritingKeys = new Set<string>();
 
@@ -2154,25 +2156,26 @@ export async function hydrateWorkoutLogSnapshotsWithAdapter(
       rawParent: raw,
     };
 
-    const existing = completeByKey.get(logKey);
+    completeLegacyKeys.add(logKey);
+    const identity = getCanonicalWorkoutLogIdentity(hydratedLog);
+    const existing = completeByIdentity.get(identity);
     if (!existing) {
-      completeByKey.set(logKey, candidate);
+      completeByIdentity.set(identity, candidate);
     } else {
-      completeByKey.set(logKey, chooseAuthoritativeWorkoutLogCandidate(existing, candidate));
+      completeByIdentity.set(identity, chooseAuthoritativeWorkoutLogCandidate(existing, candidate));
     }
   }
 
-  // Only keep a key in `incompleteWritingLogKeys` when NO complete cloud doc exists for that key
-  // (prevents an interrupted `writing` canonical doc from masking a still-intact complete old-format doc).
+  // Keep an incomplete legacy key only when no complete cloud log exists for that key.
   const incompleteWritingLogKeys = new Set<string>();
   for (const key of rawIncompleteWritingKeys) {
-    if (!completeByKey.has(key)) {
+    if (!completeLegacyKeys.has(key)) {
       incompleteWritingLogKeys.add(key);
     }
   }
 
   return {
-    completeLogs: Array.from(completeByKey.values()).map(v => v.log),
+    completeLogs: Array.from(completeByIdentity.values()).map(v => v.log),
     incompleteWritingLogs,
     incompleteWritingLogKeys,
   };
