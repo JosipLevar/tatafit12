@@ -850,9 +850,144 @@ export async function syncUserDataWithServer(profileId: ProfileId = 'joza'): Pro
 /**
  * Export full backup as JSON string for current profile
  */
+interface BackupStorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
+function isPlainBackupRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
+function isValidBackupDateKey(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^\\d{4}-\\d{2}-\\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+function isStringArray(value: unknown, maxItems = 10000): value is string[] {
+  return Array.isArray(value) &&
+    value.length <= maxItems &&
+    value.every(item => typeof item === 'string' && item.length > 0 && item.length <= 256);
+}
+
+function sanitizeBackupProgression(raw: unknown): UserProgression | null {
+  if (!isPlainBackupRecord(raw)) return null;
+  const requiredNumericRanges: Record<string, [number, number]> = {
+    calisthenicsLevel: [1, 10],
+    runningLevel: [1, 10],
+    runningDistanceKm: [0.1, 100],
+    cardioEngineLevel: [1, 10],
+    challengePushups: [0, 100000],
+    walkingStepsTarget: [0, 1000000],
+    coreChallengeReps: [0, 100000],
+    squatsChallengeReps: [0, 100000],
+    shadowBoxingLevel: [1, 5],
+    bjjFlowLevel: [1, 5],
+    animalFlowLevel: [1, 5],
+    backRehabCount: [0, 1000000],
+    totalWorkoutsCompleted: [0, 10000000],
+    skippedWorkoutsCount: [0, 10000000],
+    currentStreak: [0, 1000000],
+    bestStreak: [0, 1000000],
+    xp: [0, 1000000000],
+    spentXp: [0, 1000000000],
+    streakFreezes: [0, 100000],
+  };
+  for (const [key, [min, max]] of Object.entries(requiredNumericRanges)) {
+    const value = raw[key];
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) return null;
+  }
+  if (
+    !isStringArray(raw.unlockedBadges, 1000) ||
+    !isPlainBackupRecord(raw.preferences) ||
+    typeof raw.preferences.dadMode !== 'boolean' ||
+    typeof raw.preferences.soundEnabled !== 'boolean' ||
+    typeof raw.preferences.backInjuryAwareness !== 'boolean' ||
+    (raw.preferences.voiceCuesEnabled !== undefined && typeof raw.preferences.voiceCuesEnabled !== 'boolean') ||
+    (raw.preferences.activeTataMode !== undefined &&
+      !['standard', 'micro', 'full'].includes(String(raw.preferences.activeTataMode)))
+  ) return null;
+
+  const nullableDates = ['lastCompletedDate', 'lastSkippedDate'] as const;
+  for (const key of nullableDates) {
+    if (raw[key] !== null && !isValidBackupDateKey(raw[key])) return null;
+  }
+  const optionalNonNegative = ['restDaysCount', 'xpBaseline'] as const;
+  for (const key of optionalNonNegative) {
+    const value = raw[key];
+    if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) || value < 0)) return null;
+  }
+  if (raw.completionEventIds !== undefined && !isStringArray(raw.completionEventIds)) return null;
+  if (raw.xpLegacyLogKeys !== undefined && !isStringArray(raw.xpLegacyLogKeys)) return null;
+  if (raw.redeemedRewardIds !== undefined && !isStringArray(raw.redeemedRewardIds, 5000)) return null;
+  if (raw.xpLegacyCutoffDate !== undefined && !isValidBackupDateKey(raw.xpLegacyCutoffDate)) return null;
+  if (raw.xpMigratedAt !== undefined &&
+      (typeof raw.xpMigratedAt !== 'string' || !Number.isFinite(Date.parse(raw.xpMigratedAt)))) return null;
+  if (raw.xpLedger !== undefined) {
+    if (!isPlainBackupRecord(raw.xpLedger)) return null;
+    const entries = Object.entries(raw.xpLedger);
+    if (entries.length > 50000 || entries.some(([key, value]) =>
+      !key || key.length > 256 || typeof value !== 'number' || !Number.isFinite(value) || value < 0
+    )) return null;
+  }
+  if (raw.readinessHistory !== undefined && !isPlainBackupRecord(raw.readinessHistory)) return null;
+  if (raw.benchmarkHistory !== undefined && !Array.isArray(raw.benchmarkHistory)) return null;
+  if (raw.equipmentInventory !== undefined && !isStringArray(raw.equipmentInventory, 100)) return null;
+
+  return {
+    ...(raw as unknown as UserProgression),
+    equipmentInventory: normalizeUserEquipmentInventory(raw.equipmentInventory),
+    preferences: {
+      dadMode: raw.preferences.dadMode,
+      soundEnabled: raw.preferences.soundEnabled,
+      backInjuryAwareness: raw.preferences.backInjuryAwareness,
+      ...(raw.preferences.voiceCuesEnabled !== undefined
+        ? { voiceCuesEnabled: raw.preferences.voiceCuesEnabled }
+        : {}),
+      ...(raw.preferences.activeTataMode !== undefined
+        ? { activeTataMode: raw.preferences.activeTataMode as UserProgression['preferences']['activeTataMode'] }
+        : {}),
+    },
+  };
+}
+
+function sanitizeBackupTodayState(raw: unknown): TodayState | null {
+  if (!isPlainBackupRecord(raw) || !isValidBackupDateKey(raw.dateKey)) return null;
+  if (!isStringArray(raw.completedExerciseIds, 500) ||
+      (raw.skippedExerciseIds !== undefined && !isStringArray(raw.skippedExerciseIds, 500)) ||
+      !isPlainBackupRecord(raw.exerciseReps) ||
+      !isPlainBackupRecord(raw.exerciseReplacements ?? {})) return null;
+  const reps = Object.entries(raw.exerciseReps);
+  if (reps.length > 500 || reps.some(([id, value]) =>
+    !id || id.length > 120 || typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 100000
+  )) return null;
+  if (raw.workoutId !== undefined && raw.workoutId !== null &&
+      (typeof raw.workoutId !== 'string' || raw.workoutId.length > 256)) return null;
+  if (raw.sessionStartedAt !== undefined && raw.sessionStartedAt !== null &&
+      (typeof raw.sessionStartedAt !== 'string' || !Number.isFinite(Date.parse(raw.sessionStartedAt)))) return null;
+  if (raw.customWorkoutSwap !== undefined && raw.customWorkoutSwap !== null &&
+      typeof raw.customWorkoutSwap !== 'string') return null;
+  if (raw.customAiWorkout !== undefined && raw.customAiWorkout !== null &&
+      !isPlainBackupRecord(raw.customAiWorkout)) return null;
+  if (raw.warmupCompleted !== undefined && typeof raw.warmupCompleted !== 'boolean') return null;
+
+  return {
+    ...(raw as unknown as TodayState),
+    dateKey: raw.dateKey,
+    workoutId: (raw.workoutId as string | null | undefined) ?? null,
+    completedExerciseIds: [...raw.completedExerciseIds],
+    skippedExerciseIds: isStringArray(raw.skippedExerciseIds, 500) ? [...raw.skippedExerciseIds] : [],
+    exerciseReps: raw.exerciseReps as Record<string, number>,
+    exerciseSets: sanitizeExerciseSetsMap(raw.exerciseSets),
+    exerciseFeedback: sanitizeExerciseFeedbackMap(raw.exerciseFeedback),
+  };
+}
+
 export function exportBackupJSON(profileId: ProfileId = 'joza'): string {
   const data = {
-    version: 2,
+    version: 3,
     profileId,
     exportedAt: new Date().toISOString(),
     progression: loadProgression(profileId),
@@ -863,45 +998,103 @@ export function exportBackupJSON(profileId: ProfileId = 'joza'): string {
 }
 
 /**
- * Import backup from JSON string into current profile
+ * Imports a complete backup as one guarded local-storage transaction.
+ * If any write fails, all three target keys are restored to their previous raw values.
  */
 export function importBackupJSON(
   jsonStr: string,
-  profileId: ProfileId = 'joza'
+  profileId: ProfileId = 'joza',
+  storage: BackupStorageLike = localStorage
 ): { success: boolean; message: string } {
+  if (typeof jsonStr !== 'string' || jsonStr.length === 0 || jsonStr.length > 20_000_000) {
+    return { success: false, message: 'Sigurnosna kopija je prazna ili premašuje dopuštenu veličinu.' };
+  }
+
+  let data: Record<string, unknown>;
   try {
-    const data = JSON.parse(jsonStr);
-    if (
-      !data ||
-      typeof data !== 'object' ||
-      !data.progression ||
-      typeof data.progression !== 'object' ||
-      Array.isArray(data.progression) ||
-      !Array.isArray(data.workoutLogs)
-    ) {
+    const parsed: unknown = JSON.parse(jsonStr);
+    if (!isPlainBackupRecord(parsed)) {
       return { success: false, message: 'Neispravan format sigurnosne kopije.' };
     }
-
-    const sanitizedLogs = data.workoutLogs.map((raw: unknown) => sanitizeWorkoutLogForImport(raw));
-    if (sanitizedLogs.some((log: WorkoutLog | undefined) => !log)) {
-      return {
-        success: false,
-        message: 'Sigurnosna kopija sadrži neispravan zapis treninga. Nijedan podatak nije promijenjen.',
-      };
-    }
-
-    const keys = getProfileKeys(profileId);
-    localStorage.setItem(keys.PROGRESSION, JSON.stringify(data.progression));
-    localStorage.setItem(keys.LOGS, JSON.stringify(sanitizedLogs));
-    if (data.todayState && typeof data.todayState === 'object' && !Array.isArray(data.todayState)) {
-      localStorage.setItem(keys.DAY_EXERCISES_STATE, JSON.stringify(data.todayState));
-    }
-
-    triggerBackgroundServerSync(profileId);
-    return { success: true, message: 'Podaci su uspješno uvezeni i sinkronizirani!' };
-  } catch (err: any) {
-    return { success: false, message: 'Greška pri čitanju JSON-a: ' + (err.message || 'Neispravan format') };
+    data = parsed;
+  } catch {
+    return { success: false, message: 'JSON sigurnosne kopije nije moguće pročitati.' };
   }
+
+  if (
+    (data.version !== undefined && data.version !== 2 && data.version !== 3) ||
+    (data.profileId !== undefined && data.profileId !== profileId) ||
+    (data.exportedAt !== undefined &&
+      (typeof data.exportedAt !== 'string' || !Number.isFinite(Date.parse(data.exportedAt)))) ||
+    !Array.isArray(data.workoutLogs) ||
+    data.workoutLogs.length > 10000
+  ) {
+    return { success: false, message: 'Sigurnosna kopija ima nevažeću verziju, profil ili metapodatke.' };
+  }
+
+  const sanitizedProgression = sanitizeBackupProgression(data.progression);
+  if (!sanitizedProgression) {
+    return { success: false, message: 'Sigurnosna kopija sadrži neispravnu progresiju. Nijedan podatak nije promijenjen.' };
+  }
+
+  const sanitizedLogs = data.workoutLogs.map((raw: unknown) => sanitizeWorkoutLogForImport(raw));
+  if (sanitizedLogs.some((log: WorkoutLog | undefined) => !log)) {
+    return {
+      success: false,
+      message: 'Sigurnosna kopija sadrži neispravan zapis treninga. Nijedan podatak nije promijenjen.',
+    };
+  }
+
+  let sanitizedToday: TodayState | null = null;
+  if (data.todayState !== undefined && data.todayState !== null) {
+    sanitizedToday = sanitizeBackupTodayState(data.todayState);
+    if (!sanitizedToday) {
+      return { success: false, message: 'Sigurnosna kopija sadrži neispravno dnevno stanje. Nijedan podatak nije promijenjen.' };
+    }
+  }
+
+  const keys = getProfileKeys(profileId);
+  const targetKeys = [keys.PROGRESSION, keys.LOGS, keys.DAY_EXERCISES_STATE];
+  const previousValues = targetKeys.map(key => storage.getItem(key));
+  const nextValues = [
+    JSON.stringify(sanitizedProgression),
+    JSON.stringify(sanitizedLogs),
+    sanitizedToday ? JSON.stringify(sanitizedToday) : null,
+  ];
+
+  try {
+    for (let index = 0; index < targetKeys.length; index += 1) {
+      const nextValue = nextValues[index];
+      if (nextValue === null) storage.removeItem(targetKeys[index]);
+      else storage.setItem(targetKeys[index], nextValue);
+    }
+  } catch (writeError) {
+    let rollbackFailed = false;
+    for (let index = targetKeys.length - 1; index >= 0; index -= 1) {
+      try {
+        const previousValue = previousValues[index];
+        if (previousValue === null) storage.removeItem(targetKeys[index]);
+        else storage.setItem(targetKeys[index], previousValue);
+      } catch {
+        rollbackFailed = true;
+      }
+    }
+    return {
+      success: false,
+      message: rollbackFailed
+        ? 'Uvoz nije uspio, a automatski povrat prethodnih podataka nije u potpunosti uspio. Nemoj zatvarati aplikaciju; sačuvaj postojeću sigurnosnu kopiju i provjeri lokalne podatke.'
+        : 'Uvoz nije uspio. Prethodni podaci uspješno su vraćeni.',
+    };
+  }
+
+  if (typeof localStorage !== 'undefined' && storage === localStorage) {
+    try {
+      triggerBackgroundServerSync(profileId);
+    } catch {
+      // The local import is already committed; sync failure must not roll back valid local data.
+    }
+  }
+  return { success: true, message: 'Sigurnosna kopija uspješno je uvezena.' };
 }
 
 const NOV13_BACK_LOG: WorkoutLog = {
