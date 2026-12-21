@@ -16,6 +16,7 @@ import {
   getEffectiveBenchmarkTestQuality,
 } from './benchmarkProgression';
 import { projectPainEventsToLegacyPainRating } from './workoutExecution';
+import { getWorkoutLogIdentityKey } from './workoutLogIdentity';
 import {
   formatMicroCompletionStatusHr,
   deriveMicroCompletionStatus,
@@ -248,6 +249,8 @@ export interface WorkoutLogEditTarget {
   dateKey: string;
   workoutId: string;
   type: WorkoutType;
+  /** Immutable session identity; absent only for legacy logs. */
+  sessionId?: string;
 }
 
 export interface MainWorkoutSaveGuardOptions {
@@ -272,19 +275,14 @@ export interface BenchmarkSaveGuardOptions {
 }
 
 export function createWorkoutLogEditTarget(
-  log: Pick<WorkoutLog, 'dateKey' | 'workoutId' | 'type'>
+  log: Pick<WorkoutLog, 'dateKey' | 'workoutId' | 'type' | 'sessionId'>
 ): WorkoutLogEditTarget {
   return {
     dateKey: log.dateKey,
     workoutId: log.workoutId,
     type: log.type,
+    ...(log.sessionId ? { sessionId: log.sessionId } : {}),
   };
-}
-
-export function getWorkoutLogIdentityKey(
-  log: Pick<WorkoutLog, 'dateKey' | 'workoutId'>
-): string {
-  return `${log.dateKey}::${log.workoutId}`;
 }
 
 /**
@@ -301,8 +299,7 @@ export function resolveExistingLogForEditTarget(
   if (editTarget.type === 'benchmark') return undefined;
   return workoutLogs.find(
     l =>
-      l.dateKey === editTarget.dateKey &&
-      l.workoutId === editTarget.workoutId &&
+      getWorkoutLogIdentityKey(l) === getWorkoutLogIdentityKey(editTarget) &&
       l.type === editTarget.type &&
       l.type !== 'benchmark' &&
       !isStandaloneTataModeLog(l) &&
@@ -407,8 +404,7 @@ export function evaluateMainWorkoutSaveGuard(
 
     const matchedByIdentity = workoutLogs.find(
       l =>
-        l.dateKey === dateKey &&
-        l.workoutId === editTarget.workoutId &&
+        getWorkoutLogIdentityKey(l) === getWorkoutLogIdentityKey({ ...editTarget, dateKey }) &&
         !isStandaloneTataModeLog(l) &&
         l.status === 'completed'
     );
@@ -504,8 +500,7 @@ export function evaluateBenchmarkSaveGuard(
 
     const matchedBenchmark = workoutLogs.find(
       l =>
-        l.dateKey === dateKey &&
-        l.workoutId === editTarget.workoutId &&
+        getWorkoutLogIdentityKey(l) === getWorkoutLogIdentityKey({ ...editTarget, dateKey }) &&
         l.type === 'benchmark' &&
         l.status === 'completed'
     );
