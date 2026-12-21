@@ -14,7 +14,6 @@ export interface OverloadEvent {
 export interface LoadMonitorAnalysis {
   activeWatchEvents: OverloadEvent[];     // Skokovi volumena u zadnja 3 dana (24-72h prozor nadzora)
   recentOverloadEvents: OverloadEvent[];  // Svi skokovi u zadnjih 14 dana s eventualnim naknadnim reakcijama
-  aiLoadContext: string;                  // Sažetak za AI Trenera i AI Procjenu spremnosti
 }
 
 export function computePaceSecPerKm(distanceKm: number, durationSec: number): number | undefined {
@@ -55,7 +54,7 @@ function addDaysToDateKey(dateKey: string, offset: number): string {
 }
 
 /**
- * Formats a concise human/AI-readable metrics summary for a single workout log.
+ * Formats a concise human-readable metrics summary for a single workout log.
  */
 export function formatLogMetricsLine(log: WorkoutLog): string {
   const parts: string[] = [];
@@ -204,32 +203,8 @@ export function analyzeLoadAndJointReaction(
 
   const activeWatchEvents = recentOverloadEvents.filter(e => e.daysAgo >= 0 && e.daysAgo <= 3);
 
-  const aiLines: string[] = [];
-  if (activeWatchEvents.length > 0) {
-    aiLines.push('AKTIVNI 72-SATNI NADZOR POVEĆANOG VOLUMENA (provjeri stopala, desni kuk, donja leđa i DOMS!):');
-    activeWatchEvents.forEach(ev => {
-      const whenLabel = ev.daysAgo === 0 ? 'danas' : ev.daysAgo === 1 ? 'jučer' : `prije ${ev.daysAgo} dana`;
-      const reactText =
-        ev.followUpSignals.length > 0
-          ? ` | Zabilježene reakcije nakon toga: ${ev.followUpSignals.join('; ')}`
-          : ' | Zasad bez zabilježene negativne reakcije (ali prati idućih 24-48h!)';
-      aiLines.push(`- ${ev.dateKey} (${whenLabel}) — ${ev.workoutTitle}: ${ev.summary}${reactText}`);
-    });
-  }
-
-  const pastReactions = recentOverloadEvents.filter(e => e.daysAgo > 3 && e.hasNegativeReaction);
-  if (pastReactions.length > 0) {
-    aiLines.push('NEDAVNI OBRASCI NAKNADNIH REAKCIJA NAKON SKOKA VOLUMENA (zadnjih 14 dana):');
-    pastReactions.slice(0, 3).forEach(ev => {
-      aiLines.push(
-        `- ${ev.dateKey} ${ev.workoutTitle} (${ev.summary}) -> ${ev.followUpSignals.join('; ')}`
-      );
-    });
-  }
-
   return {
     activeWatchEvents,
     recentOverloadEvents,
-    aiLoadContext: aiLines.join('\n'),
   };
 }

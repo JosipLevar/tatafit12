@@ -458,12 +458,6 @@ export const DailyWorkoutCard: React.FC<DailyWorkoutCardProps> = ({
             <span className="text-slate-300 font-mono">{durationInfo.label}</span>
             <span className="text-slate-600" aria-hidden="true">·</span>
             <span className="text-slate-400">Nivo {workout.level}</span>
-            {workout.isCustomAiWorkout && (
-              <>
-                <span className="text-slate-600" aria-hidden="true">·</span>
-                <span className="text-amber-300 font-bold">AI Prilagođeno</span>
-              </>
-            )}
             {isVolumeReduced && (
               <>
                 <span className="text-slate-600" aria-hidden="true">·</span>

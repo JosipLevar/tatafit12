@@ -181,13 +181,6 @@ export interface ExerciseItem {
   metadata?: ExerciseMetadata; // TataFit 2.0 Phase 1 standardized classification & equipment metadata
 }
 
-export interface ExerciseReplacement {
-  originalExerciseId: string;
-  originalExerciseName: string;
-  replacementExercise: ExerciseItem;
-  reason: string;
-}
-
 export interface WorkoutSection {
   id: string;
   title: string;            // npr. "Runda 1 & 2", "Jutarnji hod"
@@ -232,7 +225,7 @@ export interface DailyWorkout {
   dadTip: string;           // Savjet za tate i organizaciju vremena
   progressionSummary?: string;     // Sažetak skaliranja prema zadnjem Benchmarku
   muscleGroups?: MuscleGroupKey[]; // Primarne mišićne skupine za pametnu rotaciju
-  isCustomAiWorkout?: boolean;     // True kad je trening skrojen izravno u AI Treneru
+  isCustomAiWorkout?: boolean;     // Legacy polje zadržano za kompatibilnost starijih zapisa
   // TataFit 2.0 Phase 3: Structured program metadata
   primaryGoalHr?: string;
   targetCategories?: BalanceCategory[];

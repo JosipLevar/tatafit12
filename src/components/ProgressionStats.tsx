@@ -123,7 +123,7 @@ export const ProgressionStats: React.FC<ProgressionStatsProps> = ({
               <span>72h Nadzor Opterećenja & Zglobova</span>
             </h3>
             <span className="text-[10px] font-bold uppercase tracking-wider text-sky-300">
-              AI Trener prati
+              Aktivni nadzor
             </span>
           </div>
 
@@ -225,7 +225,7 @@ export const ProgressionStats: React.FC<ProgressionStatsProps> = ({
               <span>Moja Oprema kod Kuće</span>
             </h3>
             <p className="text-xs text-slate-400 mt-0.5">
-              Zamjene vježbi i AI Trener koriste isključivo označenu opremu (+ zid, ručnik, kauč).
+              Zamjene vježbi i prilagodba treninga koriste isključivo označenu opremu (+ zid, ručnik, kauč).
             </p>
           </div>
           <span className="text-[11px] font-mono text-emerald-400 font-semibold">

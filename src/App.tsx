@@ -33,7 +33,6 @@ import { WorkoutCompletionModal, WorkoutCompletionExtras } from './components/Wo
 import { BadgesLocker } from './components/BadgesLocker';
 import { ProgressionStats } from './components/ProgressionStats';
 import { DadGuideModal } from './components/DadGuideModal';
-import { AiCoachBox } from './components/AiCoachBox';
 import { IntervalTimerModal } from './components/IntervalTimerModal';
 import { BackupSyncModal } from './components/BackupSyncModal';
 import { ReadinessModal } from './components/ReadinessModal';
@@ -53,7 +52,6 @@ import {
   WorkoutLog, 
   Badge, 
   WorkoutType, 
-  ExerciseReplacement,
   TataWorkoutMode,
   DailyReadiness,
   BenchmarkResult,
@@ -117,7 +115,6 @@ import {
   resolveConfirmedTodayBenchmarkValues,
   sanitizePushupRegressionCalibration,
 } from './utils/benchmarkProgression';
-import { analyzeLoadAndJointReaction } from './utils/loadMonitor';
 import {
   deriveMicroCompletionStatus,
   formatMicroCompletionStatusHr,
@@ -337,7 +334,6 @@ function TataFitDashboard({
   todayStateRef.current = todayState;
   const [activeTab, setActiveTab] = useState<NavTab>('daily');
   const [customWorkoutSwap, setCustomWorkoutSwap] = useState<WorkoutType | null>(todayState.customWorkoutSwap || null);
-  const [customAiWorkout, setCustomAiWorkout] = useState<DailyWorkout | null>(todayState.customAiWorkout || null);
   const [exerciseReplacements, setExerciseReplacements] = useState<Record<string, ExerciseItem>>(todayState.exerciseReplacements || {});
   const exerciseFeedback: Record<string, ExerciseExecutionFeedback> = todayState.exerciseFeedback || {};
   const [tataWorkoutMode, setTataWorkoutMode] = useState<TataWorkoutMode>(
@@ -484,7 +480,6 @@ function TataFitDashboard({
       setTodayState(merged.todayState);
       setExerciseReplacements(merged.todayState.exerciseReplacements || {});
       setCustomWorkoutSwap(merged.todayState.customWorkoutSwap || null);
-      setCustomAiWorkout(merged.todayState.customAiWorkout || null);
       if (merged.progression.preferences?.activeTataMode) {
         setTataWorkoutMode(merged.progression.preferences.activeTataMode);
       }
@@ -617,9 +612,6 @@ function TataFitDashboard({
           if (res.todayState.customWorkoutSwap) {
             setCustomWorkoutSwap(res.todayState.customWorkoutSwap);
           }
-          if (res.todayState.customAiWorkout) {
-            setCustomAiWorkout(res.todayState.customAiWorkout);
-          }
           if (res.progression.preferences?.activeTataMode) {
             setTataWorkoutMode(res.progression.preferences.activeTataMode);
           }
@@ -730,7 +722,6 @@ function TataFitDashboard({
         todayStateRef.current = freshState;
         setTodayState(freshState);
         setCustomWorkoutSwap(freshState.customWorkoutSwap || null);
-        setCustomAiWorkout(freshState.customAiWorkout || null);
         setExerciseReplacements(freshState.exerciseReplacements || {});
       }
     }, 10000);
@@ -809,16 +800,6 @@ function TataFitDashboard({
   // Base planned workout (before per-exercise swaps/replacements)
   const getPlannedBaseWorkout = (): DailyWorkout => {
     if (todayLog && todayLog.status === 'completed') {
-      if (customAiWorkout && customAiWorkout.id === todayLog.workoutId) {
-        return enforceBenchmarkPushupConstraintsOnWorkout(
-          {
-            ...customAiWorkout,
-            dateKey: currentDateStr,
-            title: todayLog.title || customAiWorkout.title,
-          },
-          activeBenchmarkScaling
-        );
-      }
       const db = getWorkoutDatabase(progression, workoutLogs, currentDateStr);
       const matched = db.find(w => w.id === todayLog.workoutId || w.type === todayLog.type) || generatedWorkout;
       return {
@@ -828,15 +809,6 @@ function TataFitDashboard({
         title: todayLog.title || matched.title,
         type: todayLog.type || matched.type,
       };
-    }
-    if (customAiWorkout) {
-      return enforceBenchmarkPushupConstraintsOnWorkout(
-        {
-          ...customAiWorkout,
-          dateKey: currentDateStr,
-        },
-        activeBenchmarkScaling
-      );
     }
     if (customWorkoutSwap) {
       const db = getWorkoutDatabase(progression, workoutLogs, currentDateStr);
@@ -868,7 +840,7 @@ function TataFitDashboard({
 
   const plannedBaseWorkout = getPlannedBaseWorkout();
 
-  // Allow dynamic AI Coach swap or completed workout display + apply per-exercise replacements
+  // Allow completed workout display + apply per-exercise manual replacements
   const getActiveWorkout = (baseWorkout: DailyWorkout): DailyWorkout => {
     if (Object.keys(exerciseReplacements).length > 0) {
       const resolveReplacement = (ex: ExerciseItem): ExerciseItem => {
@@ -892,31 +864,6 @@ function TataFitDashboard({
     }
 
     return baseWorkout;
-  };
-
-  const handleApplyExerciseReplacement = (replacement: ExerciseReplacement) => {
-    const safeReplacement = enforceBenchmarkPushupConstraintsOnExercise(
-      replacement.replacementExercise,
-      activeBenchmarkScaling
-    );
-    const updated = {
-      ...exerciseReplacements,
-      [replacement.originalExerciseId]: safeReplacement,
-    };
-    setExerciseReplacements(updated);
-    const base = todayStateRef.current;
-    const updatedState: TodayState = {
-      ...base,
-      dateKey: currentDateStr,
-      workoutId: plannedBaseWorkout.id,
-      completedExerciseIds: base.completedExerciseIds.filter(id => id !== replacement.originalExerciseId),
-      skippedExerciseIds: (base.skippedExerciseIds || []).filter(id => id !== replacement.originalExerciseId),
-      exerciseReplacements: updated,
-    };
-    todayStateRef.current = updatedState;
-    setTodayState(updatedState);
-    saveTodayState(updatedState, profileId);
-    scheduleCloudProfileSave(progression, updatedState);
   };
 
   const handleManualSwapExercise = (original: ExerciseItem, replacement: ExerciseItem) => {
@@ -977,7 +924,6 @@ function TataFitDashboard({
     const db = getWorkoutDatabase(progression, workoutLogs, currentDateStr);
     const targetSwapped = db.find(w => w.type === type);
     setCustomWorkoutSwap(type);
-    setCustomAiWorkout(null);
     setExerciseReplacements({});
     const updatedState: TodayState = {
       ...todayStateRef.current,
@@ -1000,42 +946,8 @@ function TataFitDashboard({
     scheduleCloudProfileSave(progression, updatedState);
   };
 
-  const handleApplyCustomAiWorkout = (workout: DailyWorkout) => {
-    const datedWorkout: DailyWorkout = enforceBenchmarkPushupConstraintsOnWorkout(
-      {
-        ...workout,
-        dateKey: currentDateStr,
-        isCustomAiWorkout: true,
-      },
-      activeBenchmarkScaling
-    );
-    setCustomAiWorkout(datedWorkout);
-    setCustomWorkoutSwap(null);
-    setExerciseReplacements({});
-    const updatedState: TodayState = {
-      ...todayStateRef.current,
-      dateKey: currentDateStr,
-      workoutId: datedWorkout.id,
-      completedExerciseIds: [],
-      skippedExerciseIds: [],
-      exerciseReps: {},
-      exerciseReplacements: {},
-      exerciseSets: {},
-      exerciseFeedback: {},
-      sessionStartedAt: null,
-      customWorkoutSwap: null,
-      customAiWorkout: datedWorkout,
-      warmupCompleted: false,
-    };
-    todayStateRef.current = updatedState;
-    setTodayState(updatedState);
-    saveTodayState(updatedState, profileId);
-    scheduleCloudProfileSave(progression, updatedState);
-  };
-
   const handleResetWorkoutSwap = () => {
     setCustomWorkoutSwap(null);
-    setCustomAiWorkout(null);
     setExerciseReplacements({});
     const updatedState: TodayState = {
       ...todayStateRef.current,
@@ -1239,7 +1151,6 @@ function TataFitDashboard({
     todayStateRef.current = freshTodayState;
     setTodayState(freshTodayState);
     setCustomWorkoutSwap(null);
-    setCustomAiWorkout(null);
     setExerciseReplacements({});
     saveTodayState(freshTodayState, profileId);
 
@@ -1917,11 +1828,6 @@ function TataFitDashboard({
 
   const badges = loadBadges(profileId);
   const unlockedBadgeCount = badges.filter(b => b.unlockedAt).length;
-  const loadAnalysis = analyzeLoadAndJointReaction(
-    workoutLogs,
-    progression.readinessHistory,
-    currentDateStr
-  );
 
   // Save standalone Tata Mode micro-session directly into WorkoutLog v2 + cloud sync
   // and reconcile XP Engine Lite + Challenges WITHOUT shifting the A/B/C/D strength queue.
@@ -2192,7 +2098,7 @@ function TataFitDashboard({
                   onChangeTataWorkoutMode={handleChangeTataMode}
                   todayReadiness={todayReadiness}
                   onToggleDadMode={handleToggleDadMode}
-                  customWorkoutSwap={customWorkoutSwap || (customAiWorkout ? customAiWorkout.type : null)}
+                  customWorkoutSwap={customWorkoutSwap}
                   onResetWorkoutSwap={handleResetWorkoutSwap}
                   isWarmupCompleted={Boolean(todayState.warmupCompleted)}
                   onSetWarmupCompleted={handleSetWarmupCompleted}
@@ -2212,7 +2118,7 @@ function TataFitDashboard({
                     <AdaptiveQueueCard
                       recommendation={dailyRecommendation}
                       activeWorkoutType={displayedWorkout.type}
-                      isSwappedByUser={Boolean(customWorkoutSwap || customAiWorkout)}
+                      isSwappedByUser={Boolean(customWorkoutSwap)}
                       isWorkoutAlreadyLogged={isCurrentWorkoutAlreadyLogged}
                       onSelectWorkoutType={handleApplyWorkoutSwap}
                       onResetToRecommended={handleResetWorkoutSwap}
@@ -2345,7 +2251,7 @@ function TataFitDashboard({
                     }
                     onLogRestDay={() => handleLogRestDay()}
                     onToggleDadMode={handleToggleDadMode}
-                    customWorkoutSwap={customWorkoutSwap || (customAiWorkout ? customAiWorkout.type : null)}
+                    customWorkoutSwap={customWorkoutSwap}
                     onResetWorkoutSwap={handleResetWorkoutSwap}
                     isWarmupCompleted={Boolean(todayState.warmupCompleted)}
                     onSetWarmupCompleted={handleSetWarmupCompleted}
@@ -2374,35 +2280,7 @@ function TataFitDashboard({
           />
         )}
 
-        {/* Tab 2: Dedicated AI Trener Chat */}
-        {activeTab === 'coach' && (
-          <AiCoachBox
-            profileId={profileId}
-            onApplyWorkoutSwap={handleApplyWorkoutSwap}
-            onApplyCustomAiWorkout={handleApplyCustomAiWorkout}
-            currentStreak={progression.currentStreak}
-            currentDateStr={currentDateStr}
-            currentWorkout={{
-              id: displayedWorkout.id,
-              title: displayedWorkout.title,
-              type: displayedWorkout.type,
-              exercises: displayedWorkout.exercises,
-            }}
-            todayReadiness={todayReadiness}
-            activeTataMode={tataWorkoutMode}
-            isDadMode={progression.preferences.dadMode}
-            recentWorkouts={workoutLogs.slice(0, 7)}
-            benchmarkSummary={activeBenchmarkScaling.aiPromptSummary}
-            benchmarkScale={activeBenchmarkScaling}
-            loadMonitorContext={loadAnalysis.aiLoadContext}
-            equipmentInventory={normalizeUserEquipmentInventory(progression.equipmentInventory)}
-            onApplyExerciseReplacement={handleApplyExerciseReplacement}
-            appliedReplacementIds={Object.keys(exerciseReplacements)}
-            onNavigateToDaily={() => setActiveTab('daily')}
-          />
-        )}
-
-        {/* Tab 3: Badges */}
+        {/* Tab: Badges */}
         {activeTab === 'badges' && (
           <BadgesLocker badges={badges} progression={progression} />
         )}
@@ -2588,7 +2466,6 @@ function TataFitDashboard({
           setTodayState(ts);
           setExerciseReplacements(ts.exerciseReplacements || {});
           setCustomWorkoutSwap(ts.customWorkoutSwap || null);
-          setCustomAiWorkout(ts.customAiWorkout || null);
           if (firebaseUser) {
             triggerManualCloudSync().catch(err => console.warn('Cloud restore sync warning:', err));
           }
@@ -2599,8 +2476,6 @@ function TataFitDashboard({
         isOpen={isReadinessModalOpen}
         onClose={handleCloseReadinessModal}
         currentReadiness={todayReadiness}
-        todayWorkoutTitle={displayedWorkout.title}
-        loadMonitorContext={loadAnalysis.aiLoadContext}
         isHealthProfile={isHealthProfile}
         onSave={handleSaveReadiness}
       />

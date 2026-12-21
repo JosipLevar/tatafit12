@@ -7,9 +7,6 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import {
-  buildAiCoachSystemInstruction,
-  buildAiReadinessSystemInstruction,
-  buildEquipmentRulesBlock,
   createApp,
   CreateAppOptions,
 } from '../server';
@@ -43,9 +40,18 @@ import {
 } from '../src/utils/localDataMigration';
 import {
   clearActiveProfileSession,
+  getCleanInitialProgression,
   getProfileToken,
   setActiveProfileSession,
 } from '../src/utils/storage';
+import {
+  buildDeterministicDailyReadiness,
+  calculateDeterministicReadinessAnalysis,
+  deriveBucketFromReadiness,
+} from '../src/components/ReadinessModal';
+import { BOTTOM_NAV_TAB_IDS } from '../src/components/BottomNav';
+import { getAdaptiveDailyPlan } from '../src/utils/dailyWorkoutGenerator';
+import { transformExerciseForMode } from '../src/utils/exerciseTarget';
 
 // Helper: start an ephemeral HTTP server around createApp(...)
 async function withTestServer(
@@ -82,16 +88,6 @@ function createMemoryStorage(): StorageLike & { store: Map<string, string> } {
       store.delete(key);
     },
   };
-}
-
-function makeMockAiClient(replyText: string) {
-  return {
-    chats: {
-      create: () => ({
-        sendMessage: async () => ({ text: replyText }),
-      }),
-    },
-  } as any;
 }
 
 const VERIFIED_USER_A: VerifiedFirebaseCaller = {
@@ -309,9 +305,11 @@ test('SlidingWindowRateLimiter and ProgressivePinLockout enforce strict windows 
 // 4. Production Mode End-to-End Security Tests (Fail-Closed + Firestore-Only)
 // ============================================================================
 
-test('Production mode: Firestore-only, JSON store never touched, 410 on legacy routes, Firebase-only auth on AI routes', async () => {
+test('Production mode: Firestore-only, JSON store never touched, 410 on legacy routes, 404 on removed AI routes, works without GEMINI_API_KEY', async () => {
   const tmp = makeTempDir();
   const jsonStorePath = path.join(tmp, 'user-data-store.json');
+  const prevGeminiKey = process.env.GEMINI_API_KEY;
+  delete process.env.GEMINI_API_KEY;
 
   try {
     await withTestServer(
@@ -321,10 +319,9 @@ test('Production mode: Firestore-only, JSON store never touched, 410 on legacy r
         userDataFilePath: jsonStorePath,
         firebaseIdTokenVerifier: makeFakeVerifier({ 'token-owner': VERIFIED_USER_A }),
         ownerAllowlist: { allowedEmails: [VERIFIED_USER_A.email] },
-        aiClientFactory: () => makeMockAiClient('Kratak siguran odgovor.'),
       },
       async baseUrl => {
-        // 1. /health returns 200 OK
+        // 1. /health returns 200 OK without GEMINI_API_KEY
         const healthRes = await fetch(`${baseUrl}/health`);
         assert.equal(healthRes.status, 200);
 
@@ -373,34 +370,15 @@ test('Production mode: Firestore-only, JSON store never touched, 410 on legacy r
         const refreshRes = await fetch(`${baseUrl}/api/profiles/refresh`, { method: 'POST' });
         assert.equal(refreshRes.status, 410);
 
-        // 5. Unauthenticated AI requests -> 401
+        // 5. Removed AI endpoints return 404 Not Found (unauthenticated & authenticated)
         const unauthCoach = await fetch(`${baseUrl}/api/ai-coach`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ userMessage: 'Bok' }),
         });
-        assert.equal(unauthCoach.status, 401);
+        assert.equal(unauthCoach.status, 404);
 
-        const unauthReadiness = await fetch(`${baseUrl}/api/ai-readiness`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ userMessage: 'Spavao 6h' }),
-        });
-        assert.equal(unauthReadiness.status, 401);
-
-        // 6. Invalid profileId on /api/ai-coach -> 400 (no silent fallback)
-        const badProfileCoach = await fetch(`${baseUrl}/api/ai-coach`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: 'Bearer token-owner',
-          },
-          body: JSON.stringify({ profileId: 'attacker', userMessage: 'Bok' }),
-        });
-        assert.equal(badProfileCoach.status, 400);
-
-        // 7. Authenticated owner on /api/ai-coach & /api/ai-readiness -> 200
-        const okCoach = await fetch(`${baseUrl}/api/ai-coach`, {
+        const authCoach = await fetch(`${baseUrl}/api/ai-coach`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -408,11 +386,16 @@ test('Production mode: Firestore-only, JSON store never touched, 410 on legacy r
           },
           body: JSON.stringify({ userMessage: 'Savjet za sklekove?' }),
         });
-        assert.equal(okCoach.status, 200);
-        const okCoachJson = await okCoach.json();
-        assert.equal(okCoachJson.advice, 'Kratak siguran odgovor.');
+        assert.equal(authCoach.status, 404);
 
-        const okReadiness = await fetch(`${baseUrl}/api/ai-readiness`, {
+        const unauthReadiness = await fetch(`${baseUrl}/api/ai-readiness`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ userMessage: 'Spavao 6h' }),
+        });
+        assert.equal(unauthReadiness.status, 404);
+
+        const authReadiness = await fetch(`${baseUrl}/api/ai-readiness`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -420,66 +403,53 @@ test('Production mode: Firestore-only, JSON store never touched, 410 on legacy r
           },
           body: JSON.stringify({ userMessage: 'Spavao sam 6h i osjećam se dobro.' }),
         });
-        assert.equal(okReadiness.status, 200);
+        assert.equal(authReadiness.status, 404);
 
-        // 8. Oversized payload (> 256 KB) -> 413
+        // 6. Oversized payload (> 256 KB) -> 413
         const bigPayload = 'x'.repeat(300 * 1024);
-        const tooBigRes = await fetch(`${baseUrl}/api/ai-coach`, {
+        const tooBigRes = await fetch(`${baseUrl}/api/profiles/logout`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             Authorization: 'Bearer token-owner',
           },
-          body: JSON.stringify({ userMessage: bigPayload }),
+          body: JSON.stringify({ padding: bigPayload }),
         });
         assert.equal(tooBigRes.status, 413);
 
-        // 9. Field bounds enforcement (> 2000 chars userMessage) -> 400
-        const longMsgRes = await fetch(`${baseUrl}/api/ai-coach`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: 'Bearer token-owner',
-          },
-          body: JSON.stringify({ userMessage: 'a'.repeat(2005) }),
-        });
-        assert.equal(longMsgRes.status, 400);
-
-        // 10. Non-owner verified user blocked by allowlist -> 403
-        // (tested in separate server below where token-other resolves to VERIFIED_USER_B)
-
-        // 11. JSON store file was NEVER created on disk in production
+        // 7. JSON store file was NEVER created on disk in production
         assert.equal(fs.existsSync(jsonStorePath), false);
       }
     );
   } finally {
+    if (prevGeminiKey !== undefined) {
+      process.env.GEMINI_API_KEY = prevGeminiKey;
+    }
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
 
-test('Production mode fails closed (503) when firebase-applet-config.json is missing/invalid', async () => {
+test('Production mode reports firebaseConfigured=false when firebase-applet-config.json is missing/invalid', async () => {
   const tmp = makeTempDir();
   try {
+    const missingPath = path.join(tmp, 'missing-config.json');
+    const created = createApp({
+      isProduction: true,
+      firebaseConfigPath: missingPath,
+    });
+    assert.equal(created.firebaseConfigStatus.valid, false);
+
     await withTestServer(
       {
         isProduction: true,
-        firebaseConfigPath: path.join(tmp, 'missing-config.json'),
-        aiClientFactory: () => makeMockAiClient('should not run'),
+        firebaseConfigPath: missingPath,
       },
       async baseUrl => {
-        const res = await fetch(`${baseUrl}/api/ai-coach`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: 'Bearer anything',
-          },
-          body: JSON.stringify({ userMessage: 'Test' }),
-        });
-        assert.equal(res.status, 503);
-
         const statusRes = await fetch(`${baseUrl}/api/profiles/status`);
+        assert.equal(statusRes.status, 200);
         const statusJson = await statusRes.json();
         assert.equal(statusJson.firebaseConfigured, false);
+        assert.equal(statusJson.devLocalPinEnabled, false);
       }
     );
   } finally {
@@ -487,54 +457,54 @@ test('Production mode fails closed (503) when firebase-applet-config.json is mis
   }
 });
 
-test('AI endpoints enforce allowlist 403 and per-user rate limit 429 with Retry-After', async () => {
-  await withTestServer(
-    {
-      isProduction: true,
-      firebaseIdTokenVerifier: makeFakeVerifier({
-        'token-a': VERIFIED_USER_A,
-        'token-b': VERIFIED_USER_B,
-      }),
-      ownerAllowlist: { allowedUids: [VERIFIED_USER_A.uid] },
-      aiClientFactory: () => makeMockAiClient('OK'),
-    },
-    async baseUrl => {
-      // Non-allowlisted Google user -> 403
-      const forbidden = await fetch(`${baseUrl}/api/ai-coach`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: 'Bearer token-b',
-        },
-        body: JSON.stringify({ userMessage: 'Bok' }),
-      });
-      assert.equal(forbidden.status, 403);
-
-      // Exhaust 20/10min per-subject AI rate limit -> 21st returns 429 + Retry-After
-      for (let i = 0; i < 20; i++) {
-        const r = await fetch(`${baseUrl}/api/ai-coach`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: 'Bearer token-a',
-          },
-          body: JSON.stringify({ userMessage: `Pitanje ${i}` }),
+test('Dev /api/user-data enforces allowlist 403 and removed AI routes return 404', async () => {
+  const tmp = makeTempDir();
+  const jsonStorePath = path.join(tmp, 'dev-allowlist.json');
+  try {
+    await withTestServer(
+      {
+        isProduction: false,
+        enableDevLocalStore: true,
+        userDataFilePath: jsonStorePath,
+        sessionSigningSecret: 'dev-allowlist-secret-0123456789ab',
+        firebaseIdTokenVerifier: makeFakeVerifier({
+          'token-a': VERIFIED_USER_A,
+          'token-b': VERIFIED_USER_B,
+        }),
+        ownerAllowlist: { allowedUids: [VERIFIED_USER_A.uid] },
+      },
+      async baseUrl => {
+        // Non-allowlisted Google user -> 403 on /api/user-data
+        const forbidden = await fetch(`${baseUrl}/api/user-data?profileId=joza`, {
+          headers: { Authorization: 'Bearer token-b' },
         });
-        assert.equal(r.status, 200, `Request ${i + 1} should succeed`);
-      }
+        assert.equal(forbidden.status, 403);
 
-      const limited = await fetch(`${baseUrl}/api/ai-coach`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: 'Bearer token-a',
-        },
-        body: JSON.stringify({ userMessage: 'Previše upita' }),
-      });
-      assert.equal(limited.status, 429);
-      assert.ok(Number(limited.headers.get('retry-after')) >= 1);
-    }
-  );
+        // Allowlisted Google user -> 200 on /api/user-data
+        const allowed = await fetch(`${baseUrl}/api/user-data?profileId=joza`, {
+          headers: { Authorization: 'Bearer token-a' },
+        });
+        assert.equal(allowed.status, 200);
+
+        // Removed AI routes -> 404 even in dev mode
+        const devCoach = await fetch(`${baseUrl}/api/ai-coach`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-a' },
+          body: JSON.stringify({ userMessage: 'Test' }),
+        });
+        assert.equal(devCoach.status, 404);
+
+        const devReadiness = await fetch(`${baseUrl}/api/ai-readiness`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-a' },
+          body: JSON.stringify({ userMessage: 'Test' }),
+        });
+        assert.equal(devReadiness.status, 404);
+      }
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 // ============================================================================
@@ -687,48 +657,179 @@ test('Development mode: no anonymous fallback, proof-of-ownership on set-pin, pr
 });
 
 // ============================================================================
-// 6. AI System Prompt Hygiene (Zero Hardcoded Personal/Medical/Family PII)
+// 6. Deterministic Readiness (No AI), Readiness-Driven Workout Generation & Navigation
 // ============================================================================
 
-test('AI system instructions contain zero hardcoded personal, medical, or family PII', () => {
-  const equipBlock = buildEquipmentRulesBlock(['yoga_mat', 'mini_parallettes']);
-  const coachPrompt = buildAiCoachSystemInstruction({
-    equipmentRulesBlock: equipBlock,
-    todayWorkoutTitle: 'Gornji dio',
-    todayWorkoutType: 'calisthenics',
-    activeTataMode: 'standard',
-    isDadMode: true,
-    readinessSummary: 'Zelena',
-    currentStreak: 3,
-    benchmarkContextLine: '- Benchmark ok',
-    exercisesSummary: '- Sklekovi',
-    recentLogsSummary: 'Nema',
-  });
-  const readinessPrompt = buildAiReadinessSystemInstruction({
-    todayWorkoutTitle: 'Gornji dio',
-  });
+test('Deterministic Readiness evaluates sleep, energy, joint pain, and DOMS across green/yellow/red zones without AI', () => {
+  // Green zone (full capacity): 7.5h+, good energy, calm joints, no soreness
+  const greenFull = buildDeterministicDailyReadiness(
+    {
+      sleepBucketId: 'over7_5',
+      energyLevel: 'good',
+      jointOrSpinePain: 'none',
+      muscleSoreness: 'none',
+    },
+    '2026-12-21',
+    '2026-12-21T08:00:00.000Z'
+  );
+  assert.equal(greenFull.level, 'green');
+  assert.equal(greenFull.recommendedMode, 'full');
+  assert.equal(greenFull.isVolumeReduced, false);
+  assert.equal(greenFull.volumeReductionPercentage, 0);
+  assert.equal(greenFull.sleepHours24h, 8);
+  assert.equal(greenFull.sleepQuality, 'good');
+  assert.equal(deriveBucketFromReadiness(greenFull), 'over7_5');
 
-  const combined = `${equipBlock}\n${coachPrompt}\n${readinessPrompt}`.toLowerCase();
-  const forbiddenTerms = [
-    'joža',
-    'jožin',
-    'jožu',
-    'spondiloartritis',
-    'biološkoj terapiji',
-    'novorođen',
-    'bolnice',
-    'suprugom',
-    'desnog kuka',
-    'desni kuk',
-  ];
+  // Green zone (standard capacity): 6-7.5h, average energy, calm joints
+  const greenStd = calculateDeterministicReadinessAnalysis({
+    sleepBucketId: '6to7_5',
+    energyLevel: 'average',
+    jointOrSpinePain: 'none',
+    muscleSoreness: 'none',
+  });
+  assert.equal(greenStd.level, 'green');
+  assert.equal(greenStd.recommendedMode, 'standard');
+  assert.equal(greenStd.isVolumeReduced, false);
 
-  for (const term of forbiddenTerms) {
-    assert.equal(
-      combined.includes(term),
-      false,
-      `Prompt must NOT contain hardcoded PII term: "${term}"`
-    );
-  }
+  // Yellow zone: 3-4.5h shift sleep + good energy -> standard -20%
+  const yellowShift = calculateDeterministicReadinessAnalysis({
+    sleepBucketId: '3to4_5',
+    energyLevel: 'good',
+    jointOrSpinePain: 'none',
+    muscleSoreness: 'none',
+  });
+  assert.equal(yellowShift.level, 'yellow');
+  assert.equal(yellowShift.recommendedMode, 'standard');
+  assert.equal(yellowShift.isVolumeReduced, true);
+  assert.equal(yellowShift.volumeReductionPercentage, 20);
+
+  // Yellow zone: moderate DOMS + tired -> micro -30%
+  const yellowDoms = calculateDeterministicReadinessAnalysis({
+    sleepBucketId: '6to7_5',
+    energyLevel: 'tired',
+    jointOrSpinePain: 'none',
+    muscleSoreness: 'moderate',
+  });
+  assert.equal(yellowDoms.level, 'yellow');
+  assert.equal(yellowDoms.recommendedMode, 'micro');
+  assert.equal(yellowDoms.isVolumeReduced, true);
+  assert.equal(yellowDoms.volumeReductionPercentage, 30);
+
+  // Red zone: moderate/severe joint pain -> micro -50%
+  const redPain = buildDeterministicDailyReadiness(
+    {
+      sleepBucketId: 'over7_5',
+      energyLevel: 'good',
+      jointOrSpinePain: 'moderate',
+      muscleSoreness: 'none',
+    },
+    '2026-12-21',
+    '2026-12-21T08:00:00.000Z'
+  );
+  assert.equal(redPain.level, 'red');
+  assert.equal(redPain.recommendedMode, 'micro');
+  assert.equal(redPain.isVolumeReduced, true);
+  assert.equal(redPain.volumeReductionPercentage, 50);
+  assert.equal(redPain.recommendedSplit, true);
+});
+
+test('Daily workout generation and volume scaling react deterministically to Readiness state without AI', () => {
+  const prog = getCleanInitialProgression();
+  const dateKey = '2026-12-21';
+
+  // Recent back routine completed 2 days ago so overdue back override does not mask readiness effect
+  const recentBackLog: any = {
+    dateKey: '2026-12-19',
+    workoutId: 'back_bulletproof_2026-12-19',
+    title: 'Kralježnica & Kukovi',
+    type: 'back_bulletproof',
+    status: 'completed',
+    completedAt: '2026-12-19T10:00:00.000Z',
+    painRating: 1,
+    difficulty: 'just_right',
+  };
+
+  const greenReadiness = buildDeterministicDailyReadiness(
+    {
+      sleepBucketId: 'over7_5',
+      energyLevel: 'good',
+      jointOrSpinePain: 'none',
+      muscleSoreness: 'none',
+    },
+    dateKey
+  );
+  const yellowReadiness = buildDeterministicDailyReadiness(
+    {
+      sleepBucketId: '3to4_5',
+      energyLevel: 'tired',
+      jointOrSpinePain: 'mild',
+      muscleSoreness: 'moderate',
+    },
+    dateKey
+  );
+  const redReadiness = buildDeterministicDailyReadiness(
+    {
+      sleepBucketId: 'under3',
+      energyLevel: 'exhausted',
+      jointOrSpinePain: 'severe',
+      muscleSoreness: 'none',
+    },
+    dateKey
+  );
+
+  const greenPlan = getAdaptiveDailyPlan(dateKey, prog, [recentBackLog], 'green', greenReadiness);
+  const yellowPlan = getAdaptiveDailyPlan(dateKey, prog, [recentBackLog], 'yellow', yellowReadiness);
+  const redPlan = getAdaptiveDailyPlan(dateKey, prog, [recentBackLog], 'red', redReadiness);
+
+  // Green -> full strength / primary plan; Red -> recovery/decompression override
+  assert.notEqual(greenPlan.workout.type, 'recovery_choice');
+  assert.equal(greenPlan.recommendation.volumeAdjustedForRecovery, false);
+  assert.equal(yellowPlan.recommendation.volumeAdjustedForRecovery, true);
+  assert.equal(redPlan.workout.type, 'recovery_choice');
+  assert.equal(redPlan.recommendation.recommendedMode, 'micro');
+
+  // Exercise volume scaling respects yellow readiness reduction (sets reduced + RIR cue) vs green
+  const sampleEx = {
+    id: 'test_ex',
+    name: 'Test',
+    croatianName: 'Test',
+    sets: 4,
+    reps: '10 ponavljanja',
+    targetCount: 10,
+    description: 'Test',
+    backFriendlyTip: 'Test',
+    targetMuscles: ['Trup'],
+  };
+  const greenTransformed = transformExerciseForMode(
+    sampleEx,
+    'standard',
+    Boolean(greenReadiness.isVolumeReduced)
+  );
+  const yellowTransformed = transformExerciseForMode(
+    sampleEx,
+    'standard',
+    Boolean(yellowReadiness.isVolumeReduced)
+  );
+  assert.equal(greenTransformed.sets, 4);
+  assert.ok(
+    yellowTransformed.sets < greenTransformed.sets,
+    'Yellow readiness volume reduction must reduce working sets'
+  );
+  assert.ok(yellowTransformed.reps.includes('RIR 2-3'));
+});
+
+test('Main BottomNav excludes AI Coach completely and preserves Danas, Izazovi, Bedževi, and Dnevnik', () => {
+  assert.deepEqual([...BOTTOM_NAV_TAB_IDS], ['daily', 'challenges', 'badges', 'history']);
+  assert.equal((BOTTOM_NAV_TAB_IDS as readonly string[]).includes('coach'), false);
+
+  const bottomNavSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/BottomNav.tsx'),
+    'utf8'
+  );
+  assert.equal(bottomNavSrc.includes('AI Trener'), false);
+  assert.equal(bottomNavSrc.includes("'coach'"), false);
+  assert.equal(fs.existsSync(path.resolve(process.cwd(), 'src/components/AiCoachBox.tsx')), false);
+  assert.equal(fs.existsSync(path.resolve(process.cwd(), 'src/utils/aiCoach.ts')), false);
 });
 
 // ============================================================================

@@ -546,7 +546,7 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
                 <div className="flex items-start gap-2 text-[11px] text-amber-200 bg-amber-500/10 border border-amber-500/30 rounded-xl px-3 py-2">
                   <AlertCircle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
                   <span>
-                    <strong>+{runDeltaPct}% iznad plana:</strong> AI Trener će idućih 72h pratiti stopala, desni kuk i donja leđa kako bi provjerio toleranciju na skok volumena.
+                    <strong>+{runDeltaPct}% iznad plana:</strong> Sustav nadzora opterećenja će idućih 72h pratiti stopala, kukove i donja leđa radi provjere tolerancije na skok volumena.
                   </span>
                 </div>
               )}
@@ -578,7 +578,7 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
               />
               {stepsDeltaPct !== undefined && stepsDeltaPct >= 25 && (
                 <p className="text-[11px] text-amber-300">
-                  +{stepsDeltaPct}% iznad plana — AI će idućih 72h obratiti pažnju na stopala i kuk.
+                  +{stepsDeltaPct}% iznad plana — 72h nadzor opterećenja pratit će eventualnu osjetljivost stopala i kukova.
                 </p>
               )}
             </div>
@@ -618,7 +618,7 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
               </div>
               {volumeVsPlan === 'exceeded' && (
                 <p className="text-[11px] text-sky-300/90">
-                  Zabilježen veći volumen — AI Trener će idućih 72h pratiti eventualnu upalu ili reakciju zglobova.
+                  Zabilježen veći volumen — 72h nadzor opterećenja pratit će eventualnu upalu ili reakciju zglobova.
                 </p>
               )}
 

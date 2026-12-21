@@ -78,7 +78,6 @@ import {
   buildTataModeSession,
   getTataModeSwapAlternatives,
 } from '../src/utils/tataModeEngine';
-import { sanitizeAiCoachResponseWithBenchmark } from '../src/utils/aiCoach';
 import { buildBenchmarkWorkoutLog } from '../src/utils/dailyActivityStatus';
 import {
   processBenchmarkCompletion,
@@ -5959,7 +5958,7 @@ describe('Benchmark 2.0 – S. Consolidated Finalization: Jedinstvena zaštita s
     }
   }
 
-  it('S1: SVI generatori (Phase 3 A/B/C/D, Daily Generator i nakon starijih viših logova, EMOM, Pyramid, Calisthenics, Challenge, Tata Mode, Alternatives, Equipment Adapt, AI Coach) poštuju Benchmark 2.0 ograničenja', () => {
+  it('S1: SVI generatori (Phase 3 A/B/C/D, Daily Generator i nakon starijih viših logova, EMOM, Pyramid, Calisthenics, Challenge, Tata Mode, Alternatives, Equipment Adapt) poštuju Benchmark 2.0 ograničenja', () => {
     const cal90: PushupRegressionCalibration = {
       variant: 'incline_pushup',
       heightPreset: 'counter_table',
@@ -6107,59 +6106,6 @@ describe('Benchmark 2.0 – S. Consolidated Finalization: Jedinstvena zaštita s
           }
         }
       }
-
-      // 8. AI Coach sanitizer (i customWorkout i exerciseReplacement s ručkama i 20 ponavljanja!)
-      const unsafeAiResponse = sanitizeAiCoachResponseWithBenchmark(
-        {
-          advice: 'Evo prilagođenog treninga',
-          customWorkout: {
-            ...upperWorkout,
-            title: 'AI Trening s dubokim sklekovima na ručkama',
-            exercises: [
-              {
-                id: 'ai_deep_pushups',
-                name: 'Duboki sklekovi na ručkama',
-                croatianName: 'Duboki sklekovi na ručkama (20 pon.)',
-                sets: 3,
-                reps: '20 ponavljanja na ručkama',
-                targetCount: 20,
-                description: 'Radi duboke sklekove na ručkama do otkaza.',
-                backFriendlyTip: 'Koristi mini parallettes ručke.',
-                targetMuscles: ['Prsa', 'Triceps'],
-              },
-            ],
-          },
-          exerciseReplacement: {
-            originalExerciseId: 'upper_deep_pushups_handles',
-            originalExerciseName: 'Sklekovi',
-            reason: 'Zamjena',
-            replacementExercise: {
-              id: 'ai_rep_pushup',
-              name: 'Sklekovi na ručkama',
-              croatianName: 'Sklekovi na ručkama (15 pon.)',
-              sets: 3,
-              reps: '15 ponavljanja na ručkama',
-              targetCount: 15,
-              description: 'Duboki sklekovi na ručkama.',
-              backFriendlyTip: 'Ručke.',
-              targetMuscles: ['Prsa'],
-            },
-          },
-        },
-        scale
-      );
-      assertSafePushupExercise(
-        unsafeAiResponse.customWorkout!.exercises[0],
-        sc.zone,
-        sc.maxPushups,
-        `${sc.label} / aiCustomWorkout`
-      );
-      assertSafePushupExercise(
-        unsafeAiResponse.exerciseReplacement!.replacementExercise,
-        sc.zone,
-        sc.maxPushups,
-        `${sc.label} / aiReplacement`
-      );
     }
   });
 

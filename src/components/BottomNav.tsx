@@ -1,7 +1,9 @@
 import React from 'react';
-import { Trophy, History, Sparkles, Bot, Target } from 'lucide-react';
+import { Trophy, History, Sparkles, Target } from 'lucide-react';
 
-export type NavTab = 'daily' | 'challenges' | 'coach' | 'badges' | 'history';
+export type NavTab = 'daily' | 'challenges' | 'badges' | 'history';
+
+export const BOTTOM_NAV_TAB_IDS: readonly NavTab[] = ['daily', 'challenges', 'badges', 'history'];
 
 interface BottomNavProps {
   activeTab: NavTab;
@@ -23,14 +25,13 @@ export const BottomNav: React.FC<BottomNavProps> = ({
   }[] = [
     { id: 'daily', label: 'Danas', icon: Sparkles },
     { id: 'challenges', label: 'Izazovi', icon: Target, count: activeChallengesCount },
-    { id: 'coach', label: 'AI Trener', icon: Bot },
     { id: 'badges', label: 'Bedževi', icon: Trophy },
     { id: 'history', label: 'Dnevnik', icon: History },
   ];
 
   return (
     <nav className="fixed bottom-0 left-0 right-0 z-40 bg-slate-950/95 backdrop-blur-md border-t border-slate-800/80 px-2 py-1.5 pb-safe">
-      <div className="max-w-lg mx-auto grid grid-cols-5 items-center h-14 gap-1">
+      <div className="max-w-lg mx-auto grid grid-cols-4 items-center h-14 gap-1">
         {tabs.map(tab => {
           const Icon = tab.icon;
           const isActive = activeTab === tab.id;

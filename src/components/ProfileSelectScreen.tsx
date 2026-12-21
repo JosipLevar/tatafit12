@@ -247,7 +247,7 @@ export const ProfileSelectScreen: React.FC<ProfileSelectScreenProps> = ({
                 </div>
                 <h2 className="text-lg font-extrabold text-white">Sigurna Cloud Prijava</h2>
                 <p className="text-xs text-slate-400 leading-relaxed">
-                  Prijavi se s Google računom za pristup svom profilu, Firestore bazi i AI Treneru.
+                  Prijavi se s Google računom za pristup svom profilu i Firestore bazi.
                   Tvoji podaci su vezani isključivo uz tvoj verificirani Google račun.
                 </p>
               </div>
