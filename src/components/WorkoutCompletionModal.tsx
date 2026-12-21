@@ -136,7 +136,6 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
   existingLog,
   plannedDistanceKm,
   plannedSteps,
-  initialChallengeReps,
   confirmedExercisesCount,
   skippedExercisesCount,
   unconfirmedExercisesCount,
@@ -269,7 +268,6 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
     isRepChallenge,
     plannedDistanceKm,
     plannedSteps,
-    initialChallengeReps,
   ]);
 
   if (!isOpen) return null;
