@@ -436,7 +436,8 @@ export function archiveAndClearActiveLocalCache(
     ];
     if (remainingKeys.some(key => storage.getItem(key) !== null)) return null;
   } catch {
-    // ignore
+    // The verified archive remains available; block cloud-only switching if active-key cleanup was incomplete.
+    return null;
   }
 
   return archiveKey;

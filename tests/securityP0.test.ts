@@ -947,7 +947,7 @@ test('Local migration inspection detects custom settings, equipment, XP ledger, 
   const storage = createMemoryStorage();
   const keys = getProfileStorageKeysForMigration('joza');
   const progression = getCleanInitialProgression();
-  progression.equipmentInventory = [...(progression.equipmentInventory || []), 'resistance_band'];
+  progression.equipmentInventory = [...(progression.equipmentInventory || []), 'heavy_band'];
   progression.preferences = { ...progression.preferences, soundEnabled: false };
   progression.xpLedger = { 'act:2026-12-20__workout': 25 };
   progression.redeemedRewardIds = ['reward_custom'];
