@@ -710,11 +710,25 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
                 <HeartPulse className="w-4 h-4 text-emerald-400" />
                 <span>Status leđa & zglobova (1-5)</span>
               </label>
-              {painRating !== undefined ? (
-                <span className={`text-xs font-bold ${painLabels[painRating].color}`}>{painRating}/5</span>
-              ) : (
-                <span className="text-[11px] text-slate-500">Nije odabrano</span>
-              )}
+              <div className="flex items-center gap-2">
+                {painRating !== undefined ? (
+                  <>
+                    <span className={`text-xs font-bold ${painLabels[painRating].color}`}>{painRating}/5</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPainRating(undefined);
+                        setSoreAreas([]);
+                      }}
+                      className="text-[10px] text-slate-500 hover:text-white"
+                    >
+                      Poništi
+                    </button>
+                  </>
+                ) : (
+                  <span className="text-[11px] text-slate-500">Nije odabrano</span>
+                )}
+              </div>
             </div>
 
             <div className="flex items-center gap-2 mb-1.5">
