@@ -670,7 +670,7 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
             </div>
           </div>
 
-          {/* Compact Session RPE Scale (5-10, strictly optional — never pre-selected) */}
+          {/* Compact Session RPE Scale (1-10, strictly optional — never pre-selected) */}
           <div>
             <div className="flex items-center justify-between mb-1.5">
               <label className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
