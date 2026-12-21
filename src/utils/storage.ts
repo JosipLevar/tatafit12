@@ -259,7 +259,8 @@ export function setCloudPrimaryActive(active: boolean): void {
 }
 
 export function triggerBackgroundServerSync(profileId: ProfileId = 'joza') {
-  if (typeof window === 'undefined' || cloudPrimaryActive || serverLocalStoreDisabled) return;
+  if (typeof window === 'undefined' || cloudPrimaryActive || serverLocalStoreDisabled ||
+      !recoverPendingBackupImport(profileId)) return;
   if (syncTimeout) clearTimeout(syncTimeout);
   syncTimeout = setTimeout(() => {
     try {
@@ -354,6 +355,9 @@ export function migrateLocalProfileXpLite(profileId: ProfileId = 'joza'): {
   workoutLogs: WorkoutLog[];
   migrated: boolean;
 } {
+  if (!recoverPendingBackupImport(profileId)) {
+    return { progression: getDefaultProgression(profileId), workoutLogs: [], migrated: false };
+  }
   const progression = loadProgression(profileId);
   const workoutLogs = loadWorkoutLogs(profileId);
 
@@ -386,6 +390,7 @@ export function loadWorkoutLogs(profileId: ProfileId = 'joza'): WorkoutLog[] {
 }
 
 export function saveWorkoutLog(log: WorkoutLog, profileId: ProfileId = 'joza'): WorkoutLog[] {
+  if (!recoverPendingBackupImport(profileId)) return [];
   const currentLogs = loadWorkoutLogs(profileId);
   const incomingSessionId = resolveAnyStoredWorkoutSessionId(log.sessionId)?.sessionId;
 
@@ -641,9 +646,18 @@ export async function syncUserDataWithServer(profileId: ProfileId = 'joza'): Pro
   synced: boolean;
   authInvalid?: boolean;
 }> {
+  const recoveryOk = recoverPendingBackupImport(profileId);
   const localProgression = loadProgression(profileId);
   const localLogs = loadWorkoutLogs(profileId);
   const localToday = loadTodayState(getZagrebDateString(), profileId);
+  if (!recoveryOk) {
+    return {
+      progression: localProgression,
+      workoutLogs: localLogs,
+      todayState: localToday,
+      synced: false,
+    };
+  }
   if (serverLocalStoreDisabled) {
     return {
       progression: localProgression,
