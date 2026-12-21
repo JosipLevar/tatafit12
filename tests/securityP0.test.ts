@@ -87,6 +87,12 @@ function createMemoryStorage(): StorageLike & { store: Map<string, string> } {
     removeItem(key: string) {
       store.delete(key);
     },
+    get length() {
+      return store.size;
+    },
+    key(index: number) {
+      return Array.from(store.keys())[index] ?? null;
+    },
   };
 }
 
@@ -935,6 +941,37 @@ test('Google UID isolation: fresh browser -> no_local_data; unbound local -> exp
   assert.equal(storage.getItem(keys.PROGRESSION), null);
   assert.equal(storage.getItem(BOUND_OWNER_STORAGE_KEY), null);
   assert.equal(inspectLocalProfileData('joza', storage).hasAnyLocalData, false);
+});
+
+test('Local migration inspection detects custom settings, equipment, XP ledger, and legacy per-date feedback', () => {
+  const storage = createMemoryStorage();
+  const keys = getProfileStorageKeysForMigration('joza');
+  const progression = getCleanInitialProgression();
+  progression.equipmentInventory = [...(progression.equipmentInventory || []), 'resistance_band'];
+  progression.preferences = { ...progression.preferences, soundEnabled: false };
+  progression.xpLedger = { 'act:2026-12-20__workout': 25 };
+  progression.redeemedRewardIds = ['reward_custom'];
+  storage.setItem(keys.PROGRESSION, JSON.stringify(progression));
+  storage.setItem('tatafit_joza_ex_feedback_2026-12-20', JSON.stringify({ pushup_standard: { painRating: 2 } }));
+
+  const inspection = inspectLocalProfileData('joza', storage);
+  assert.equal(inspection.hasAnyLocalData, true);
+  assert.equal(inspection.legacyFeedbackRecordsCount, 1);
+
+  const evaluation = evaluateLocalMigrationState('joza', { uid: 'uid_new', email: 'new@example.com' }, storage);
+  assert.equal(evaluation.decision, 'needs_confirmation_unbound');
+
+  const backupKey = createPreMigrationLocalBackup('joza', 'custom_settings', storage);
+  assert.ok(backupKey);
+  const backup = JSON.parse(storage.getItem(backupKey!)!);
+  assert.equal(backup.legacyFeedbackEntries.length, 1);
+  assert.equal(backup.legacyFeedbackEntries[0].key, 'tatafit_joza_ex_feedback_2026-12-20');
+
+  const archiveKey = archiveAndClearActiveLocalCache('joza', 'custom_settings', storage);
+  assert.ok(archiveKey);
+  const archive = JSON.parse(storage.getItem(archiveKey!)!);
+  assert.equal(archive.legacyFeedbackEntries.length, 1);
+  assert.equal(storage.getItem('tatafit_joza_ex_feedback_2026-12-20'), null);
 });
 
 test('archiveAndClearActiveLocalCache preserves legacy-only data, keeps both sources without overwrite, and aborts delete on archive failure', () => {
