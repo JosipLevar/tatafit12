@@ -16,6 +16,7 @@ import {
   getEffectiveBenchmarkTestQuality,
 } from './benchmarkProgression';
 import { projectPainEventsToLegacyPainRating } from './workoutExecution';
+import { generateWorkoutSessionId } from './workoutLogSanitizer';
 import { getCanonicalWorkoutLogIdentity } from './workoutLogSanitizer';
 import {
   formatMicroCompletionStatusHr,
@@ -668,6 +669,7 @@ export function buildBenchmarkWorkoutLog(params: {
     } = existingBenchmarkLog;
     return {
       ...restExisting,
+      sessionId: existingBenchmarkLog.sessionId || generateWorkoutSessionId(dateKey, stableWorkoutId),
       schemaVersion: 2,
       dateKey,
       workoutId: stableWorkoutId,
@@ -690,6 +692,7 @@ export function buildBenchmarkWorkoutLog(params: {
   }
 
   return {
+    sessionId: generateWorkoutSessionId(dateKey, stableWorkoutId),
     schemaVersion: 2,
     dateKey,
     workoutId: stableWorkoutId,
