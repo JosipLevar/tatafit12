@@ -10,6 +10,11 @@ import {
   ProfileId,
 } from '../types/workout';
 import { formatLogMetricsLine } from './loadMonitor';
+import {
+  BenchmarkScaling,
+  enforceBenchmarkPushupConstraintsOnExercise,
+  enforceBenchmarkPushupConstraintsOnWorkout,
+} from './benchmarkProgression';
 
 export interface AiChatMessage {
   id: string;
@@ -38,6 +43,7 @@ export interface AiCoachContext {
   isDadMode?: boolean;
   recentWorkouts?: WorkoutLog[];
   benchmarkSummary?: string;
+  benchmarkScale?: BenchmarkScaling;
   loadMonitorContext?: string;
   equipmentInventory?: EquipmentId[];
 }
@@ -49,6 +55,42 @@ export interface AiCoachResponse {
   customWorkout?: DailyWorkout;
   readinessRecommendation?: DailyReadiness;
   error?: string;
+}
+
+/**
+ * Enforces Benchmark 2.0 push-up constraints on AI Coach outputs so AI-generated custom
+ * workouts and exercise replacements can NEVER bypass low-zone (1–4 / 5–10) safety rules.
+ */
+export function sanitizeAiCoachResponseWithBenchmark(
+  response: AiCoachResponse,
+  benchmarkScale?: BenchmarkScaling
+): AiCoachResponse {
+  if (
+    !benchmarkScale ||
+    (benchmarkScale.pushupSubZone !== 'low_incline' && benchmarkScale.pushupSubZone !== 'low_floor')
+  ) {
+    return response;
+  }
+
+  const sanitizedCustomWorkout = response.customWorkout
+    ? enforceBenchmarkPushupConstraintsOnWorkout(response.customWorkout, benchmarkScale)
+    : undefined;
+
+  const sanitizedReplacement: ExerciseReplacement | undefined = response.exerciseReplacement
+    ? {
+        ...response.exerciseReplacement,
+        replacementExercise: enforceBenchmarkPushupConstraintsOnExercise(
+          response.exerciseReplacement.replacementExercise,
+          benchmarkScale
+        ),
+      }
+    : undefined;
+
+  return {
+    ...response,
+    ...(sanitizedCustomWorkout ? { customWorkout: sanitizedCustomWorkout } : {}),
+    ...(sanitizedReplacement ? { exerciseReplacement: sanitizedReplacement } : {}),
+  };
 }
 
 export interface AiReadinessMessage {
@@ -123,13 +165,16 @@ export async function sendAiCoachChatMessage(
       };
     }
 
-    return {
-      advice: data.advice || 'Nisam dobio jasan odgovor, pokušaj ponovno.',
-      recommendedWorkoutType: data.recommendedWorkoutType as WorkoutType | undefined,
-      exerciseReplacement: data.exerciseReplacement as ExerciseReplacement | undefined,
-      customWorkout: data.customWorkout as DailyWorkout | undefined,
-      readinessRecommendation: data.readinessRecommendation as DailyReadiness | undefined,
-    };
+    return sanitizeAiCoachResponseWithBenchmark(
+      {
+        advice: data.advice || 'Nisam dobio jasan odgovor, pokušaj ponovno.',
+        recommendedWorkoutType: data.recommendedWorkoutType as WorkoutType | undefined,
+        exerciseReplacement: data.exerciseReplacement as ExerciseReplacement | undefined,
+        customWorkout: data.customWorkout as DailyWorkout | undefined,
+        readinessRecommendation: data.readinessRecommendation as DailyReadiness | undefined,
+      },
+      context.benchmarkScale
+    );
   } catch (e: any) {
     console.warn('Network error calling /api/ai-coach:', e);
     if (e?.name === 'AbortError') {

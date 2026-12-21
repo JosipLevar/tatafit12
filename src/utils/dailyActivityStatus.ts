@@ -681,7 +681,11 @@ export function buildBenchmarkWorkoutLog(params: {
       durationMinutes:
         typeof durationMinutes === 'number' && Number.isFinite(durationMinutes) && durationMinutes >= 0
           ? Math.round(durationMinutes)
-          : 0,
+          : typeof existingBenchmarkLog.durationMinutes === 'number' &&
+              Number.isFinite(existingBenchmarkLog.durationMinutes) &&
+              existingBenchmarkLog.durationMinutes >= 0
+            ? Math.round(existingBenchmarkLog.durationMinutes)
+            : 0,
       userNotes: summaryNotes,
       completedExerciseIds,
       ...(skippedExerciseIds.length > 0 ? { skippedExerciseIds } : { skippedExerciseIds: [] }),

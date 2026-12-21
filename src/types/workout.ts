@@ -472,7 +472,12 @@ export type BenchmarkStopReason =
   | 'other';
 
 export interface BenchmarkTestAssessment {
-  quality: BenchmarkTestQuality;
+  /**
+   * Per-test quality assessment.
+   * `'legacy_unverified'` is preserved ONLY for untouched pre-2.0 tests when a legacy
+   * benchmark record is partially confirmed/edited; it is NEVER treated as `'valid'`.
+   */
+  quality: BenchmarkEffectiveQuality;
   stopReason?: BenchmarkStopReason;
   note?: string;
   painEvent?: ExercisePainEvent;

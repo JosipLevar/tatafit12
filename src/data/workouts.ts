@@ -10,7 +10,12 @@ import {
   WorkoutType,
   WorkoutWarmup,
 } from '../types/workout';
-import { computeBenchmarkScaling } from '../utils/benchmarkProgression';
+import {
+  BenchmarkScaling,
+  computeBenchmarkScaling,
+  enforceBenchmarkPushupConstraintsOnExercise,
+  enforceBenchmarkPushupConstraintsOnWorkout,
+} from '../utils/benchmarkProgression';
 import {
   DEFAULT_USER_EQUIPMENT,
   enrichExerciseWithMetadata,
@@ -1862,7 +1867,9 @@ export function getWorkoutDatabase(
     }),
   ];
 
-  return rawWorkouts.map(enrichWorkoutWithMetadata);
+  return rawWorkouts.map(w =>
+    enrichWorkoutWithMetadata(enforceBenchmarkPushupConstraintsOnWorkout(w, scale))
+  );
 }
 
 type MuscleCategory =
@@ -2628,7 +2635,8 @@ const ALTERNATIVE_EXERCISE_POOL: PoolExerciseTemplate[] = [
 export function getExerciseAlternatives(
   exercise: ExerciseItem,
   existingExercises: ExerciseItem[] = [],
-  ownedEquipment: EquipmentId[] = DEFAULT_USER_EQUIPMENT
+  ownedEquipment: EquipmentId[] = DEFAULT_USER_EQUIPMENT,
+  benchmarkScale?: BenchmarkScaling
 ): ExerciseItem[] {
   const category = detectMuscleCategory(exercise);
   const usedFamilies = new Set<string>([
@@ -2637,7 +2645,10 @@ export function getExerciseAlternatives(
   ]);
 
   const buildIfCompatible = (item: PoolExerciseTemplate): ExerciseItem | null => {
-    const built = enrichExerciseWithMetadata(item.build(exercise));
+    const rawBuilt = enrichExerciseWithMetadata(item.build(exercise));
+    const built = benchmarkScale
+      ? enforceBenchmarkPushupConstraintsOnExercise(rawBuilt, benchmarkScale)
+      : rawBuilt;
     if (!isExerciseCompatibleWithEquipment(built, ownedEquipment)) {
       return null;
     }

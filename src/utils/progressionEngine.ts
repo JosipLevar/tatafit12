@@ -1,11 +1,12 @@
 import { BenchmarkResult, TataWorkoutMode, UserProgression, WorkoutLog, WorkoutMetrics, WorkoutType } from '../types/workout';
 import {
   areAllBenchmarkTestsValid,
+  getBenchmarkForDate,
   sanitizeBenchmarkResult,
   sortBenchmarkHistory,
 } from './benchmarkProgression';
 import { getZagrebDateString } from './dateUtils';
-import { applyXpReconciliation, getWorkoutLogKey } from './xpEngine';
+import { applyXpReconciliation, getActivityXpEventId, getWorkoutLogKey } from './xpEngine';
 
 export interface CompletionResult {
   updatedProgression: UserProgression;
@@ -244,7 +245,15 @@ export function processWorkoutCompletion(
   checkAndUnlock('badge_streak_7', updated.currentStreak >= 7);
   checkAndUnlock('badge_streak_30', updated.currentStreak >= 30);
   checkAndUnlock('badge_plank_centurion', hasPlank);
-  checkAndUnlock('badge_benchmark_champion', workoutType === 'benchmark');
+  const matchingBenchmarkForDate =
+    workoutType === 'benchmark'
+      ? getBenchmarkForDate(updated.benchmarkHistory, effectiveDateStr)
+      : null;
+  checkAndUnlock(
+    'badge_benchmark_champion',
+    workoutType === 'benchmark' &&
+      Boolean(matchingBenchmarkForDate && areAllBenchmarkTestsValid(matchingBenchmarkForDate))
+  );
 
   return {
     updatedProgression: updated,
@@ -452,16 +461,29 @@ export function processBenchmarkCompletion(
   const newlyUnlockedBadges: string[] = [];
   const updatedBase: UserProgression = JSON.parse(JSON.stringify(currentProgression));
 
+  const benchmarkLogKey = getWorkoutLogKey({
+    dateKey: effectiveDateStr,
+    workoutId: benchmarkLog.workoutId,
+  });
+  const benchmarkEventId = getActivityXpEventId({
+    dateKey: effectiveDateStr,
+    workoutId: benchmarkLog.workoutId,
+  });
+  const wasAlreadyCountedInLedger = Boolean(
+    currentProgression.xpLedger?.[benchmarkEventId] !== undefined ||
+      currentProgression.xpLegacyLogKeys?.includes(benchmarkLogKey)
+  );
+
   const { updatedProgression: updated, xpDelta: xpGained } = applyXpReconciliation(
     updatedBase,
     allLogs,
     {
-      excludeLogKeysFromLegacyBaseline: [
-        getWorkoutLogKey({ dateKey: effectiveDateStr, workoutId: benchmarkLog.workoutId }),
-      ],
+      excludeLogKeysFromLegacyBaseline: [benchmarkLogKey],
     }
   );
-  updated.totalWorkoutsCompleted += 1;
+  if (!wasAlreadyCountedInLedger) {
+    updated.totalWorkoutsCompleted += 1;
+  }
 
   // Identična streak logika kao za redovnu trening aktivnost
   const lastDate = updated.lastCompletedDate;

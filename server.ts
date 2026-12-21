@@ -76,7 +76,10 @@ const TOGGLEABLE_EQUIPMENT_LABELS: Record<string, string> = {
   bench: 'klupa za vježbanje (bench)',
 };
 
-function buildEquipmentRulesBlock(rawInventory?: unknown): string {
+function buildEquipmentRulesBlock(
+  rawInventory?: unknown,
+  benchmarkSummary?: string
+): string {
   const validKeys = Object.keys(TOGGLEABLE_EQUIPMENT_LABELS);
   const ownedList = Array.isArray(rawInventory)
     ? Array.from(new Set(rawInventory.filter((id): id is string => typeof id === 'string' && validKeys.includes(id))))
@@ -97,6 +100,11 @@ function buildEquipmentRulesBlock(rawInventory?: unknown): string {
 
   const hasOpenBand = ownedSet.has('light_open_band') || ownedSet.has('medium_heavy_band');
   const hasPullupBar = ownedSet.has('pullup_bar') || ownedSet.has('gym_rings');
+  const summaryLower = typeof benchmarkSummary === 'string' ? benchmarkSummary.toLowerCase() : '';
+  const isLowInclineZone = summaryLower.includes('povišeni sklekovi');
+  const isLowFloorZone = summaryLower.includes('bez dubokih ručki');
+  const allowHandlesForPushups =
+    ownedSet.has('mini_parallettes') && !isLowInclineZone && !isLowFloorZone;
 
   const pullingNote = hasPullupBar
     ? '- Za povlačenje/leđa možeš koristiti dostupnu šipku/karike, elastičnu traku (ako je posjeduje) i bodyweight varijante.'
@@ -104,12 +112,18 @@ function buildEquipmentRulesBlock(rawInventory?: unknown): string {
     ? '- Za povlačenje/leđa/biceps koristi otvorenu elastičnu traku (sjedeće veslanje oko stopala, band face pull, band pull-apart, overhead pull-apart, pregib bicepsa s trakom) te podno/izometrijsko povlačenje ručnikom i vježbe za kontrolu lopatica (Y-T-W, wall angels). Napomena: otvorena traka malog otpora NIJE zatvorena mini-traka (ne predlaži zatvorene loop trake oko koljena) i razlikuj kontrolu lopatica od pravog povlačenja.'
     : '- Za biceps/leđa/povlačenje bez trake i šipke koristi: izometrijsko povlačenje ručnika (towel bicep curl / towel pull-apart), podno veslanje laktovima (prone floor elbow pull) i kontrolu lopatica (Y-T-W, wall angels).';
 
+  const pushupRuleNote = isLowInclineZone
+    ? '- STROGO BENCHMARK PRAVILO ZA SKLEKOVE (ZONA 1–4): ZABRANJENI su duboki sklekovi na ručkama i standardni sklekovi na podu! Predlaži isključivo povišene sklekove prema aktivnoj kalibraciji (ili privremeni volumen 3×5 ako još nije kalibrirano).'
+    : isLowFloorZone
+    ? '- STROGO BENCHMARK PRAVILO ZA SKLEKOVE (ZONA 5–10): ZABRANJENI su duboki sklekovi na ručkama! Predlaži isključivo standardne sklekove na podu s brojem ponavljanja strogo ispod izmjerenog maksimuma.'
+    : `- Za prsa/ramena/triceps koristi dostupnu opremu (npr. ${allowHandlesForPushups ? 'duboke sklekove na ručkama, ' : ''}uske/dijamantne sklekove, pike sklekove, dipseve na rubu kauča${ownedSet.has('yoga_blocks') ? ', izometrijsko stiskanje yoga bloka' : ''} i sl.).`;
+
   return `OPREMA KOJU JOŽA IMA (STROGO PRAVILO — NIKAD NE KRŠI!):
 - Joža trenira kod kuće isključivo sa sljedećom opremom: ${ownedLabels.join(', ')}.
 - OPREMA KOJU JOŽA NEMA (ZABRANJENO PREDLAGATI!): ${unownedLabels.length > 0 ? unownedLabels.join(', ') : 'nema zabranjene osnovne kućne opreme'}.
 - NIKADA ne predlaži vježbe koje traže opremu s popisa zabranjene opreme!
 ${pullingNote}
-- Za prsa/ramena/triceps koristi dostupnu opremu (npr. ${ownedSet.has('mini_parallettes') ? 'duboke sklekove na ručkama, ' : ''}uske/dijamantne sklekove, pike sklekove, dipseve na rubu kauča${ownedSet.has('yoga_blocks') ? ', izometrijsko stiskanje yoga bloka' : ''} i sl.).`;
+${pushupRuleNote}`;
 }
 
 function getDefaultProgressionForProfile(_profileId: ProfileId = 'joza') {
@@ -410,7 +424,10 @@ app.post('/api/ai-coach', async (req, res) => {
     const resolvedEquipmentInventory = Array.isArray(equipmentInventory)
       ? equipmentInventory
       : store.profiles[safeProfileKey]?.progression?.equipmentInventory;
-    const equipmentRulesBlock = buildEquipmentRulesBlock(resolvedEquipmentInventory);
+    const equipmentRulesBlock = buildEquipmentRulesBlock(
+      resolvedEquipmentInventory,
+      typeof benchmarkSummary === 'string' ? benchmarkSummary : undefined
+    );
 
     const benchmarkContextLine = benchmarkSummary
       ? `- Benchmark skaliranje i trenutna snaga: ${benchmarkSummary}`
@@ -705,7 +722,7 @@ PRAVILA KOMUNIKACIJE (IZNIMNO VAŽNO):
         progressionSummary: 'AI prilagodba prema tvom Benchmarku, umoru i opremi bez utega',
         exercises: sanitizedExercises,
         description: String(p.description || 'Prilagođeni trening složen izravno u razgovoru s AI Trenerom.').slice(0, 500),
-        dadTip: String(p.dadTip || 'Odradi vlastitim tempom, bez opreme osim ručki, ručnika i strunjače.').slice(0, 260),
+        dadTip: String(p.dadTip || 'Odradi vlastitim tempom, kontrolirano i u skladu sa svojom spremnošću i opremom.').slice(0, 260),
       };
       workingText = workingText.replace(customWorkoutBlock.fullMatch, '');
     }

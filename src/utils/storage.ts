@@ -283,7 +283,13 @@ export function saveWorkoutLog(log: WorkoutLog, profileId: ProfileId = 'joza'): 
   const filtered = currentLogs.filter(existing => {
     const existingSessionId = resolveAnyStoredWorkoutSessionId(existing.sessionId)?.sessionId;
     if (incomingSessionId) {
-      if (existingSessionId && existingSessionId === incomingSessionId) return false;
+      if (
+        existing.dateKey === log.dateKey &&
+        existingSessionId &&
+        existingSessionId === incomingSessionId
+      ) {
+        return false;
+      }
       if (existing.dateKey === log.dateKey && existing.status === 'skipped') return false;
       return true;
     }

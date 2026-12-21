@@ -23,6 +23,10 @@ import {
   computeAdaptiveRecommendation,
 } from './trainingQueueEngine';
 import { applyTransparentProgressionToWorkout } from './exerciseProgression';
+import {
+  computeBenchmarkScaling,
+  enforceBenchmarkPushupConstraintsOnWorkout,
+} from './benchmarkProgression';
 
 export interface BackWorkoutStatus {
   daysSince: number | null;     // broj dana od zadnjeg treninga kralježnice i kukova
@@ -200,7 +204,12 @@ export function getAdaptiveDailyPlan(
     selectedTemplate = database.find(w => w.type === bestType) || database[0];
   }
 
-  const equipmentSafeTemplate = adaptWorkoutForOwnedEquipment(selectedTemplate, ownedEquipment);
+  const benchmarkScale = computeBenchmarkScaling(progression, workoutLogs, dateStr);
+  const equipmentSafeTemplate = adaptWorkoutForOwnedEquipment(
+    selectedTemplate,
+    ownedEquipment,
+    benchmarkScale
+  );
 
   let description = equipmentSafeTemplate.description;
   if (bestType === 'recovery_choice' && effectiveLevel === 'red') {
@@ -225,11 +234,13 @@ export function getAdaptiveDailyPlan(
     isMandatoryBackRoutine: isHealthProfile && equipmentSafeTemplate.type === 'back_bulletproof',
   };
 
-  const { workout } = applyTransparentProgressionToWorkout(
+  const { workout: progressedWorkout } = applyTransparentProgressionToWorkout(
     baseWorkout,
     workoutLogs.filter(l => l.dateKey < dateStr),
     dateStr
   );
+
+  const workout = enforceBenchmarkPushupConstraintsOnWorkout(progressedWorkout, benchmarkScale);
 
   return { workout, recommendation };
 }

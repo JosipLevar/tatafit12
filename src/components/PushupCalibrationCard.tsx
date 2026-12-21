@@ -1,5 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { AlertTriangle, CheckCircle2, ChevronDown, ChevronUp, SlidersHorizontal } from 'lucide-react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Edit3,
+  PlusCircle,
+  SlidersHorizontal,
+} from 'lucide-react';
 import {
   InclineHeightPreset,
   PushupRegressionCalibration,
@@ -9,6 +17,8 @@ import {
   formatInclineCalibrationSurfaceHr,
   INCLINE_HEIGHT_PRESET_LABELS_HR,
   INCLINE_HEIGHT_PRESETS,
+  LegacyUnconfirmedPushupCalibration,
+  PushupCalibrationValidationResult,
   validatePushupRegressionCalibration,
 } from '../utils/benchmarkProgression';
 
@@ -27,6 +37,34 @@ export interface PushupCalibrationCardProps {
  * - `true`: reported pain during execution (MUST block saving)
  */
 export type CalibrationPainSelection = null | false | true;
+
+/**
+ * Explicit separation between creating a NEW calibration and EDITING an existing active calibration.
+ */
+export type CalibrationFormMode = 'new' | 'edit';
+
+export type CalibrationQualitySelection = 'clean' | 'solid' | 'compromised' | null;
+
+export interface PushupCalibrationFormDraft {
+  mode: CalibrationFormMode;
+  heightPreset: InclineHeightPreset;
+  heightCmText: string;
+  surfaceLabel: string;
+  repsText: string;
+  rir: number | null;
+  executionQuality: CalibrationQualitySelection;
+  painSelection: CalibrationPainSelection;
+  /**
+   * Required ONLY in `edit` mode while prefilled measurements remain intact.
+   * User MUST explicitly confirm that they accept the prefilled reps/RIR/quality before saving.
+   */
+  acceptedPrefilledMeasurements: boolean;
+  /**
+   * True when the user changed height/surface during `edit` mode, invalidating prior
+   * prefilled measurements and requiring fresh reps, RIR, execution quality, and pain confirmation.
+   */
+  prefillInvalidatedBySurfaceChange: boolean;
+}
 
 /**
  * Resolves the initial 3-state pain selection.
@@ -58,6 +96,196 @@ export function getCalibrationPainSelectionOnFormToggle(
   return resolveInitialCalibrationPainSelection(_activeCalibration);
 }
 
+/**
+ * Pure initializer that strictly separates:
+ * - `mode: 'new'` (or when no active calibration exists):
+ *   - `repsText = ''` (blank)
+ *   - `rir = null` (unselected)
+ *   - `executionQuality = null` (unselected)
+ *   - `painSelection = null` (unanswered)
+ *   - Height preset / cm / surface label MAY prefill from a previous calibration for convenience.
+ * - `mode: 'edit'` (ONLY when an active confirmed calibration exists):
+ *   - Prefills existing surface, reps, RIR, and execution quality for inspection.
+ *   - `painSelection = null` (ALWAYS unanswered — pain-free status is NEVER inherited).
+ *   - `acceptedPrefilledMeasurements = false` (saving blocked until user explicitly confirms).
+ */
+export function createInitialCalibrationDraft(
+  requestedMode: CalibrationFormMode,
+  activeCalibration: PushupRegressionCalibration | null,
+  fallbackSeed?: PushupRegressionCalibration | LegacyUnconfirmedPushupCalibration | null
+): PushupCalibrationFormDraft {
+  const effectiveMode: CalibrationFormMode =
+    requestedMode === 'edit' && activeCalibration ? 'edit' : 'new';
+  const surfaceSeed = activeCalibration || fallbackSeed || null;
+
+  if (effectiveMode === 'edit' && activeCalibration) {
+    return {
+      mode: 'edit',
+      heightPreset: activeCalibration.heightPreset,
+      heightCmText:
+        activeCalibration.heightCm !== undefined ? String(activeCalibration.heightCm) : '',
+      surfaceLabel: activeCalibration.surfaceLabel ?? '',
+      repsText: String(activeCalibration.calibratedWorkingReps),
+      rir: activeCalibration.calibratedRir,
+      executionQuality: activeCalibration.executionQuality,
+      painSelection: resolveInitialCalibrationPainSelection(activeCalibration),
+      acceptedPrefilledMeasurements: false,
+      prefillInvalidatedBySurfaceChange: false,
+    };
+  }
+
+  return {
+    mode: 'new',
+    heightPreset: surfaceSeed?.heightPreset ?? 'counter_table',
+    heightCmText: surfaceSeed?.heightCm !== undefined ? String(surfaceSeed.heightCm) : '',
+    surfaceLabel: surfaceSeed?.surfaceLabel ?? '',
+    repsText: '',
+    rir: null,
+    executionQuality: null,
+    painSelection: resolveInitialCalibrationPainSelection(activeCalibration),
+    acceptedPrefilledMeasurements: false,
+    prefillInvalidatedBySurfaceChange: false,
+  };
+}
+
+/**
+ * Pure handler for height preset, height cm, or surface label changes.
+ * In `edit` mode, changing the surface/height invalidates previously prefilled measurements
+ * (clears reps, RIR, execution quality, pain confirmation, and prefill-acceptance) because
+ * capacity measured at one height/surface cannot silently carry over to another.
+ */
+export function applyCalibrationSurfaceChange(
+  draft: PushupCalibrationFormDraft,
+  patch: Partial<Pick<PushupCalibrationFormDraft, 'heightPreset' | 'heightCmText' | 'surfaceLabel'>>
+): PushupCalibrationFormDraft {
+  const nextHeightPreset = patch.heightPreset ?? draft.heightPreset;
+  const nextHeightCmText = patch.heightCmText ?? draft.heightCmText;
+  const nextSurfaceLabel = patch.surfaceLabel ?? draft.surfaceLabel;
+
+  const didSurfaceChange =
+    nextHeightPreset !== draft.heightPreset ||
+    nextHeightCmText !== draft.heightCmText ||
+    nextSurfaceLabel !== draft.surfaceLabel;
+
+  if (!didSurfaceChange) {
+    return draft;
+  }
+
+  if (draft.mode === 'edit') {
+    return {
+      ...draft,
+      heightPreset: nextHeightPreset,
+      heightCmText: nextHeightCmText,
+      surfaceLabel: nextSurfaceLabel,
+      repsText: '',
+      rir: null,
+      executionQuality: null,
+      painSelection: null,
+      acceptedPrefilledMeasurements: false,
+      prefillInvalidatedBySurfaceChange: true,
+    };
+  }
+
+  return {
+    ...draft,
+    heightPreset: nextHeightPreset,
+    heightCmText: nextHeightCmText,
+    surfaceLabel: nextSurfaceLabel,
+    painSelection: null,
+  };
+}
+
+/**
+ * Pure guard determining whether the calibration submit button may be enabled.
+ */
+export function canSubmitCalibrationDraft(draft: PushupCalibrationFormDraft): boolean {
+  if (!canSubmitCalibrationPainSelection(draft.painSelection)) return false;
+  if (draft.repsText.trim() === '') return false;
+  if (draft.rir === null) return false;
+  if (draft.executionQuality === null) return false;
+  if (
+    draft.mode === 'edit' &&
+    !draft.prefillInvalidatedBySurfaceChange &&
+    !draft.acceptedPrefilledMeasurements
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Pure end-to-end form submission validator enforcing all Benchmark 2.0 calibration rules.
+ */
+export function evaluateCalibrationFormSubmission(params: {
+  draft: PushupCalibrationFormDraft;
+  todayDateKey: string;
+  benchmarkDateKey: string;
+  benchmarkMaxPushups: number;
+}): PushupCalibrationValidationResult {
+  const { draft, todayDateKey, benchmarkDateKey, benchmarkMaxPushups } = params;
+
+  if (
+    draft.mode === 'edit' &&
+    !draft.prefillInvalidatedBySurfaceChange &&
+    !draft.acceptedPrefilledMeasurements
+  ) {
+    return {
+      valid: false,
+      errorHr:
+        'Prije spremanja uređene kalibracije eksplicitno potvrdi da prihvaćaš prethodno ispunjena mjerenja (ponavljanja, RIR i tehniku).',
+    };
+  }
+
+  if (draft.repsText.trim() === '') {
+    return {
+      valid: false,
+      errorHr: 'Upiši broj tehnički čistih ponavljanja (cilj 8–12) prije spremanja.',
+    };
+  }
+
+  if (draft.rir === null) {
+    return {
+      valid: false,
+      errorHr: 'Odaberi RIR rezervu ponavljanja (cilj 2–3 RIR) prije spremanja.',
+    };
+  }
+
+  if (draft.executionQuality === null) {
+    return {
+      valid: false,
+      errorHr: 'Odaberi kvalitetu izvedbe (čista / solidna / kompromitirana) prije spremanja.',
+    };
+  }
+
+  if (!canSubmitCalibrationPainSelection(draft.painSelection)) {
+    return {
+      valid: false,
+      errorHr:
+        draft.painSelection === true
+          ? 'Prijavljena je bol tijekom izvođenja. Ne spremaj ovu visinu kao radnu — podigni površinu ili prekini izvođenje.'
+          : 'Potvrdi je li tijekom kalibracije bilo boli prije spremanja.',
+    };
+  }
+
+  const parsedReps = Number.parseInt(draft.repsText.trim(), 10);
+  const parsedHeightCm =
+    draft.heightCmText.trim() === '' ? undefined : Number.parseInt(draft.heightCmText.trim(), 10);
+
+  return validatePushupRegressionCalibration({
+    variant: 'incline_pushup',
+    heightPreset: draft.heightPreset,
+    ...(parsedHeightCm !== undefined ? { heightCm: parsedHeightCm } : {}),
+    ...(draft.surfaceLabel.trim() ? { surfaceLabel: draft.surfaceLabel.trim() } : {}),
+    calibratedWorkingReps: parsedReps,
+    calibratedRir: draft.rir,
+    executionQuality: draft.executionQuality,
+    hadExercisePain: draft.painSelection,
+    calibratedAt: todayDateKey,
+    benchmarkDateKey,
+    benchmarkMaxPushups,
+  });
+}
+
 const CALIBRATION_RIR_OPTIONS = [0, 1, 2, 3, 4, 5, 6] as const;
 
 const QUALITY_OPTIONS: Array<{
@@ -79,39 +307,26 @@ export const PushupCalibrationCard: React.FC<PushupCalibrationCardProps> = ({
   const activeCal = scaling.activePushupCalibration;
   const staleCal = scaling.stalePushupCalibration;
   const legacyCal = scaling.legacyUnconfirmedPushupCalibration;
-  const seedCal = activeCal || staleCal || legacyCal;
+  const fallbackSeed = staleCal || legacyCal;
 
   const isFormInitiallyOpen =
     defaultExpanded !== undefined ? defaultExpanded : status !== 'calibrated';
 
   const [isExpanded, setIsExpanded] = useState<boolean>(isFormInitiallyOpen);
-  const [heightPreset, setHeightPreset] = useState<InclineHeightPreset>(
-    seedCal?.heightPreset ?? 'counter_table'
-  );
-  const [heightCmText, setHeightCmText] = useState<string>(
-    seedCal?.heightCm !== undefined ? String(seedCal.heightCm) : ''
-  );
-  const [surfaceLabel, setSurfaceLabel] = useState<string>(seedCal?.surfaceLabel ?? '');
-  const [repsText, setRepsText] = useState<string>(
-    activeCal ? String(activeCal.calibratedWorkingReps) : ''
-  );
-  const [rir, setRir] = useState<number | null>(activeCal ? activeCal.calibratedRir : null);
-  const [executionQuality, setExecutionQuality] = useState<'clean' | 'solid' | 'compromised'>(
-    activeCal ? activeCal.executionQuality : 'clean'
-  );
-  const [painSelection, setPainSelection] = useState<CalibrationPainSelection>(() =>
-    resolveInitialCalibrationPainSelection(activeCal)
+  const [draft, setDraft] = useState<PushupCalibrationFormDraft>(() =>
+    createInitialCalibrationDraft('new', activeCal, fallbackSeed)
   );
   const [errorHr, setErrorHr] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState<boolean>(false);
 
   useEffect(() => {
     setIsExpanded(defaultExpanded !== undefined ? defaultExpanded : status !== 'calibrated');
-    setPainSelection(resolveInitialCalibrationPainSelection(activeCal));
+    setDraft(createInitialCalibrationDraft('new', activeCal, fallbackSeed));
     setErrorHr(null);
   }, [
     status,
     activeCal,
+    fallbackSeed,
     defaultExpanded,
     scaling.pushupsSource.sourceDateKey,
     scaling.pushupsSource.rawValue,
@@ -123,18 +338,19 @@ export const PushupCalibrationCard: React.FC<PushupCalibrationCardProps> = ({
 
   const benchmarkDateKey = scaling.pushupsSource.sourceDateKey || todayDateKey;
   const benchmarkMaxPushups = scaling.pushupsSource.rawValue ?? scaling.effectiveMaxPushups;
-  const canSubmitWithPain = canSubmitCalibrationPainSelection(painSelection);
+  const canSubmit = canSubmitCalibrationDraft(draft);
 
-  const handleToggleExpanded = () => {
-    setIsExpanded(prev => {
-      const next = !prev;
-      setPainSelection(getCalibrationPainSelectionOnFormToggle(next, activeCal));
-      setErrorHr(null);
-      if (next) {
-        setSavedNotice(false);
-      }
-      return next;
-    });
+  const openFormInMode = (mode: CalibrationFormMode) => {
+    setDraft(createInitialCalibrationDraft(mode, activeCal, fallbackSeed));
+    setErrorHr(null);
+    setSavedNotice(false);
+    setIsExpanded(true);
+  };
+
+  const closeForm = () => {
+    setIsExpanded(false);
+    setDraft(createInitialCalibrationDraft('new', activeCal, fallbackSeed));
+    setErrorHr(null);
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -142,29 +358,9 @@ export const PushupCalibrationCard: React.FC<PushupCalibrationCardProps> = ({
     setErrorHr(null);
     setSavedNotice(false);
 
-    if (!canSubmitCalibrationPainSelection(painSelection)) {
-      setErrorHr(
-        painSelection === true
-          ? 'Prijavljena je bol tijekom izvođenja. Ne spremaj ovu visinu kao radnu — podigni površinu ili prekini izvođenje.'
-          : 'Potvrdi je li tijekom kalibracije bilo boli prije spremanja.'
-      );
-      return;
-    }
-
-    const parsedReps = repsText.trim() === '' ? Number.NaN : Number.parseInt(repsText.trim(), 10);
-    const parsedHeightCm =
-      heightCmText.trim() === '' ? undefined : Number.parseInt(heightCmText.trim(), 10);
-
-    const validation = validatePushupRegressionCalibration({
-      variant: 'incline_pushup',
-      heightPreset,
-      ...(parsedHeightCm !== undefined ? { heightCm: parsedHeightCm } : {}),
-      ...(surfaceLabel.trim() ? { surfaceLabel: surfaceLabel.trim() } : {}),
-      calibratedWorkingReps: parsedReps,
-      calibratedRir: rir ?? Number.NaN,
-      executionQuality,
-      hadExercisePain: painSelection,
-      calibratedAt: todayDateKey,
+    const validation = evaluateCalibrationFormSubmission({
+      draft,
+      todayDateKey,
       benchmarkDateKey,
       benchmarkMaxPushups,
     });
@@ -176,7 +372,7 @@ export const PushupCalibrationCard: React.FC<PushupCalibrationCardProps> = ({
 
     onSaveCalibration(validation.calibration);
     setSavedNotice(true);
-    setPainSelection(resolveInitialCalibrationPainSelection(null));
+    setDraft(createInitialCalibrationDraft('new', validation.calibration, fallbackSeed));
     setIsExpanded(false);
   };
 
@@ -190,8 +386,8 @@ export const PushupCalibrationCard: React.FC<PushupCalibrationCardProps> = ({
           : 'bg-amber-950/25 border-amber-500/40'
       }`}
     >
-      <div className="flex items-start justify-between gap-3">
-        <div className="space-y-1 min-w-0">
+      <div className="flex items-start justify-between gap-3 flex-wrap">
+        <div className="space-y-1 min-w-0 flex-1">
           <div className="flex items-center gap-2 flex-wrap">
             {status === 'calibrated' ? (
               <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
@@ -237,15 +433,51 @@ export const PushupCalibrationCard: React.FC<PushupCalibrationCardProps> = ({
           )}
         </div>
 
-        <button
-          type="button"
-          data-testid="pushup-calibration-toggle-btn"
-          onClick={handleToggleExpanded}
-          className="px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 hover:border-slate-500 text-[11px] font-bold text-slate-200 inline-flex items-center gap-1 shrink-0 cursor-pointer"
-        >
-          <span>{isExpanded ? 'Sakrij' : status === 'calibrated' ? 'Promijeni' : 'Kalibriraj'}</span>
-          {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-        </button>
+        {/* Distinct action controls: New calibration vs Edit existing calibration */}
+        <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+          {isExpanded ? (
+            <button
+              type="button"
+              data-testid="pushup-calibration-close-btn"
+              onClick={closeForm}
+              className="px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 hover:border-slate-500 text-[11px] font-bold text-slate-200 inline-flex items-center gap-1 cursor-pointer"
+            >
+              <span>Sakrij</span>
+              <ChevronUp className="w-3.5 h-3.5" />
+            </button>
+          ) : status === 'calibrated' && activeCal ? (
+            <>
+              <button
+                type="button"
+                data-testid="pushup-calibration-new-btn"
+                onClick={() => openFormInMode('new')}
+                className="px-2.5 py-1.5 rounded-xl bg-emerald-500/20 border border-emerald-400/50 hover:bg-emerald-500/30 text-[11px] font-bold text-emerald-100 inline-flex items-center gap-1 cursor-pointer"
+              >
+                <PlusCircle className="w-3.5 h-3.5" />
+                <span>Nova kalibracija</span>
+              </button>
+              <button
+                type="button"
+                data-testid="pushup-calibration-edit-btn"
+                onClick={() => openFormInMode('edit')}
+                className="px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 hover:border-slate-500 text-[11px] font-bold text-slate-200 inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Edit3 className="w-3.5 h-3.5" />
+                <span>Uredi postojeću</span>
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              data-testid="pushup-calibration-new-btn"
+              onClick={() => openFormInMode('new')}
+              className="px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 hover:border-slate-500 text-[11px] font-bold text-slate-200 inline-flex items-center gap-1 cursor-pointer"
+            >
+              <span>Nova kalibracija</span>
+              <ChevronDown className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
       </div>
 
       {savedNotice && (
@@ -256,6 +488,67 @@ export const PushupCalibrationCard: React.FC<PushupCalibrationCardProps> = ({
 
       {isExpanded && (
         <form onSubmit={handleSubmit} className="space-y-3 pt-2 border-t border-slate-800/80">
+          {/* Unambiguous mode banner + mode switcher when an active calibration exists */}
+          <div
+            data-testid="calibration-mode-banner"
+            data-calibration-mode={draft.mode}
+            className={`rounded-xl border px-3 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
+              draft.mode === 'edit'
+                ? 'bg-sky-950/35 border-sky-500/40 text-sky-100'
+                : 'bg-emerald-950/30 border-emerald-500/35 text-emerald-100'
+            }`}
+          >
+            <div className="space-y-0.5">
+              <p className="text-xs font-extrabold uppercase tracking-wider">
+                {draft.mode === 'edit'
+                  ? 'Uređivanje postojeće kalibracije'
+                  : 'Nova kalibracija povišenih sklekova'}
+              </p>
+              <p className="text-[11px] text-slate-300 leading-snug">
+                {draft.mode === 'edit'
+                  ? 'Prikazane su postojeće vrijednosti. Prije spremanja potvrdi mjerenja i svježi status boli. Promjena visine ili površine briše stara mjerenja.'
+                  : 'Sva mjerenja (ponavljanja, RIR, kvaliteta i bol) počinju prazna i moraš ih svježe odabrati.'}
+              </p>
+            </div>
+            {status === 'calibrated' && activeCal && (
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  data-testid="calibration-switch-new-btn"
+                  onClick={() => openFormInMode('new')}
+                  className={`px-2 py-1 rounded-lg text-[10px] font-bold border cursor-pointer ${
+                    draft.mode === 'new'
+                      ? 'bg-emerald-500/25 border-emerald-400 text-white'
+                      : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Nova
+                </button>
+                <button
+                  type="button"
+                  data-testid="calibration-switch-edit-btn"
+                  onClick={() => openFormInMode('edit')}
+                  className={`px-2 py-1 rounded-lg text-[10px] font-bold border cursor-pointer ${
+                    draft.mode === 'edit'
+                      ? 'bg-sky-500/25 border-sky-400 text-white'
+                      : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Uredi postojeću
+                </button>
+              </div>
+            )}
+          </div>
+
+          {draft.mode === 'edit' && draft.prefillInvalidatedBySurfaceChange && (
+            <div
+              data-testid="calibration-surface-changed-notice"
+              className="text-[11px] text-amber-200 bg-amber-950/35 border border-amber-500/40 rounded-xl px-3 py-2"
+            >
+              Promijenio si visinu ili površinu — prethodna mjerenja (ponavljanja, RIR, tehnika i bol) su poništena i moraš unijeti nova za ovu površinu.
+            </div>
+          )}
+
           {/* Height preset */}
           <div className="space-y-1.5">
             <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400 block">
@@ -266,9 +559,12 @@ export const PushupCalibrationCard: React.FC<PushupCalibrationCardProps> = ({
                 <button
                   key={preset}
                   type="button"
-                  onClick={() => setHeightPreset(preset)}
+                  onClick={() => {
+                    setDraft(prev => applyCalibrationSurfaceChange(prev, { heightPreset: preset }));
+                    setErrorHr(null);
+                  }}
                   className={`px-3 py-2 rounded-xl text-xs font-semibold text-left border transition-colors cursor-pointer ${
-                    heightPreset === preset
+                    draft.heightPreset === preset
                       ? 'bg-emerald-500/20 border-emerald-400/60 text-white'
                       : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600'
                   }`}
@@ -291,22 +587,31 @@ export const PushupCalibrationCard: React.FC<PushupCalibrationCardProps> = ({
                 min={10}
                 max={180}
                 placeholder="npr. 85"
-                value={heightCmText}
-                onChange={e => setHeightCmText(e.target.value.replace(/[^\d]/g, ''))}
+                value={draft.heightCmText}
+                onChange={e => {
+                  const cleaned = e.target.value.replace(/[^\d]/g, '');
+                  setDraft(prev => applyCalibrationSurfaceChange(prev, { heightCmText: cleaned }));
+                  setErrorHr(null);
+                }}
                 className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 focus:border-emerald-400 outline-none text-xs text-white font-mono"
               />
             </div>
 
             <div>
               <label className="text-[11px] font-bold text-slate-400 block mb-1">
-                Naziv površine {heightPreset === 'custom' ? '(obavezno)' : '(opcionalno)'}
+                Naziv površine {draft.heightPreset === 'custom' ? '(obavezno)' : '(opcionalno)'}
               </label>
               <input
                 type="text"
                 maxLength={60}
                 placeholder="npr. Kuhinjski otok / stabilni stol"
-                value={surfaceLabel}
-                onChange={e => setSurfaceLabel(e.target.value)}
+                value={draft.surfaceLabel}
+                onChange={e => {
+                  setDraft(prev =>
+                    applyCalibrationSurfaceChange(prev, { surfaceLabel: e.target.value })
+                  );
+                  setErrorHr(null);
+                }}
                 className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 focus:border-emerald-400 outline-none text-xs text-white"
               />
             </div>
@@ -324,8 +629,12 @@ export const PushupCalibrationCard: React.FC<PushupCalibrationCardProps> = ({
                 min={1}
                 max={30}
                 placeholder="8–12"
-                value={repsText}
-                onChange={e => setRepsText(e.target.value.replace(/[^\d]/g, ''))}
+                value={draft.repsText}
+                onChange={e => {
+                  const cleaned = e.target.value.replace(/[^\d]/g, '');
+                  setDraft(prev => ({ ...prev, repsText: cleaned }));
+                  setErrorHr(null);
+                }}
                 className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 focus:border-emerald-400 outline-none text-xs text-white font-mono font-bold"
               />
             </div>
@@ -339,9 +648,13 @@ export const PushupCalibrationCard: React.FC<PushupCalibrationCardProps> = ({
                   <button
                     key={val}
                     type="button"
-                    onClick={() => setRir(val)}
+                    aria-pressed={draft.rir === val}
+                    onClick={() => {
+                      setDraft(prev => ({ ...prev, rir: val }));
+                      setErrorHr(null);
+                    }}
                     className={`w-8 h-8 rounded-lg text-xs font-mono font-bold border cursor-pointer ${
-                      rir === val
+                      draft.rir === val
                         ? 'bg-emerald-500/25 border-emerald-400 text-white'
                         : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
                     }`}
@@ -350,22 +663,31 @@ export const PushupCalibrationCard: React.FC<PushupCalibrationCardProps> = ({
                   </button>
                 ))}
               </div>
+              {draft.rir === null && (
+                <p className="text-[10px] text-amber-300/90 mt-1">
+                  Odaberi RIR vrijednost iznad.
+                </p>
+              )}
             </div>
           </div>
 
           {/* Execution Quality */}
           <div className="space-y-1.5">
             <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400 block">
-              4. Kvaliteta izvedbe (obavezna provjera)
+              4. Kvaliteta izvedbe (obavezan odabir)
             </label>
             <div className="grid grid-cols-3 gap-1.5">
               {QUALITY_OPTIONS.map(opt => (
                 <button
                   key={opt.value}
                   type="button"
-                  onClick={() => setExecutionQuality(opt.value)}
+                  aria-pressed={draft.executionQuality === opt.value}
+                  onClick={() => {
+                    setDraft(prev => ({ ...prev, executionQuality: opt.value }));
+                    setErrorHr(null);
+                  }}
                   className={`px-2.5 py-2 rounded-xl text-[11px] font-bold border cursor-pointer transition-colors ${
-                    executionQuality === opt.value
+                    draft.executionQuality === opt.value
                       ? opt.value === 'compromised'
                         ? 'bg-rose-500/25 border-rose-400 text-rose-100'
                         : 'bg-emerald-500/20 border-emerald-400 text-white'
@@ -376,30 +698,64 @@ export const PushupCalibrationCard: React.FC<PushupCalibrationCardProps> = ({
                 </button>
               ))}
             </div>
+            {draft.executionQuality === null && (
+              <p className="text-[10px] text-amber-300/90">
+                Odaberi kvalitetu izvedbe prije spremanja.
+              </p>
+            )}
           </div>
+
+          {/* Explicit confirmation of prefilled measurements required in Edit mode */}
+          {draft.mode === 'edit' && !draft.prefillInvalidatedBySurfaceChange && (
+            <label
+              data-testid="calibration-edit-confirm-box"
+              className="flex items-start gap-2.5 p-3 rounded-xl bg-sky-950/30 border border-sky-500/40 cursor-pointer"
+            >
+              <input
+                type="checkbox"
+                data-testid="calibration-edit-confirm-checkbox"
+                checked={draft.acceptedPrefilledMeasurements}
+                onChange={e => {
+                  setDraft(prev => ({
+                    ...prev,
+                    acceptedPrefilledMeasurements: e.target.checked,
+                  }));
+                  setErrorHr(null);
+                }}
+                className="mt-0.5 accent-sky-400 w-4 h-4 shrink-0"
+              />
+              <span className="text-xs text-sky-100 leading-snug">
+                Potvrđujem da su prikazana mjerenja (ponavljanja, RIR i kvaliteta izvedbe) provjerena i točna za ovu kalibraciju.
+              </span>
+            </label>
+          )}
 
           {/* Explicit 3-state pain confirmation (null = unanswered, false = pain-free, true = had pain) */}
           <div
             className="space-y-1.5"
             data-testid="calibration-pain-confirmation"
             data-pain-state={
-              painSelection === null ? 'unanswered' : painSelection === false ? 'pain_free' : 'had_pain'
+              draft.painSelection === null
+                ? 'unanswered'
+                : draft.painSelection === false
+                  ? 'pain_free'
+                  : 'had_pain'
             }
           >
             <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400 block">
-              5. Potvrda boli tijekom kalibracije (obavezan odabir)
+              5. Potvrda boli tijekom kalibracije (obavezan svježi odabir)
             </label>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
               <button
                 type="button"
                 data-testid="calibration-pain-free-btn"
-                aria-pressed={painSelection === false}
+                aria-pressed={draft.painSelection === false}
                 onClick={() => {
-                  setPainSelection(false);
+                  setDraft(prev => ({ ...prev, painSelection: false }));
                   setErrorHr(null);
                 }}
                 className={`px-3 py-2 rounded-xl text-xs font-bold border text-left transition-colors cursor-pointer ${
-                  painSelection === false
+                  draft.painSelection === false
                     ? 'bg-emerald-500/20 border-emerald-400 text-white'
                     : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600'
                 }`}
@@ -409,13 +765,13 @@ export const PushupCalibrationCard: React.FC<PushupCalibrationCardProps> = ({
               <button
                 type="button"
                 data-testid="calibration-had-pain-btn"
-                aria-pressed={painSelection === true}
+                aria-pressed={draft.painSelection === true}
                 onClick={() => {
-                  setPainSelection(true);
+                  setDraft(prev => ({ ...prev, painSelection: true }));
                   setErrorHr(null);
                 }}
                 className={`px-3 py-2 rounded-xl text-xs font-bold border text-left transition-colors cursor-pointer ${
-                  painSelection === true
+                  draft.painSelection === true
                     ? 'bg-rose-500/25 border-rose-400 text-rose-100'
                     : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600'
                 }`}
@@ -423,7 +779,7 @@ export const PushupCalibrationCard: React.FC<PushupCalibrationCardProps> = ({
                 Osjetio sam bol tijekom izvođenja
               </button>
             </div>
-            {painSelection === null && (
+            {draft.painSelection === null && (
               <p
                 data-testid="calibration-pain-unanswered-hint"
                 className="text-[11px] text-amber-300/90"
@@ -431,7 +787,7 @@ export const PushupCalibrationCard: React.FC<PushupCalibrationCardProps> = ({
                 Odaberi jednu opciju iznad — spremanje zahtijeva eksplicitnu potvrdu da nije bilo boli.
               </p>
             )}
-            {painSelection === true && (
+            {draft.painSelection === true && (
               <p
                 data-testid="calibration-pain-reported-warning"
                 className="text-[11px] text-rose-300 font-medium"
@@ -454,19 +810,20 @@ export const PushupCalibrationCard: React.FC<PushupCalibrationCardProps> = ({
           <button
             type="submit"
             data-testid="pushup-calibration-save-btn"
-            disabled={!canSubmitWithPain}
-            aria-disabled={!canSubmitWithPain}
+            disabled={!canSubmit}
+            aria-disabled={!canSubmit}
             className={`w-full py-2.5 rounded-xl font-extrabold text-xs transition-colors ${
-              canSubmitWithPain
+              canSubmit
                 ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 cursor-pointer'
                 : 'bg-slate-800 text-slate-400 border border-slate-700 cursor-not-allowed'
             }`}
           >
-            Potvrdi i spremi kalibraciju povišenih sklekova
+            {draft.mode === 'edit'
+              ? 'Potvrdi i spremi uređenu kalibraciju'
+              : 'Potvrdi i spremi novu kalibraciju'}
           </button>
         </form>
       )}
     </div>
   );
 };
-

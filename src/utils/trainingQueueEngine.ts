@@ -27,6 +27,10 @@ import {
   getWorkoutDatabase,
 } from '../data/workouts';
 import {
+  BenchmarkScaling,
+  enforceBenchmarkPushupConstraintsOnWorkout,
+} from './benchmarkProgression';
+import {
   AnalyzedLogExecution,
   analyzeCompletedLogExecution,
   computeTrainingBalance,
@@ -532,11 +536,14 @@ export function checkWorkoutEquipmentFeasibility(
  */
 export function adaptWorkoutForOwnedEquipment(
   workout: DailyWorkout,
-  ownedEquipment: EquipmentId[]
+  ownedEquipment: EquipmentId[],
+  benchmarkScale?: BenchmarkScaling
 ): DailyWorkout {
   const feasibility = checkWorkoutEquipmentFeasibility(workout, ownedEquipment);
   if (feasibility.isEquipmentFeasible) {
-    return workout;
+    return benchmarkScale
+      ? enforceBenchmarkPushupConstraintsOnWorkout(workout, benchmarkScale)
+      : workout;
   }
 
   const replacementMap = new Map<string, DailyWorkout['exercises'][number]>();
@@ -546,7 +553,7 @@ export function adaptWorkoutForOwnedEquipment(
     if (isExerciseCompatibleWithEquipment(ex, ownedEquipment)) {
       adaptedExercises.push(ex);
     } else {
-      const alts = getExerciseAlternatives(ex, adaptedExercises, ownedEquipment);
+      const alts = getExerciseAlternatives(ex, adaptedExercises, ownedEquipment, benchmarkScale);
       if (alts.length > 0) {
         replacementMap.set(ex.id, alts[0]);
         adaptedExercises.push(alts[0]);
@@ -555,7 +562,9 @@ export function adaptWorkoutForOwnedEquipment(
   }
 
   if (adaptedExercises.length === 0) {
-    return workout;
+    return benchmarkScale
+      ? enforceBenchmarkPushupConstraintsOnWorkout(workout, benchmarkScale)
+      : workout;
   }
 
   const adaptedSections = workout.sections?.map(sec => ({
@@ -571,17 +580,21 @@ export function adaptWorkoutForOwnedEquipment(
   const adaptedMicro = workout.microExercises
     ?.map(ex => {
       if (isExerciseCompatibleWithEquipment(ex, ownedEquipment)) return ex;
-      const alts = getExerciseAlternatives(ex, adaptedExercises, ownedEquipment);
+      const alts = getExerciseAlternatives(ex, adaptedExercises, ownedEquipment, benchmarkScale);
       return alts[0] || null;
     })
     .filter((e): e is NonNullable<typeof e> => e !== null);
 
-  return {
+  const adaptedWorkout: DailyWorkout = {
     ...workout,
     exercises: adaptedExercises,
     ...(adaptedSections ? { sections: adaptedSections } : {}),
     ...(adaptedMicro && adaptedMicro.length > 0 ? { microExercises: adaptedMicro } : {}),
   };
+
+  return benchmarkScale
+    ? enforceBenchmarkPushupConstraintsOnWorkout(adaptedWorkout, benchmarkScale)
+    : adaptedWorkout;
 }
 
 function getWorkoutCategories(workout: DailyWorkout, ownedEquipment: EquipmentId[]): BalanceCategory[] {

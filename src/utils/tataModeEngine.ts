@@ -26,6 +26,12 @@ import { getWorkoutDatabase, RECOVERY_CHOICE_TEMPLATE } from '../data/workouts';
 import { computeTrainingBalance, diffDaysBetweenDateKeys } from './trainingBalanceEngine';
 import { buildReliableWorkoutLog, classifyWorkoutLogExecution } from './workoutLogging';
 import type { TodayState } from './storage';
+import {
+  BenchmarkScaling,
+  computeBenchmarkScaling,
+  enforceBenchmarkPushupConstraintsOnExercise,
+  isHorizontalPushupExercise,
+} from './benchmarkProgression';
 
 // ============================================================================
 // TATAFIT 2.0 – PHASE 4 (KORAK 2): TATA MODE ENGINE
@@ -489,9 +495,17 @@ const FALLBACK_PROGRESSION: UserProgression = {
   },
 };
 
-function buildExerciseItemIndex(progression?: UserProgression): Map<string, ExerciseItem> {
+function buildExerciseItemIndex(
+  progression?: UserProgression,
+  workoutLogs: WorkoutLog[] = [],
+  dateKey?: string,
+  precomputedScale?: BenchmarkScaling
+): Map<string, ExerciseItem> {
   const index = new Map<string, ExerciseItem>();
-  const db = getWorkoutDatabase(progression || FALLBACK_PROGRESSION);
+  const effectiveProgression = progression || FALLBACK_PROGRESSION;
+  const benchmarkScale =
+    precomputedScale || computeBenchmarkScaling(effectiveProgression, workoutLogs, dateKey);
+  const db = getWorkoutDatabase(effectiveProgression, workoutLogs, dateKey);
 
   for (const workout of [...db, RECOVERY_CHOICE_TEMPLATE]) {
     const allItems: ExerciseItem[] = [
@@ -501,14 +515,26 @@ function buildExerciseItemIndex(progression?: UserProgression): Map<string, Exer
     ];
     for (const item of allItems) {
       if (!index.has(item.id)) {
-        index.set(item.id, enrichExerciseWithMetadata(item));
+        index.set(
+          item.id,
+          enforceBenchmarkPushupConstraintsOnExercise(
+            enrichExerciseWithMetadata(item),
+            benchmarkScale
+          )
+        );
       }
     }
   }
 
   for (const [id, item] of Object.entries(CATALOG_SUPPLEMENTAL_ITEMS)) {
     if (!index.has(id)) {
-      index.set(id, enrichExerciseWithMetadata(item));
+      index.set(
+        id,
+        enforceBenchmarkPushupConstraintsOnExercise(
+          enrichExerciseWithMetadata(item),
+          benchmarkScale
+        )
+      );
     }
   }
 
@@ -918,7 +944,8 @@ function scaleExerciseForTataModeDuration(
   exercise: ExerciseItem,
   durationMin: TataModeDurationMin,
   indexInSession: number,
-  safety: TataModeSafetyContext
+  safety: TataModeSafetyContext,
+  benchmarkScale?: BenchmarkScaling
 ): ExerciseItem {
   const profile = DURATION_PROFILES[durationMin];
   const baseSets = indexInSession < 2 ? profile.leadExerciseSets : profile.defaultSets;
@@ -946,23 +973,34 @@ function scaleExerciseForTataModeDuration(
     };
   }
 
-  const rawTarget = exercise.targetCount || 10;
+  const isLowZonePushup =
+    Boolean(
+      benchmarkScale &&
+        (benchmarkScale.pushupSubZone === 'low_incline' ||
+          benchmarkScale.pushupSubZone === 'low_floor')
+    ) && isHorizontalPushupExercise(exercise);
+  const repFloor = isLowZonePushup ? 1 : 6;
+  const rawTarget = exercise.targetCount || (isLowZonePushup && benchmarkScale ? benchmarkScale.pushWorkingReps : 10);
   let scaledReps = rawTarget;
   if (durationMin <= 5) {
-    scaledReps = Math.max(6, Math.min(12, Math.round(rawTarget * 0.85)));
+    scaledReps = Math.max(repFloor, Math.min(12, Math.round(rawTarget * 0.85)));
   } else if (safety.isRedReadiness || safety.isYellowReadiness) {
-    scaledReps = Math.max(6, Math.min(12, Math.round(rawTarget * 0.8)));
+    scaledReps = Math.max(repFloor, Math.min(12, Math.round(rawTarget * 0.8)));
   } else {
-    scaledReps = Math.max(6, Math.min(15, rawTarget));
+    scaledReps = Math.max(repFloor, Math.min(15, rawTarget));
   }
 
-  return {
+  const scaledExercise: ExerciseItem = {
     ...exercise,
     sets,
     targetCount: scaledReps,
     reps: `${scaledReps} kontroliranih ponavljanja`,
     restSeconds,
   };
+
+  return benchmarkScale
+    ? enforceBenchmarkPushupConstraintsOnExercise(scaledExercise, benchmarkScale)
+    : scaledExercise;
 }
 
 // ============================================================================
@@ -1106,7 +1144,12 @@ export function buildTataModeSession(options: BuildTataModeSessionOptions): Tata
   );
   const balanceReport = options.balanceReport || computeTrainingBalance(workoutLogs, dateKey);
   const safety = extractTataModeSafetyContext(dateKey, workoutLogs, readiness);
-  const exerciseIndex = buildExerciseItemIndex(progression);
+  const benchmarkScale = computeBenchmarkScaling(
+    progression || FALLBACK_PROGRESSION,
+    workoutLogs,
+    dateKey
+  );
+  const exerciseIndex = buildExerciseItemIndex(progression, workoutLogs, dateKey, benchmarkScale);
   const recentlyPerformedIds = getRecentlyPerformedExerciseIds(workoutLogs, dateKey);
 
   const scored = scoreCategoryCandidates(
@@ -1143,7 +1186,7 @@ export function buildTataModeSession(options: BuildTataModeSessionOptions): Tata
   }
 
   const scaledExercises = chosen.map((c, idx) =>
-    scaleExerciseForTataModeDuration(c.item, durationMin, idx, safety)
+    scaleExerciseForTataModeDuration(c.item, durationMin, idx, safety, benchmarkScale)
   );
 
   const requestedExerciseCount = profile.exerciseCount;
@@ -1243,7 +1286,17 @@ export function getTataModeSwapAlternatives(
     options.workoutLogs || [],
     options.readiness
   );
-  const exerciseIndex = buildExerciseItemIndex(options.progression);
+  const benchmarkScale = computeBenchmarkScaling(
+    options.progression || FALLBACK_PROGRESSION,
+    options.workoutLogs || [],
+    session.dateKey
+  );
+  const exerciseIndex = buildExerciseItemIndex(
+    options.progression,
+    options.workoutLogs || [],
+    session.dateKey,
+    benchmarkScale
+  );
 
   const activeIdSet = new Set(session.activeExercises.map(e => e.id));
   const targetIndex = Math.max(
@@ -1268,7 +1321,7 @@ export function getTataModeSwapAlternatives(
     if (!isExerciseAllowedUnderSafety(id, session.durationMin, safety)) continue;
 
     alternatives.push(
-      scaleExerciseForTataModeDuration(item, session.durationMin, targetIndex, safety)
+      scaleExerciseForTataModeDuration(item, session.durationMin, targetIndex, safety, benchmarkScale)
     );
     if (alternatives.length >= 6) break;
   }
@@ -1283,7 +1336,8 @@ export function getTataModeSwapAlternatives(
 export function applyTataModeExerciseSwap(
   session: TataModeSessionPlan,
   currentExerciseId: string,
-  replacement: ExerciseItem
+  replacement: ExerciseItem,
+  benchmarkScale?: BenchmarkScaling
 ): TataModeSessionPlan {
   const idx = session.activeExercises.findIndex(e => e.id === currentExerciseId);
   if (idx === -1) return session;
@@ -1291,7 +1345,10 @@ export function applyTataModeExerciseSwap(
 
   const plannedExerciseAtSlot = session.plannedExercises[idx];
   const nextActive = [...session.activeExercises];
-  nextActive[idx] = enrichExerciseWithMetadata(replacement);
+  const enriched = enrichExerciseWithMetadata(replacement);
+  nextActive[idx] = benchmarkScale
+    ? enforceBenchmarkPushupConstraintsOnExercise(enriched, benchmarkScale)
+    : enriched;
 
   const nextReplacements = { ...session.exerciseReplacements };
   if (plannedExerciseAtSlot) {

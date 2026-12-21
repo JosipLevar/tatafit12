@@ -634,37 +634,74 @@ export function makePreviousSessionLogDocId(
   return `${cleanDate}__${cleanWorkout}__${resolved.sessionId}`.slice(0, 128);
 }
 
+export type SessionLogDocIdClassification =
+  | 'canonical'
+  | 'previous_format'
+  | 'historical_extended'
+  | 'ambiguous'
+  | 'legacy';
+
 /**
- * Returns `true` when `docId` is a non-canonical (previous-format) Firestore document ID
- * storing a valid canonical `sessionId` (1..64 chars) on a valid `YYYY-MM-DD` dateKey.
- * Returns `false` for already-canonical docs, legacy logs without `sessionId`, and historical 65..128 docs.
+ * Classifies a Firestore WorkoutLog document ID against its payload (`dateKey`, `workoutId`, `sessionId`).
+ * - `'canonical'`: exact `${dateKey}__sid__${sessionId}` for canonical 1..64 `sessionId`.
+ * - `'previous_format'`: exact legacy previous-format `${dateKey}__${cleanWorkout}__${sessionId}`.slice(0, 128)
+ *   for canonical 1..64 `sessionId` (and distinct from canonical).
+ * - `'historical_extended'`: historical 65..128 `sessionId` (preserved read-compatible without truncation).
+ * - `'ambiguous'`: carries a valid canonical `sessionId` on a valid `dateKey`, but `docId` matches
+ *   NEITHER the canonical format NOR the exact previous format — MUST be deferred, NEVER guessed/deleted.
+ * - `'legacy'`: log without `sessionId` (or invalid dateKey).
+ */
+export function classifySessionLogDocId(
+  docId: string,
+  log: Pick<WorkoutLog, 'dateKey' | 'workoutId' | 'sessionId'>
+): SessionLogDocIdClassification {
+  if (typeof docId !== 'string' || docId.length === 0) return 'legacy';
+  if (typeof log.dateKey !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(log.dateKey)) return 'legacy';
+  const resolved = resolveAnyStoredWorkoutSessionId(log.sessionId);
+  if (!resolved) return 'legacy';
+  if (resolved.format === 'historical_extended') return 'historical_extended';
+
+  const canonicalDocId = `${log.dateKey}__sid__${resolved.sessionId}`;
+  if (docId === canonicalDocId) return 'canonical';
+
+  const expectedPreviousDocId = makePreviousSessionLogDocId(log);
+  if (expectedPreviousDocId && docId === expectedPreviousDocId && docId !== canonicalDocId) {
+    return 'previous_format';
+  }
+  return 'ambiguous';
+}
+
+/**
+ * Returns `true` ONLY when `docId` strictly matches the exact previous-format Firestore document ID
+ * (`${dateKey}__${cleanWorkout}__${sessionId}`.slice(0, 128)) for a valid canonical `sessionId` (1..64 chars)
+ * on a valid `YYYY-MM-DD` dateKey.
+ * Returns `false` for already-canonical docs, ambiguous/unknown docIds, legacy logs without `sessionId`,
+ * and historical 65..128 docs.
  */
 export function isPreviousFormatSessionDocId(
   docId: string,
   log: Pick<WorkoutLog, 'dateKey' | 'workoutId' | 'sessionId'>
 ): boolean {
-  if (typeof docId !== 'string' || docId.length === 0) return false;
-  if (typeof log.dateKey !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(log.dateKey)) return false;
-  const canonicalSession = sanitizeWorkoutSessionId(log.sessionId);
-  if (!canonicalSession) return false;
-  const canonicalDocId = `${log.dateKey}__sid__${canonicalSession}`;
-  return docId !== canonicalDocId;
+  return classifySessionLogDocId(docId, log) === 'previous_format';
 }
 
 /**
  * Canonical identity key for deduplicating WorkoutLog records:
- * - Logs with canonical (1..64) or historical extended (65..128) `sessionId` -> `session::<sessionId>`
- *   (distinguishes two legitimate sessions on the same date + workoutId and never collapses historical 65..128 records into legacy)
- * - Legacy logs without `sessionId` -> deterministic `legacy::<dateKey>__<workoutId>` (never fabricates random IDs on load)
+ * - Logs with canonical (1..64) or historical extended (65..128) `sessionId` ->
+ *   `session::<dateKey>::<sessionId>` (binds BOTH `dateKey` AND `sessionId` so two logs on
+ *   different dates can NEVER collapse even if `sessionId` were ever reused, while still
+ *   distinguishing multiple legitimate sessions on the same date + workoutId).
+ * - Legacy logs without `sessionId` -> deterministic `legacy::<dateKey>__<workoutId>`
+ *   (never fabricates random IDs on load).
  */
 export function getCanonicalWorkoutLogIdentity(
   log: Pick<WorkoutLog, 'dateKey' | 'workoutId' | 'sessionId'>
 ): string {
+  const cleanDate = typeof log.dateKey === 'string' ? log.dateKey.trim() : '';
   const resolved = resolveAnyStoredWorkoutSessionId(log.sessionId);
   if (resolved) {
-    return `session::${resolved.sessionId}`;
+    return `session::${cleanDate}::${resolved.sessionId}`;
   }
-  const cleanDate = typeof log.dateKey === 'string' ? log.dateKey.trim() : '';
   const cleanWorkoutId =
     typeof log.workoutId === 'string' && log.workoutId.trim().length > 0
       ? log.workoutId.trim()

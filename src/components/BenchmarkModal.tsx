@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BenchmarkEffectiveQuality,
   BenchmarkResult,
   BenchmarkStopReason,
   BenchmarkTestAssessment,
@@ -55,7 +56,7 @@ import {
 
 export interface BenchmarkTestDraft {
   valueText: string;
-  quality: BenchmarkTestQuality;
+  quality: BenchmarkEffectiveQuality;
   stopReason?: BenchmarkStopReason;
   note: string;
   hasPainEvent: boolean;
@@ -70,6 +71,8 @@ export interface BenchmarkTestDraft {
 export interface BenchmarkModalDraft {
   existingId: string | null;
   isEditingExisting: boolean;
+  /** True when the loaded existing benchmark had no `testAssessments` (pre-2.0 legacy record). */
+  sourceWasLegacyWithoutAssessments: boolean;
   dateKey: string;
   notes: string;
   tests: Record<BenchmarkTestId, BenchmarkTestDraft>;
@@ -101,6 +104,8 @@ function makeEmptyTestDraft(testId: BenchmarkTestId): BenchmarkTestDraft {
 /**
  * Pure draft initializer for `BenchmarkModal` (Benchmark 2.0):
  * - Editing an existing date prefills ONLY that exact date's `BenchmarkResult` and preserves its `id`.
+ * - Legacy pre-2.0 benchmarks without `testAssessments` KEEP `legacy_unverified` per positive test;
+ *   opening/editing NEVER silently upgrades `legacy_unverified` to `valid`.
  * - Creating a NEW benchmark starts empty (`not_performed`) — NEVER copies prior benchmark values.
  * - Optional auto-pull from today's session applies ONLY to tests explicitly present in `confirmedTodayValues`.
  */
@@ -119,13 +124,11 @@ export function buildInitialBenchmarkDraft(params: {
       const value = getBenchmarkTestValue(existingForDate, testId);
       const effectiveQuality = getEffectiveBenchmarkTestQuality(existingForDate, testId);
       const assessment = existingForDate.testAssessments?.[testId];
-      const mappedQuality: BenchmarkTestQuality =
-        effectiveQuality === 'legacy_unverified' ? 'valid' : effectiveQuality;
       const painEvent = assessment?.painEvent;
 
       tests[testId] = {
         valueText: value > 0 ? String(value) : '',
-        quality: mappedQuality,
+        quality: effectiveQuality,
         stopReason: assessment?.stopReason,
         note: assessment?.note || '',
         hasPainEvent: Boolean(painEvent),
@@ -141,6 +144,7 @@ export function buildInitialBenchmarkDraft(params: {
     return {
       existingId: existingForDate.id,
       isEditingExisting: true,
+      sourceWasLegacyWithoutAssessments: !existingForDate.testAssessments,
       dateKey: targetDateKey,
       notes: existingForDate.notes || '',
       tests,
@@ -168,6 +172,7 @@ export function buildInitialBenchmarkDraft(params: {
   return {
     existingId: null,
     isEditingExisting: false,
+    sourceWasLegacyWithoutAssessments: false,
     dateKey: targetDateKey,
     notes: '',
     tests,
@@ -176,7 +181,8 @@ export function buildInitialBenchmarkDraft(params: {
 
 /**
  * Converts a `BenchmarkModalDraft` into a clean `BenchmarkResult` ready for saving.
- * Never fabricates values for unperformed tests and preserves stable `id` on edit.
+ * Never fabricates values for unperformed tests, preserves stable `id` on edit,
+ * and NEVER silently upgrades `legacy_unverified` tests into `valid`.
  */
 export function buildBenchmarkResultFromDraft(draft: BenchmarkModalDraft): BenchmarkResult {
   const testAssessments: Partial<Record<BenchmarkTestId, BenchmarkTestAssessment>> = {};
@@ -186,6 +192,7 @@ export function buildBenchmarkResultFromDraft(draft: BenchmarkModalDraft): Bench
     bench_max_pushups: 0,
     bench_upper_back_hold: 0,
   };
+  let hasAnyExplicitNonLegacyAssessment = false;
 
   for (const testId of BENCHMARK_TEST_IDS) {
     const meta = BENCHMARK_TEST_META[testId];
@@ -196,7 +203,7 @@ export function buildBenchmarkResultFromDraft(draft: BenchmarkModalDraft): Bench
         ? Math.min(meta.maxSanityValue, Math.round(parsed))
         : 0;
 
-    let resolvedQuality: BenchmarkTestQuality = row.quality;
+    let resolvedQuality: BenchmarkEffectiveQuality = row.quality;
     let painEvent: ExercisePainEvent | undefined;
 
     if (row.hasPainEvent && resolvedQuality !== 'not_performed') {
@@ -208,11 +215,11 @@ export function buildBenchmarkResultFromDraft(draft: BenchmarkModalDraft): Bench
         ...(row.painNote.trim() ? { note: row.painNote.trim().slice(0, 200) } : {}),
       };
 
-      // Exercise-attributed pain during/after test cannot be saved as a valid scaling result
+      // Exercise-attributed pain during/after test cannot be saved as a valid or legacy_unverified scaling result
       if (
         (painEvent.onset === 'during_exercise' || painEvent.onset === 'after_exercise') &&
         painEvent.intensity > 0 &&
-        resolvedQuality === 'valid'
+        (resolvedQuality === 'valid' || resolvedQuality === 'legacy_unverified')
       ) {
         resolvedQuality = 'pain_stopped';
       }
@@ -229,6 +236,7 @@ export function buildBenchmarkResultFromDraft(draft: BenchmarkModalDraft): Bench
 
     if (
       (resolvedQuality === 'valid' ||
+        resolvedQuality === 'legacy_unverified' ||
         resolvedQuality === 'submaximal' ||
         resolvedQuality === 'modified') &&
       cleanNum <= 0
@@ -241,14 +249,30 @@ export function buildBenchmarkResultFromDraft(draft: BenchmarkModalDraft): Bench
     numericValues[testId] = cleanNum;
     const stopReason: BenchmarkStopReason | undefined =
       resolvedQuality === 'pain_stopped' ? row.stopReason || 'pain' : row.stopReason;
+    const trimmedNote = row.note.trim() ? row.note.trim().slice(0, 300) : undefined;
+
+    if (
+      resolvedQuality !== 'legacy_unverified' ||
+      stopReason !== undefined ||
+      trimmedNote !== undefined ||
+      painEvent !== undefined
+    ) {
+      hasAnyExplicitNonLegacyAssessment = true;
+    }
 
     testAssessments[testId] = {
       quality: resolvedQuality,
       ...(stopReason ? { stopReason } : {}),
-      ...(row.note.trim() ? { note: row.note.trim().slice(0, 300) } : {}),
+      ...(trimmedNote ? { note: trimmedNote } : {}),
       ...(painEvent ? { painEvent } : {}),
     };
   }
+
+  // If the record started as a pure legacy benchmark without `testAssessments` and the user
+  // did NOT explicitly confirm/modify any test's quality or per-test details (e.g. only opened
+  // or edited general notes), keep `testAssessments` omitted so legacy status stays 100% intact.
+  const keepLegacyWithoutAssessments =
+    draft.sourceWasLegacyWithoutAssessments && !hasAnyExplicitNonLegacyAssessment;
 
   return {
     id: draft.existingId || `bench_${draft.dateKey}`,
@@ -258,7 +282,7 @@ export function buildBenchmarkResultFromDraft(draft: BenchmarkModalDraft): Bench
     maxPushups: numericValues.bench_max_pushups,
     upperBackHoldSeconds: numericValues.bench_upper_back_hold,
     notes: draft.notes.trim(),
-    testAssessments,
+    ...(keepLegacyWithoutAssessments ? {} : { testAssessments }),
   };
 }
 
@@ -302,10 +326,15 @@ export const BenchmarkModal: React.FC<BenchmarkModalProps> = ({
   const [postSaveLowPushupResult, setPostSaveLowPushupResult] = useState<BenchmarkResult | null>(
     null
   );
+  const hasSubmittedRef = useRef(false);
 
   // Reinitialize cleanly whenever the modal opens or targetDateKey changes
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      hasSubmittedRef.current = false;
+      return;
+    }
+    hasSubmittedRef.current = false;
     setPostSaveLowPushupResult(null);
     setDraft(
       buildInitialBenchmarkDraft({
@@ -366,12 +395,13 @@ export const BenchmarkModal: React.FC<BenchmarkModalProps> = ({
     const cleaned = rawVal.replace(/[^\d]/g, '');
     updateTest(testId, prev => {
       const num = cleaned === '' ? 0 : Number(cleaned);
-      let nextQuality = prev.quality;
+      let nextQuality: BenchmarkEffectiveQuality = prev.quality;
       if (num > 0 && prev.quality === 'not_performed') {
         nextQuality = 'valid';
       } else if (num <= 0 && prev.quality !== 'pain_stopped') {
         nextQuality = 'not_performed';
       }
+      // Note: if prev.quality === 'legacy_unverified' and num > 0, NEVER silently upgrade to 'valid'.
       return {
         ...prev,
         valueText: cleaned,
@@ -417,7 +447,8 @@ export const BenchmarkModal: React.FC<BenchmarkModalProps> = ({
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canSave) return;
+    if (!canSave || hasSubmittedRef.current) return;
+    hasSubmittedRef.current = true;
     onSaveBenchmarkResult(previewResult);
     const pushupsValidInLowIncline =
       Boolean(onSavePushupCalibration) &&
@@ -594,6 +625,14 @@ export const BenchmarkModal: React.FC<BenchmarkModalProps> = ({
                             Učitano iz današnjeg treninga
                           </span>
                         )}
+                        {row.quality === 'legacy_unverified' && (
+                          <span
+                            data-testid={`benchmark-legacy-badge-${testId}`}
+                            className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-200 border border-amber-500/35"
+                          >
+                            Stari zapis · kvaliteta nije potvrđena
+                          </span>
+                        )}
                       </div>
                       <p className="text-[11px] text-slate-400 leading-snug">
                         {meta.whatItMeasures}{' '}
@@ -671,6 +710,21 @@ export const BenchmarkModal: React.FC<BenchmarkModalProps> = ({
                           );
                         })}
                       </div>
+                      {row.quality === 'legacy_unverified' && (
+                        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 bg-amber-950/35 border border-amber-500/35 rounded-xl px-3 py-2">
+                          <span className="text-[11px] text-amber-200/95">
+                            Ovaj stari zapis ostaje konzervativno skaliran (90%) dok ga ručno ne potvrdiš.
+                          </span>
+                          <button
+                            type="button"
+                            data-testid={`benchmark-confirm-legacy-${testId}`}
+                            onClick={() => handleQualityChange(testId, 'valid')}
+                            className="px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/60 text-[11px] font-bold text-emerald-200 cursor-pointer shrink-0"
+                          >
+                            Potvrdi kao valjan
+                          </button>
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -869,11 +923,12 @@ export const BenchmarkModal: React.FC<BenchmarkModalProps> = ({
                         )}
                       </div>
 
-                      {(isNonValidAttempt || isExercisePainSelected) && (
-                        <p className="text-[11px] text-amber-300/90 bg-amber-950/30 border border-amber-500/25 rounded-xl px-3 py-2">
-                          Ovaj pokušaj se sprema u povijest radi iskrene evidencije, ali ne ulazi u skaliranje niti u lažnu usporedbu napretka.
-                        </p>
-                      )}
+                      {row.quality !== 'legacy_unverified' &&
+                        (isNonValidAttempt || isExercisePainSelected) && (
+                          <p className="text-[11px] text-amber-300/90 bg-amber-950/30 border border-amber-500/25 rounded-xl px-3 py-2">
+                            Ovaj pokušaj se sprema u povijest radi iskrene evidencije, ali ne ulazi u skaliranje niti u lažnu usporedbu napretka.
+                          </p>
+                        )}
                     </div>
                   )}
                 </div>

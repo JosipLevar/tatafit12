@@ -12,6 +12,7 @@ import {
 } from '../types/workout';
 import { getTimeUntilZagrebMidnight } from '../utils/dateUtils';
 import { getExerciseAlternatives, getWorkoutWarmup } from '../data/workouts';
+import type { BenchmarkScaling } from '../utils/benchmarkProgression';
 import {
   getEffectiveDailyTarget,
   getWorkoutDurationInfo,
@@ -78,6 +79,7 @@ interface DailyWorkoutCardProps {
   yesterdayDateLabel?: string;
   onMoveTodayLogToYesterday?: () => void;
   ownedEquipment?: EquipmentId[];
+  benchmarkScale?: BenchmarkScaling;
   skippedExerciseIds?: string[];
   onToggleSkipExercise?: (exId: string) => void;
   resolvedExercises?: ResolvedWorkoutExercise[];
@@ -116,6 +118,7 @@ export const DailyWorkoutCard: React.FC<DailyWorkoutCardProps> = ({
   yesterdayDateLabel,
   onMoveTodayLogToYesterday,
   ownedEquipment,
+  benchmarkScale,
   skippedExerciseIds = [],
   onToggleSkipExercise,
   resolvedExercises,
@@ -953,7 +956,12 @@ export const DailyWorkoutCard: React.FC<DailyWorkoutCardProps> = ({
             </p>
 
             <div className="space-y-2.5">
-              {getExerciseAlternatives(exerciseToSwap, displayedExercises, ownedEquipment).map(alt => (
+              {getExerciseAlternatives(
+                exerciseToSwap,
+                displayedExercises,
+                ownedEquipment,
+                benchmarkScale
+              ).map(alt => (
                 <div
                   key={alt.id}
                   className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 hover:border-emerald-500/40 transition-all flex flex-col justify-between gap-3"

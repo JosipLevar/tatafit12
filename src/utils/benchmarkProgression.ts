@@ -5,6 +5,8 @@ import {
   BenchmarkTestAssessment,
   BenchmarkTestId,
   BenchmarkTestQuality,
+  DailyWorkout,
+  ExerciseItem,
   InclineHeightPreset,
   PerformedExerciseRecord,
   PerformedSetLoad,
@@ -161,7 +163,10 @@ export const BENCHMARK_TEST_META: Record<BenchmarkTestId, BenchmarkTestMeta> = {
 // Validation & Sanitization Helpers
 // ============================================================================
 
-const ALLOWED_BENCHMARK_QUALITIES = new Set<string>(BENCHMARK_TEST_QUALITIES);
+const ALLOWED_BENCHMARK_QUALITIES = new Set<string>([
+  ...BENCHMARK_TEST_QUALITIES,
+  'legacy_unverified',
+]);
 const ALLOWED_STOP_REASONS = new Set<string>(BENCHMARK_STOP_REASONS);
 
 function clamp(n: number, min: number, max: number): number {
@@ -180,7 +185,7 @@ export function sanitizeBenchmarkTestAssessment(
   if (typeof obj.quality !== 'string' || !ALLOWED_BENCHMARK_QUALITIES.has(obj.quality)) {
     return undefined;
   }
-  const quality = obj.quality as BenchmarkTestQuality;
+  const quality = obj.quality as BenchmarkEffectiveQuality;
   const stopReason =
     typeof obj.stopReason === 'string' && ALLOWED_STOP_REASONS.has(obj.stopReason)
       ? (obj.stopReason as BenchmarkStopReason)
@@ -378,9 +383,15 @@ export function isStopReasonAllowedForValidTest(stopReason?: BenchmarkStopReason
  *   (with `pain` stopReason never upgrading anything into `valid`).
  */
 export function resolveQualityWithStopReason(
-  quality: BenchmarkTestQuality,
+  quality: BenchmarkEffectiveQuality,
   stopReason?: BenchmarkStopReason
-): BenchmarkTestQuality {
+): BenchmarkEffectiveQuality {
+  if (quality === 'legacy_unverified') {
+    if (isStopReasonAllowedForValidTest(stopReason)) return 'legacy_unverified';
+    if (stopReason === 'pain') return 'pain_stopped';
+    if (stopReason === 'setup_problem') return 'modified';
+    return 'submaximal';
+  }
   if (quality !== 'valid') return quality;
   if (isStopReasonAllowedForValidTest(stopReason)) return 'valid';
   if (stopReason === 'pain') return 'pain_stopped';
@@ -395,10 +406,12 @@ export function resolveQualityWithStopReason(
  * Rules:
  * - Legacy records without `testAssessments`: positive values are marked `legacy_unverified`
  *   (handled conservatively), 0/missing are `not_performed`.
- * - Benchmark 2.0 records with `testAssessments`: missing test entries default to `not_performed`.
- * - A test with value <= 0 can NEVER be `valid`.
+ * - Benchmark 2.0 records with `testAssessments`: missing test entries default to `not_performed`;
+ *   untouched legacy entries explicitly marked `legacy_unverified` stay `legacy_unverified`
+ *   (never silently upgraded to `valid`).
+ * - A test with value <= 0 can NEVER be `valid` or `legacy_unverified`.
  * - A test with exercise-attributed pain (`during_exercise` or `after_exercise`, intensity > 0)
- *   can NEVER be `valid` (elevated to `pain_stopped` if marked `valid`).
+ *   can NEVER be `valid` or `legacy_unverified` (elevated to `pain_stopped`).
  * - Pre-existing pain (`before_exercise`) is NOT attributed to the test and does NOT automatically
  *   invalidate a `valid` test.
  * - A `valid` test MUST have `stopReason` equal to `undefined` or `'technical_limit'`.
@@ -421,7 +434,9 @@ export function getEffectiveBenchmarkTestQuality(
   }
 
   if (hasExerciseAttributedPain(assessment)) {
-    return assessment.quality === 'valid' ? 'pain_stopped' : assessment.quality;
+    return assessment.quality === 'valid' || assessment.quality === 'legacy_unverified'
+      ? 'pain_stopped'
+      : assessment.quality;
   }
 
   const reconciledQuality = resolveQualityWithStopReason(
@@ -429,8 +444,8 @@ export function getEffectiveBenchmarkTestQuality(
     assessment.stopReason
   );
 
-  if (reconciledQuality === 'valid') {
-    return value > 0 ? 'valid' : 'not_performed';
+  if (reconciledQuality === 'valid' || reconciledQuality === 'legacy_unverified') {
+    return value > 0 ? reconciledQuality : 'not_performed';
   }
 
   if (reconciledQuality === 'submaximal' || reconciledQuality === 'modified') {
@@ -601,7 +616,11 @@ export function buildBenchmarkComparison(
 ): BenchmarkComparisonReport {
   const earlierRecords = sortBenchmarkHistory(history).filter(b => b.dateKey < current.dateKey);
   const isFirstBenchmark = earlierRecords.length === 0;
-  const isLegacyCurrent = !current.testAssessments;
+  const isLegacyCurrent =
+    !current.testAssessments ||
+    BENCHMARK_TEST_IDS.some(
+      id => getEffectiveBenchmarkTestQuality(current, id) === 'legacy_unverified'
+    );
 
   let attemptedCount = 0;
   let validCount = 0;
@@ -2497,3 +2516,371 @@ export function computeBenchmarkScaling(
     aiPromptSummary,
   };
 }
+
+// ============================================================================
+// Single-Source Push-Up Constraint Enforcement Across All Workout Generators
+// ============================================================================
+
+const HANDLES_TEXT_PATTERN = /(na\s+ručkama|ručkama|ručke|parallet|deficit|duboki\s+sklek|dubokih\s+ručki|dubokih\s+sklek)/i;
+const INCLINE_TEXT_PATTERN = /(incline|povišen|kosi\s+sklek|zid|kauč|stola|pult|klup)/i;
+const HORIZONTAL_PUSHUP_PATTERN = /(push[\s_-]?up|sklek)/i;
+const PIKE_PUSHUP_PATTERN = /\bpike\b/i;
+
+/**
+ * Identifies horizontal push-up exercises governed by Benchmark 2.0 low-zone push-up constraints.
+ * Explicitly excludes:
+ * - `bench_max_pushups` (the standardized floor benchmark test itself)
+ * - `pike` shoulder presses (vertical overhead pressing pattern, not horizontal push-up)
+ */
+export function isHorizontalPushupExercise(
+  exercise: Pick<ExerciseItem, 'id' | 'name' | 'croatianName'>
+): boolean {
+  const id = (exercise.id || '').toLowerCase();
+  if (id === 'bench_max_pushups') return false;
+  if (id.includes('triceps_dip')) return false;
+  const combined = `${id} ${exercise.name || ''} ${exercise.croatianName || ''}`.toLowerCase();
+  if (PIKE_PUSHUP_PATTERN.test(combined)) return false;
+  return HORIZONTAL_PUSHUP_PATTERN.test(combined);
+}
+
+function stripHandlesFromMetadata(
+  metadata?: ExerciseItem['metadata']
+): ExerciseItem['metadata'] {
+  if (!metadata || !Array.isArray(metadata.requiredEquipment)) return metadata;
+  if (!metadata.requiredEquipment.includes('mini_parallettes')) return metadata;
+  return {
+    ...metadata,
+    requiredEquipment: metadata.requiredEquipment.filter(eq => eq !== 'mini_parallettes'),
+  };
+}
+
+function scrubHandlesMentionsHr(text: string, replacement: string): string {
+  if (!text) return text;
+  return text
+    .replace(/dubokih\s+sklekova\s+na\s+ručkama/gi, replacement)
+    .replace(/duboki\s+sklekovi\s+na\s+ručkama/gi, replacement)
+    .replace(/sklekovi\s+na\s+ručkama/gi, replacement)
+    .replace(/sklekova\s+na\s+ručkama/gi, replacement)
+    .replace(/na\s+ručkama\s*\(parallettes\)/gi, '')
+    .replace(/na\s+mini\s+parallettes/gi, '')
+    .replace(/na\s+ručkama/gi, '')
+    .replace(/s\s+ručkama/gi, '')
+    .replace(/mini\s+parallettes/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+/**
+ * Single source of truth enforcing Benchmark 2.0 push-up constraints on ANY `ExerciseItem`
+ * regardless of origin (Phase 3 A/B/C/D, Daily Workout Generator, EMOM, Pyramid, Calisthenics,
+ * Push-up Challenge, Tata Mode, Swap Alternatives, AI Coach Custom Workout / Replacement).
+ *
+ * Guarantees:
+ * - Zone 1–4 (`low_incline`):
+ *   - NEVER prescribes handles/deficit push-ups or floor push-ups.
+ *   - NEVER leaves generic uncalibrated `incline_pushup` targets (e.g. 10–12) without calibration.
+ *   - When calibrated: binds exact calibrated variant label, `variantSignature`, `defaultLoadMetadata`,
+ *     and caps working reps to calibrated capacity (`scale.pushWorkingReps`).
+ *   - When uncalibrated: binds temporary uncalibrated variant (`PUSHUP_VARIANT_SIGNATURE_INCLINE_UNCALIBRATED`),
+ *     preserves 3×5=15 temporary Challenge protocol, and caps working reps to `scale.pushWorkingReps` (8).
+ * - Zone 5–10 (`low_floor`):
+ *   - NEVER prescribes handles/deficit push-ups (`mini_parallettes` stripped from metadata).
+ *   - Standard push-ups use `PUSHUP_VARIANT_SIGNATURE_STANDARD_FLOOR` with working reps strictly
+ *     below `scale.effectiveMaxPushups` (`<= Math.min(scale.pushWorkingReps, scale.effectiveMaxPushups - 1)`).
+ * - Zone 11+ (`mid` / `high`) or `default_no_benchmark`: returns exercise unchanged.
+ */
+export function enforceBenchmarkPushupConstraintsOnExercise(
+  exercise: ExerciseItem,
+  scale: BenchmarkScaling
+): ExerciseItem {
+  if (!isHorizontalPushupExercise(exercise)) {
+    return exercise;
+  }
+
+  if (scale.pushupSubZone !== 'low_incline' && scale.pushupSubZone !== 'low_floor') {
+    return exercise;
+  }
+
+  const idLower = (exercise.id || '').toLowerCase();
+  const isChallengeMain = idLower === 'chal_pushups';
+  const isChallengeMicro = idLower === 'chal_pushups_micro';
+  const isPyramid = idLower.includes('pyr_pushup') || idLower.includes('pyramid_pushup');
+  const isEmom = idLower.includes('emom_pushup');
+  const cleanedMetadata = stripHandlesFromMetadata(exercise.metadata);
+  const metadataPatch = cleanedMetadata ? { metadata: cleanedMetadata } : {};
+  const loadPatch = scale.pushLoadMetadata ? { defaultLoadMetadata: scale.pushLoadMetadata } : {};
+  const rawTarget =
+    typeof exercise.targetCount === 'number' &&
+    Number.isFinite(exercise.targetCount) &&
+    exercise.targetCount > 0
+      ? Math.round(exercise.targetCount)
+      : undefined;
+
+  if (scale.pushupSubZone === 'low_incline') {
+    const isCalibrated =
+      scale.pushupRegressionStatus === 'calibrated' && Boolean(scale.activePushupCalibration);
+    const plan = scale.pushupChallengePlan;
+    const safeVariantSig = isCalibrated
+      ? scale.pushupVariantSignature
+      : PUSHUP_VARIANT_SIGNATURE_INCLINE_UNCALIBRATED;
+    const safeLabel = isCalibrated
+      ? scale.pushupVariantLabel
+      : 'Povišeni sklekovi (privremeno prije kalibracije)';
+    const safeTip = scale.pushVariationTip;
+
+    if (isChallengeMain) {
+      return {
+        ...exercise,
+        name: safeLabel,
+        croatianName: isCalibrated
+          ? `${plan.variantLabel} (${plan.sets}×${plan.repsPerSet} = ${plan.dailyTarget} ukupno)`
+          : `Privremena kalibracija: ${plan.sets}×${plan.repsPerSet} povišenih sklekova (${plan.dailyTarget} ukupno)`,
+        sets: plan.sets,
+        reps: `${plan.dailyTarget} ukupno (${plan.sets}×${plan.repsPerSet}, cilj RIR ≥ 4)`,
+        targetCount: plan.dailyTarget,
+        variantSignature: safeVariantSig,
+        backFriendlyTip: safeTip,
+        ...loadPatch,
+        ...metadataPatch,
+      };
+    }
+
+    if (isChallengeMicro) {
+      const microReps = Math.min(12, plan.repsPerSet);
+      const microSets = 2;
+      const microTotal = microSets * microReps;
+      return {
+        ...exercise,
+        name: isCalibrated
+          ? `${plan.variantLabel} (${microSets}×${microReps})`
+          : `Privremeni povišeni sklekovi (${microSets}×${microReps})`,
+        croatianName: isCalibrated
+          ? `${plan.variantLabel} (${microSets}×${microReps} = ${microTotal} ukupno)`
+          : `Privremeni povišeni sklekovi (${microSets}×${microReps} = ${microTotal} ukupno)`,
+        sets: microSets,
+        reps: `${microTotal} ukupno (${microSets}×${microReps}, cilj RIR ≥ 4)`,
+        targetCount: microTotal,
+        variantSignature: safeVariantSig,
+        backFriendlyTip: safeTip,
+        ...loadPatch,
+        ...metadataPatch,
+      };
+    }
+
+    if (isPyramid) {
+      const safeTotal =
+        rawTarget !== undefined ? Math.min(rawTarget, scale.pyramidTotalReps) : scale.pyramidTotalReps;
+      return {
+        ...exercise,
+        name:
+          exercise.name && !HANDLES_TEXT_PATTERN.test(exercise.name) && INCLINE_TEXT_PATTERN.test(exercise.name)
+            ? exercise.name
+            : safeLabel,
+        croatianName:
+          exercise.croatianName &&
+          !HANDLES_TEXT_PATTERN.test(exercise.croatianName) &&
+          INCLINE_TEXT_PATTERN.test(exercise.croatianName) &&
+          (!isCalibrated || exercise.croatianName.includes(scale.pushupVariantLabel))
+            ? exercise.croatianName
+            : `${safeLabel} (${safeTotal} ukupno)`,
+        targetCount: safeTotal,
+        variantSignature: safeVariantSig,
+        backFriendlyTip: safeTip,
+        ...loadPatch,
+        ...metadataPatch,
+      };
+    }
+
+    const maxAllowedReps = isEmom
+      ? Math.max(1, scale.emomPushReps)
+      : Math.max(1, scale.pushWorkingReps);
+    const safeTarget =
+      rawTarget !== undefined ? Math.max(1, Math.min(rawTarget, maxAllowedReps)) : maxAllowedReps;
+    const repsLabel = isEmom
+      ? `${safeTarget} ponavljanja (${isCalibrated ? 'kalibrirano povišenje' : 'privremeno povišenje'})`
+      : `${safeTarget} ponavljanja (${isCalibrated ? 'kalibrirano povišenje' : 'privremeno prije kalibracije'})`;
+
+    const existingDescription = exercise.description || '';
+    const safeDescription =
+      HANDLES_TEXT_PATTERN.test(existingDescription) ||
+      !INCLINE_TEXT_PATTERN.test(existingDescription)
+        ? isCalibrated
+          ? `Izvodi ${safeTarget} tehnički čistih ponavljanja u kalibriranoj varijanti: ${safeLabel}. Bez dubokih ručki i bez spuštanja na pod dok benchmark sklekova ne dosegne 5+.`
+          : `Privremeni režim (benchmark 1–4): izvodi ${safeTarget} kontroliranih povišenih sklekova bez dubokih ručki dok ne potvrdiš individualnu kalibraciju visine (8–12 čistih pon. @ 2–3 RIR bez boli).`
+        : scrubHandlesMentionsHr(existingDescription, safeLabel);
+
+    return {
+      ...exercise,
+      name: safeLabel,
+      croatianName: `${safeLabel} (${safeTarget} pon.)`,
+      reps: repsLabel,
+      targetCount: safeTarget,
+      variantSignature: safeVariantSig,
+      description: safeDescription,
+      backFriendlyTip: safeTip,
+      ...loadPatch,
+      ...metadataPatch,
+    };
+  }
+
+  // Zone 5–10 (`low_floor`): standard floor push-ups ONLY — strictly NO handles/deficit,
+  // and working set reps strictly below `effectiveMaxPushups`.
+  const isExplicitInclineAlt =
+    (idLower.includes('incline') ||
+      (INCLINE_TEXT_PATTERN.test(exercise.croatianName || '') &&
+        !HANDLES_TEXT_PATTERN.test(exercise.croatianName || ''))) &&
+    !isChallengeMain &&
+    !isChallengeMicro &&
+    !isPyramid &&
+    !isEmom;
+
+  if (isExplicitInclineAlt) {
+    // Voluntary incline regression alternative in zone 5–10: strip handles, keep conservative reps
+    const safeAltTarget = rawTarget !== undefined ? Math.max(1, Math.min(rawTarget, 12)) : 8;
+    return {
+      ...exercise,
+      reps: `${safeAltTarget} ponavljanja (povišena regresija)`,
+      targetCount: safeAltTarget,
+      description: scrubHandlesMentionsHr(exercise.description || '', 'povišeni sklekovi'),
+      ...metadataPatch,
+    };
+  }
+
+  const floorStrictCeiling = Math.max(1, scale.effectiveMaxPushups - 1);
+  const floorWorkingCeiling = Math.max(
+    1,
+    Math.min(scale.pushWorkingReps, floorStrictCeiling)
+  );
+  const floorLabel = 'Standardni sklekovi na podu';
+
+  if (isChallengeMain) {
+    const plan = scale.pushupChallengePlan;
+    return {
+      ...exercise,
+      name: floorLabel,
+      croatianName: `${floorLabel} (${plan.sets}×${plan.repsPerSet} = ${plan.dailyTarget} ukupno)`,
+      sets: plan.sets,
+      reps: `${plan.dailyTarget} ukupno (${plan.sets}×${plan.repsPerSet}, cilj RIR ≥ 4)`,
+      targetCount: plan.dailyTarget,
+      variantSignature: PUSHUP_VARIANT_SIGNATURE_STANDARD_FLOOR,
+      backFriendlyTip: scale.pushVariationTip,
+      ...loadPatch,
+      ...metadataPatch,
+    };
+  }
+
+  if (isChallengeMicro) {
+    const plan = scale.pushupChallengePlan;
+    const microReps = Math.min(12, Math.min(plan.repsPerSet, floorStrictCeiling));
+    const microSets = 2;
+    const microTotal = microSets * microReps;
+    return {
+      ...exercise,
+      name: `${floorLabel} (${microSets}×${microReps})`,
+      croatianName: `${floorLabel} (${microSets}×${microReps} = ${microTotal} ukupno)`,
+      sets: microSets,
+      reps: `${microTotal} ukupno (${microSets}×${microReps}, cilj RIR ≥ 4)`,
+      targetCount: microTotal,
+      variantSignature: PUSHUP_VARIANT_SIGNATURE_STANDARD_FLOOR,
+      backFriendlyTip: scale.pushVariationTip,
+      ...loadPatch,
+      ...metadataPatch,
+    };
+  }
+
+  if (isPyramid) {
+    const safeTotal =
+      rawTarget !== undefined ? Math.min(rawTarget, scale.pyramidTotalReps) : scale.pyramidTotalReps;
+    const cleanName = HANDLES_TEXT_PATTERN.test(exercise.name || '')
+      ? scrubHandlesMentionsHr(exercise.name, floorLabel)
+      : exercise.name;
+    const cleanCroatianName =
+      exercise.croatianName && HANDLES_TEXT_PATTERN.test(exercise.croatianName)
+        ? scrubHandlesMentionsHr(exercise.croatianName, floorLabel)
+        : exercise.croatianName;
+    return {
+      ...exercise,
+      name: cleanName || floorLabel,
+      croatianName: cleanCroatianName || `${floorLabel} (${safeTotal} ukupno)`,
+      targetCount: safeTotal,
+      variantSignature: PUSHUP_VARIANT_SIGNATURE_STANDARD_FLOOR,
+      backFriendlyTip: scale.pushVariationTip,
+      ...loadPatch,
+      ...metadataPatch,
+    };
+  }
+
+  const maxAllowedReps = isEmom
+    ? Math.max(1, Math.min(scale.emomPushReps, floorStrictCeiling))
+    : floorWorkingCeiling;
+  const safeTarget =
+    rawTarget !== undefined ? Math.max(1, Math.min(rawTarget, maxAllowedReps)) : maxAllowedReps;
+  const needsNameFix =
+    HANDLES_TEXT_PATTERN.test(exercise.name || '') ||
+    HANDLES_TEXT_PATTERN.test(exercise.croatianName || '');
+  const needsRepsFix =
+    needsNameFix ||
+    rawTarget === undefined ||
+    rawTarget > maxAllowedReps ||
+    HANDLES_TEXT_PATTERN.test(exercise.reps || '');
+
+  return {
+    ...exercise,
+    name: needsNameFix ? floorLabel : exercise.name,
+    croatianName: needsNameFix ? `${floorLabel} (${safeTarget} pon.)` : exercise.croatianName,
+    reps: needsRepsFix ? `${safeTarget} ponavljanja (standardni na podu)` : exercise.reps,
+    targetCount: safeTarget,
+    variantSignature: PUSHUP_VARIANT_SIGNATURE_STANDARD_FLOOR,
+    description: HANDLES_TEXT_PATTERN.test(exercise.description || '')
+      ? `Standardni sklekovi na podu (bez dubokih ručki): ${safeTarget} tehnički čistih ponavljanja uz rezervu ispod benchmark maksimuma (${scale.effectiveMaxPushups}).`
+      : exercise.description,
+    backFriendlyTip: HANDLES_TEXT_PATTERN.test(exercise.backFriendlyTip || '')
+      ? scale.pushVariationTip
+      : exercise.backFriendlyTip,
+    ...loadPatch,
+    ...metadataPatch,
+  };
+}
+
+/**
+ * Enforces Benchmark 2.0 push-up constraints across an entire `DailyWorkout`
+ * (both `exercises` and `microExercises`, plus removing handles wording from metadata in low zones).
+ */
+export function enforceBenchmarkPushupConstraintsOnWorkout(
+  workout: DailyWorkout,
+  scale: BenchmarkScaling
+): DailyWorkout {
+  if (scale.pushupSubZone !== 'low_incline' && scale.pushupSubZone !== 'low_floor') {
+    return workout;
+  }
+
+  const replacementPhrase =
+    scale.pushupSubZone === 'low_incline'
+      ? scale.pushupVariantLabel
+      : 'standardnih sklekova na podu';
+
+  const cleanText = (val?: string): string | undefined =>
+    val && HANDLES_TEXT_PATTERN.test(val)
+      ? scrubHandlesMentionsHr(val, replacementPhrase)
+      : val;
+
+  return {
+    ...workout,
+    title: cleanText(workout.title) || workout.title,
+    tagline: cleanText(workout.tagline) || workout.tagline,
+    description: cleanText(workout.description) || workout.description,
+    dadTip: cleanText(workout.dadTip) || workout.dadTip,
+    exercises: (workout.exercises || []).map(ex =>
+      enforceBenchmarkPushupConstraintsOnExercise(ex, scale)
+    ),
+    ...(Array.isArray(workout.microExercises)
+      ? {
+          microExercises: workout.microExercises.map(ex =>
+            enforceBenchmarkPushupConstraintsOnExercise(ex, scale)
+          ),
+        }
+      : {}),
+  };
+}
+
+

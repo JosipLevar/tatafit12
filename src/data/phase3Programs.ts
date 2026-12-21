@@ -10,7 +10,11 @@ import {
   WorkoutType,
   WorkoutWarmup,
 } from '../types/workout';
-import { BenchmarkScaling, computeBenchmarkScaling } from '../utils/benchmarkProgression';
+import {
+  BenchmarkScaling,
+  computeBenchmarkScaling,
+  enforceBenchmarkPushupConstraintsOnWorkout,
+} from '../utils/benchmarkProgression';
 import { enrichWorkoutWithMetadata } from './exerciseCatalog';
 
 /**
@@ -1206,7 +1210,7 @@ export function buildPhase3Workouts(ctx: Phase3ProgramBuildContext): DailyWorkou
     strengthDWorkout,
     hipMobilityWorkout,
     spineThoracicWorkout,
-  ].map(enrichWorkoutWithMetadata);
+  ].map(w => enrichWorkoutWithMetadata(enforceBenchmarkPushupConstraintsOnWorkout(w, scale)));
 }
 
 /**

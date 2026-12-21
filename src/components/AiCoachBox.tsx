@@ -11,6 +11,7 @@ import {
   MessageSquare,
 } from 'lucide-react';
 import { sendAiCoachChatMessage, AiChatMessage } from '../utils/aiCoach';
+import type { BenchmarkScaling } from '../utils/benchmarkProgression';
 import {
   WorkoutType,
   EquipmentId,
@@ -63,6 +64,7 @@ interface AiCoachBoxProps {
   isDadMode?: boolean;
   recentWorkouts?: WorkoutLog[];
   benchmarkSummary?: string;
+  benchmarkScale?: BenchmarkScaling;
   loadMonitorContext?: string;
   equipmentInventory?: EquipmentId[];
   onApplyExerciseReplacement?: (replacement: ExerciseReplacement) => void;
@@ -82,6 +84,7 @@ export const AiCoachBox: React.FC<AiCoachBoxProps> = ({
   isDadMode = true,
   recentWorkouts = [],
   benchmarkSummary = '',
+  benchmarkScale,
   loadMonitorContext = '',
   equipmentInventory,
   onApplyExerciseReplacement,
@@ -166,6 +169,7 @@ export const AiCoachBox: React.FC<AiCoachBoxProps> = ({
         isDadMode,
         recentWorkouts,
         benchmarkSummary,
+        benchmarkScale,
         loadMonitorContext,
         equipmentInventory,
       });

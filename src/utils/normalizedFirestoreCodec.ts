@@ -26,6 +26,7 @@ import {
   ALLOWED_PAIN_ONSETS,
   ALLOWED_PAIN_RATING_SOURCES,
   ALLOWED_SET_STATUSES,
+  classifySessionLogDocId,
   deserializeWorkoutLogFromFirestore,
   isPreviousFormatSessionDocId,
   makePreviousSessionLogDocId,
@@ -2632,6 +2633,27 @@ export async function persistWorkoutLogWithAdapter(params: {
     if (bundle.parentDoc.skippedExerciseIds !== undefined) {
       nextParent.skippedExerciseIds = bundle.parentDoc.skippedExerciseIds;
     }
+    if (bundle.parentDoc.title !== undefined) {
+      nextParent.title = bundle.parentDoc.title;
+    }
+    if (bundle.parentDoc.schemaVersion !== undefined) {
+      nextParent.schemaVersion = bundle.parentDoc.schemaVersion;
+    }
+    if (bundle.parentDoc.plannedWorkoutId !== undefined) {
+      nextParent.plannedWorkoutId = bundle.parentDoc.plannedWorkoutId;
+    }
+    if (bundle.parentDoc.plannedTitle !== undefined) {
+      nextParent.plannedTitle = bundle.parentDoc.plannedTitle;
+    }
+    if (bundle.parentDoc.plannedType !== undefined) {
+      nextParent.plannedType = bundle.parentDoc.plannedType;
+    }
+    if (bundle.parentDoc.plannedExerciseIds !== undefined) {
+      nextParent.plannedExerciseIds = bundle.parentDoc.plannedExerciseIds;
+    }
+    if (bundle.parentDoc.replacedExercises !== undefined) {
+      nextParent.replacedExercises = bundle.parentDoc.replacedExercises;
+    }
     if (bundle.parentDoc.sessionConfirmedWithoutExerciseTracking !== undefined) {
       nextParent.sessionConfirmedWithoutExerciseTracking =
         bundle.parentDoc.sessionConfirmedWithoutExerciseTracking;
@@ -2659,6 +2681,8 @@ export type SessionDocIdMigrationStatus =
   | 'preserved_historical_extended'
   | 'deferred_incomplete_source'
   | 'deferred_incomplete_target'
+  | 'deferred_ambiguous_source'
+  | 'deferred_conflict'
   | 'failed';
 
 export interface SessionDocIdMigrationEntry {
@@ -2708,6 +2732,107 @@ export interface WorkoutLogMigrationAdapter {
   deleteDocAndChildren: (docId: string) => Promise<{ deletedChildCount: number; deletedParent: boolean }>;
 }
 
+function deepSemanticEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') {
+    return false;
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!deepSemanticEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  const objA = a as Record<string, unknown>;
+  const objB = b as Record<string, unknown>;
+  const keysA = Object.keys(objA).filter(k => objA[k] !== undefined);
+  const keysB = Object.keys(objB).filter(k => objB[k] !== undefined);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (!Object.prototype.hasOwnProperty.call(objB, key)) return false;
+    if (!deepSemanticEqual(objA[key], objB[key])) return false;
+  }
+  return true;
+}
+
+const SEMANTIC_PARENT_VERIFICATION_KEYS = [
+  'ownerId',
+  'sessionId',
+  'dateKey',
+  'workoutId',
+  'title',
+  'type',
+  'status',
+  'completedAt',
+  'durationMinutes',
+  'userNotes',
+  'detailsMode',
+  'detailsStatus',
+  'schemaVersion',
+  'painRating',
+  'difficultyFeedback',
+  'rpe',
+  'challengeRepsCompleted',
+  'modeUsed',
+  'sessionConfirmedWithoutExerciseTracking',
+  'completedExerciseIds',
+  'skippedExerciseIds',
+  'plannedWorkoutId',
+  'plannedTitle',
+  'plannedType',
+  'plannedExerciseIds',
+  'replacedExercises',
+  'metrics',
+] as const;
+
+function verifyChildCollectionSemantically(params: {
+  label: 'performedExercises' | 'sets' | 'painEvents';
+  canonicalDocId: string;
+  ownerId: string;
+  actualDocs: Array<{ id: string; data: Record<string, unknown> }>;
+  expectedDocs: Array<{ docId: string; data: object }>;
+}): string | null {
+  const { label, canonicalDocId, ownerId, actualDocs, expectedDocs } = params;
+  if (actualDocs.length !== expectedDocs.length) {
+    return `Child collection "${label}" count mismatch (${actualDocs.length}/${expectedDocs.length}).`;
+  }
+
+  const actualById = new Map<string, Record<string, unknown>>();
+  for (const d of actualDocs) {
+    actualById.set(d.id, d.data);
+  }
+
+  for (const expected of expectedDocs) {
+    const actual = actualById.get(expected.docId);
+    if (!actual) {
+      return `Missing expected "${label}" child doc "${expected.docId}".`;
+    }
+    if (actual.logId !== canonicalDocId) {
+      return `Child document "${label}/${expected.docId}" has wrong logId "${String(actual.logId)}" (expected "${canonicalDocId}").`;
+    }
+    if (actual.ownerId !== ownerId) {
+      return `Child document "${label}/${expected.docId}" has wrong ownerId.`;
+    }
+    const expectedData = expected.data as Record<string, unknown>;
+    const allKeys = new Set([
+      ...Object.keys(expectedData),
+      ...Object.keys(actual),
+    ]);
+    for (const key of allKeys) {
+      if (key === 'createdAt' || key === 'updatedAt') continue;
+      const expVal = expectedData[key];
+      const actVal = actual[key];
+      if (expVal === undefined && actVal === undefined) continue;
+      if (!deepSemanticEqual(actVal, expVal)) {
+        return `Child document "${label}/${expected.docId}" semantic mismatch on field "${key}".`;
+      }
+    }
+  }
+
+  return null;
+}
+
 async function verifyCanonicalDocComplete(params: {
   canonicalDocId: string;
   expectedSessionId: string;
@@ -2738,40 +2863,59 @@ async function verifyCanonicalDocComplete(params: {
       reason: `Canonical target document is not complete (detailsMode=${String(parentData.detailsMode)}, detailsStatus=${String(parentData.detailsStatus)}).`,
     };
   }
-  if (parentData.status !== expectedLog.status) {
-    return {
-      verified: false,
-      parentData,
-      reason: `Canonical target document status mismatch (${String(parentData.status)} !== ${expectedLog.status}).`,
-    };
-  }
 
   const expectedBundle = buildNormalizedWorkoutLogBundle(expectedLog, ownerId, canonicalDocId);
-  const children = await adapter.fetchAllChildren(canonicalDocId);
-  if (
-    children.performedExercises.docs.length !== expectedBundle.performedExercises.length ||
-    children.sets.docs.length !== expectedBundle.sets.length ||
-    children.painEvents.docs.length !== expectedBundle.painEvents.length
-  ) {
-    return {
-      verified: false,
-      parentData,
-      reason: `Canonical child subcollection counts do not match expected bundle (pe=${children.performedExercises.docs.length}/${expectedBundle.performedExercises.length}, sets=${children.sets.docs.length}/${expectedBundle.sets.length}, pain=${children.painEvents.docs.length}/${expectedBundle.painEvents.length}).`,
-    };
-  }
+  const expectedParent: Record<string, unknown> = {
+    ...expectedBundle.parentDoc,
+    detailsMode: 'normalized',
+    detailsStatus: 'complete',
+  };
 
-  for (const childDoc of [
-    ...children.performedExercises.docs,
-    ...children.sets.docs,
-    ...children.painEvents.docs,
-  ]) {
-    if (childDoc.data.logId !== canonicalDocId) {
+  for (const key of SEMANTIC_PARENT_VERIFICATION_KEYS) {
+    const expVal = expectedParent[key];
+    const actVal = parentData[key];
+    if (expVal === undefined && actVal === undefined) continue;
+    if (!deepSemanticEqual(actVal, expVal)) {
       return {
         verified: false,
         parentData,
-        reason: `Child document "${childDoc.id}" has wrong logId "${String(childDoc.data.logId)}" (expected "${canonicalDocId}").`,
+        reason: `Canonical target parent semantic mismatch on field "${key}".`,
       };
     }
+  }
+
+  const children = await adapter.fetchAllChildren(canonicalDocId);
+  const peErr = verifyChildCollectionSemantically({
+    label: 'performedExercises',
+    canonicalDocId,
+    ownerId,
+    actualDocs: children.performedExercises.docs,
+    expectedDocs: expectedBundle.performedExercises,
+  });
+  if (peErr) {
+    return { verified: false, parentData, reason: peErr };
+  }
+
+  const setsErr = verifyChildCollectionSemantically({
+    label: 'sets',
+    canonicalDocId,
+    ownerId,
+    actualDocs: children.sets.docs,
+    expectedDocs: expectedBundle.sets,
+  });
+  if (setsErr) {
+    return { verified: false, parentData, reason: setsErr };
+  }
+
+  const painErr = verifyChildCollectionSemantically({
+    label: 'painEvents',
+    canonicalDocId,
+    ownerId,
+    actualDocs: children.painEvents.docs,
+    expectedDocs: expectedBundle.painEvents,
+  });
+  if (painErr) {
+    return { verified: false, parentData, reason: painErr };
   }
 
   return { verified: true, parentData };
@@ -2855,20 +2999,23 @@ export async function migratePreviousSessionWorkoutLogsWithAdapter(params: {
     finalSnapMap.set(snap.id, snap);
   }
 
-  const localBySessionId = new Map<string, WorkoutLog>();
+  const localBySessionKey = new Map<string, WorkoutLog>();
   for (const localLog of localLogs) {
     if (isIncompleteWritingCloudLog(localLog)) continue;
     const resolved = resolveAnyStoredWorkoutSessionId(localLog.sessionId);
     if (!resolved) continue;
-    const prev = localBySessionId.get(resolved.sessionId);
+    const dateKey = typeof localLog.dateKey === 'string' ? localLog.dateKey.trim() : '';
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) continue;
+    const compositeKey = `${dateKey}::${resolved.sessionId}`;
+    const prev = localBySessionKey.get(compositeKey);
     if (!prev) {
-      localBySessionId.set(resolved.sessionId, localLog);
+      localBySessionKey.set(compositeKey, localLog);
     } else {
       const winner = chooseAuthoritativeWorkoutLogCandidate(
         { log: prev, source: 'local', isComplete: true },
         { log: localLog, source: 'local', isComplete: true }
       );
-      localBySessionId.set(resolved.sessionId, winner.log);
+      localBySessionKey.set(compositeKey, winner.log);
     }
   }
 
@@ -2882,12 +3029,13 @@ export async function migratePreviousSessionWorkoutLogsWithAdapter(params: {
   interface GroupedSessionSnaps {
     sessionId: string;
     dateKey: string;
+    compositeKey: string;
     canonicalDocId: string;
     canonicalSnap: { id: string; data: Record<string, unknown> } | null;
     oldSnaps: Array<{ id: string; data: Record<string, unknown> }>;
   }
 
-  const groupsBySessionId = new Map<string, GroupedSessionSnaps>();
+  const groupsBySessionKey = new Map<string, GroupedSessionSnaps>();
 
   for (const snap of allLogSnapshots) {
     const rawSessionId = snap.data.sessionId;
@@ -2922,38 +3070,53 @@ export async function migratePreviousSessionWorkoutLogsWithAdapter(params: {
     }
 
     const canonicalDocId = `${dateKey}__sid__${resolved.sessionId}`;
-    let group = groupsBySessionId.get(resolved.sessionId);
+    const classification = classifySessionLogDocId(snap.id, {
+      dateKey,
+      workoutId: String(snap.data.workoutId || ''),
+      sessionId: resolved.sessionId,
+    });
+
+    if (classification === 'ambiguous') {
+      deferredCount += 1;
+      entries.push({
+        sessionId: resolved.sessionId,
+        oldDocId: snap.id,
+        canonicalDocId,
+        status: 'deferred_ambiguous_source',
+        deletedOldDoc: false,
+        reason: `Document ID "${snap.id}" matches neither canonical "${canonicalDocId}" nor exact previous format; preserved untouched without guessing.`,
+      });
+      continue;
+    }
+
+    const compositeKey = `${dateKey}::${resolved.sessionId}`;
+    let group = groupsBySessionKey.get(compositeKey);
     if (!group) {
       group = {
         sessionId: resolved.sessionId,
         dateKey,
+        compositeKey,
         canonicalDocId,
         canonicalSnap: null,
         oldSnaps: [],
       };
-      groupsBySessionId.set(resolved.sessionId, group);
+      groupsBySessionKey.set(compositeKey, group);
     }
 
-    if (snap.id === canonicalDocId) {
+    if (classification === 'canonical') {
       group.canonicalSnap = snap;
-    } else if (
-      isPreviousFormatSessionDocId(snap.id, {
-        dateKey,
-        workoutId: String(snap.data.workoutId || ''),
-        sessionId: resolved.sessionId,
-      })
-    ) {
+    } else if (classification === 'previous_format') {
       group.oldSnaps.push(snap);
     }
   }
 
-  for (const group of groupsBySessionId.values()) {
+  for (const group of groupsBySessionKey.values()) {
     if (group.oldSnaps.length === 0) {
       // Already canonical only -> idempotent no-op
       continue;
     }
 
-    const { sessionId, canonicalDocId, oldSnaps } = group;
+    const { sessionId, compositeKey, canonicalDocId, oldSnaps } = group;
 
     try {
       // Re-read canonical parent directly to avoid acting on stale list state
@@ -3039,7 +3202,7 @@ export async function migratePreviousSessionWorkoutLogsWithAdapter(params: {
           : c;
       }
 
-      const localLog = localBySessionId.get(sessionId) ?? null;
+      const localLog = localBySessionKey.get(compositeKey) ?? null;
       const localCandidate: WorkoutLogAuthoritativeCandidate | null = localLog
         ? { log: localLog, source: 'local', isComplete: true }
         : null;
@@ -3223,6 +3386,27 @@ export async function migratePreviousSessionWorkoutLogsWithAdapter(params: {
 
       // Subcase C: Canonical doc exists in `detailsStatus: 'writing'` (interrupted migration!)
       if (canonicalExists && canonicalIsWriting && liveCanonicalParent && bestOldCandidate) {
+        const writingConflictsWithSource =
+          liveCanonicalParent.dateKey !== bestOldCandidate.log.dateKey ||
+          liveCanonicalParent.workoutId !== bestOldCandidate.log.workoutId ||
+          liveCanonicalParent.type !== bestOldCandidate.log.type;
+
+        if (writingConflictsWithSource) {
+          for (const oldSnap of oldSnaps) {
+            deferredCount += 1;
+            entries.push({
+              sessionId,
+              oldDocId: oldSnap.id,
+              canonicalDocId,
+              status: 'deferred_conflict',
+              deletedOldDoc: false,
+              reason:
+                'Existing incomplete canonical document conflicts with previous-format source identity (dateKey/workoutId/type); preserved untouched.',
+            });
+          }
+          continue;
+        }
+
         let authoritativeCandidate: WorkoutLogAuthoritativeCandidate = bestOldCandidate;
         let sourceProvenance: WorkoutLogSourceProvenance = 'cloud_complete';
 
@@ -3234,9 +3418,19 @@ export async function migratePreviousSessionWorkoutLogsWithAdapter(params: {
           }
         }
 
+        const logForWritingRecovery: WorkoutLog =
+          typeof liveCanonicalParent.completedAt === 'string' &&
+          liveCanonicalParent.completedAt.length > 0 &&
+          liveCanonicalParent.status === 'completed'
+            ? {
+                ...authoritativeCandidate.log,
+                completedAt: liveCanonicalParent.completedAt,
+              }
+            : authoritativeCandidate.log;
+
         // Never delete old doc if canonical `writing` doc cannot be safely recovered & verified complete
         const persistRes = await adapter.persistToDocId({
-          log: authoritativeCandidate.log,
+          log: logForWritingRecovery,
           logId: canonicalDocId,
           sourceProvenance,
         });
@@ -3261,7 +3455,7 @@ export async function migratePreviousSessionWorkoutLogsWithAdapter(params: {
         const verification = await verifyCanonicalDocComplete({
           canonicalDocId,
           expectedSessionId: sessionId,
-          expectedLog: authoritativeCandidate.log,
+          expectedLog: logForWritingRecovery,
           ownerId,
           adapter,
         });
@@ -3299,6 +3493,26 @@ export async function migratePreviousSessionWorkoutLogsWithAdapter(params: {
 
       // Subcase D: Canonical doc exists and is COMPLETE (both canonical and old doc coexist)
       if (canonicalCandidate) {
+        if (
+          bestOldCandidate &&
+          (canonicalCandidate.log.dateKey !== bestOldCandidate.log.dateKey ||
+            canonicalCandidate.log.workoutId !== bestOldCandidate.log.workoutId ||
+            canonicalCandidate.log.type !== bestOldCandidate.log.type)
+        ) {
+          for (const oldSnap of oldSnaps) {
+            deferredCount += 1;
+            entries.push({
+              sessionId,
+              oldDocId: oldSnap.id,
+              canonicalDocId,
+              status: 'deferred_conflict',
+              deletedOldDoc: false,
+              reason: `Existing canonical document (${canonicalCandidate.log.workoutId}/${canonicalCandidate.log.type}) conflicts with previous-format document (${bestOldCandidate.log.workoutId}/${bestOldCandidate.log.type}); both preserved untouched.`,
+            });
+          }
+          continue;
+        }
+
         let authoritativeCandidate: WorkoutLogAuthoritativeCandidate = canonicalCandidate;
         if (bestOldCandidate) {
           authoritativeCandidate = chooseAuthoritativeWorkoutLogCandidate(
@@ -3322,8 +3536,17 @@ export async function migratePreviousSessionWorkoutLogsWithAdapter(params: {
         let migrationStatus: SessionDocIdMigrationStatus = 'deduplicated_kept_canonical';
 
         if (canonicalNeedsUpdate) {
+          // Preserve existing canonical `completedAt` on completed-log updates (Firestore Action 3 immutability)
+          const mergedLog: WorkoutLog =
+            canonicalCandidate.log.status === 'completed'
+              ? {
+                  ...authoritativeCandidate.log,
+                  completedAt: canonicalCandidate.log.completedAt,
+                }
+              : authoritativeCandidate.log;
+
           const persistRes = await adapter.persistToDocId({
-            log: authoritativeCandidate.log,
+            log: mergedLog,
             logId: canonicalDocId,
             sourceProvenance:
               authoritativeCandidate.source === 'local' ? 'local_authoritative' : 'cloud_complete',
@@ -3342,7 +3565,7 @@ export async function migratePreviousSessionWorkoutLogsWithAdapter(params: {
             }
             continue;
           }
-          finalExpectedLog = authoritativeCandidate.log;
+          finalExpectedLog = mergedLog;
           migrationStatus = 'migrated_merged_into_canonical';
         }
 
@@ -3455,16 +3678,23 @@ export async function deleteWorkoutLogWithAdapter(params: {
 
     for (const candidateId of candidateDocIds) {
       const parentData = await adapter.getParentDoc(candidateId);
-      if (parentData && parentData.sessionId === resolved.sessionId) {
+      if (
+        parentData &&
+        parentData.sessionId === resolved.sessionId &&
+        parentData.dateKey === log.dateKey
+      ) {
         matchedDocIds.add(candidateId);
       }
     }
 
-    // Fallback scan if unmigrated doc lives under a different workoutId-derived docId
+    // Fallback scan if unmigrated doc lives under a different workoutId-derived docId on the SAME dateKey
     if (matchedDocIds.size === 0) {
       const allParents = await adapter.listAllParentDocs();
       for (const snap of allParents) {
-        if (snap.data.sessionId === resolved.sessionId) {
+        if (
+          snap.data.sessionId === resolved.sessionId &&
+          snap.data.dateKey === log.dateKey
+        ) {
           matchedDocIds.add(snap.id);
         }
       }

@@ -97,6 +97,8 @@ import { applyXpReconciliation, getWorkoutLogKey } from './utils/xpEngine';
 import { getEffectiveDailyTarget, getWorkoutDurationInfo, transformExerciseForMode } from './utils/exerciseTarget';
 import {
   computeBenchmarkScaling,
+  enforceBenchmarkPushupConstraintsOnExercise,
+  enforceBenchmarkPushupConstraintsOnWorkout,
   resolveConfirmedTodayBenchmarkValues,
   sanitizePushupRegressionCalibration,
 } from './utils/benchmarkProgression';
@@ -559,15 +561,23 @@ function TataFitDashboard({
     setShowCompletedExerciseReview(false);
   }, [currentDateStr, dailyActivityStatus.primaryLog?.workoutId, dailyActivityStatus.status]);
 
+  const activeBenchmarkScaling = useMemo(
+    () => computeBenchmarkScaling(progression, workoutLogs, currentDateStr),
+    [progression, workoutLogs, currentDateStr]
+  );
+
   // Base planned workout (before per-exercise swaps/replacements)
   const getPlannedBaseWorkout = (): DailyWorkout => {
     if (todayLog && todayLog.status === 'completed') {
       if (customAiWorkout && customAiWorkout.id === todayLog.workoutId) {
-        return {
-          ...customAiWorkout,
-          dateKey: currentDateStr,
-          title: todayLog.title || customAiWorkout.title,
-        };
+        return enforceBenchmarkPushupConstraintsOnWorkout(
+          {
+            ...customAiWorkout,
+            dateKey: currentDateStr,
+            title: todayLog.title || customAiWorkout.title,
+          },
+          activeBenchmarkScaling
+        );
       }
       const db = getWorkoutDatabase(progression, workoutLogs, currentDateStr);
       const matched = db.find(w => w.id === todayLog.workoutId || w.type === todayLog.type) || generatedWorkout;
@@ -580,28 +590,38 @@ function TataFitDashboard({
       };
     }
     if (customAiWorkout) {
-      return {
-        ...customAiWorkout,
-        dateKey: currentDateStr,
-      };
+      return enforceBenchmarkPushupConstraintsOnWorkout(
+        {
+          ...customAiWorkout,
+          dateKey: currentDateStr,
+        },
+        activeBenchmarkScaling
+      );
     }
     if (customWorkoutSwap) {
       const db = getWorkoutDatabase(progression, workoutLogs, currentDateStr);
       const swappedRaw = db.find(w => w.type === customWorkoutSwap) || generatedWorkout;
-      const adapted = adaptWorkoutForOwnedEquipment(swappedRaw, ownedEquipment);
+      const adapted = adaptWorkoutForOwnedEquipment(
+        swappedRaw,
+        ownedEquipment,
+        activeBenchmarkScaling
+      );
       const priorLogs = workoutLogs.filter(l => l.dateKey < currentDateStr);
       const { workout: progressed } = applyTransparentProgressionToWorkout(
         adapted,
         priorLogs,
         currentDateStr
       );
-      return {
-        ...progressed,
-        id: `${progressed.id}_${currentDateStr}`,
-        dateKey: currentDateStr,
-        title: progressed.title,
-        description: progressed.description,
-      };
+      return enforceBenchmarkPushupConstraintsOnWorkout(
+        {
+          ...progressed,
+          id: `${progressed.id}_${currentDateStr}`,
+          dateKey: currentDateStr,
+          title: progressed.title,
+          description: progressed.description,
+        },
+        activeBenchmarkScaling
+      );
     }
     return generatedWorkout;
   };
@@ -611,21 +631,17 @@ function TataFitDashboard({
   // Allow dynamic AI Coach swap or completed workout display + apply per-exercise replacements
   const getActiveWorkout = (baseWorkout: DailyWorkout): DailyWorkout => {
     if (Object.keys(exerciseReplacements).length > 0) {
-      const updatedExercises = baseWorkout.exercises.map(ex => {
-        if (exerciseReplacements[ex.id]) {
-          return exerciseReplacements[ex.id];
-        }
-        return ex;
-      });
+      const resolveReplacement = (ex: ExerciseItem): ExerciseItem => {
+        const rep = exerciseReplacements[ex.id];
+        if (!rep) return ex;
+        return enforceBenchmarkPushupConstraintsOnExercise(rep, activeBenchmarkScaling);
+      };
+
+      const updatedExercises = baseWorkout.exercises.map(resolveReplacement);
 
       const updatedSections = baseWorkout.sections?.map(sec => ({
         ...sec,
-        exercises: sec.exercises.map(ex => {
-          if (exerciseReplacements[ex.id]) {
-            return exerciseReplacements[ex.id];
-          }
-          return ex;
-        })
+        exercises: sec.exercises.map(resolveReplacement),
       }));
 
       return {
@@ -639,9 +655,13 @@ function TataFitDashboard({
   };
 
   const handleApplyExerciseReplacement = (replacement: ExerciseReplacement) => {
+    const safeReplacement = enforceBenchmarkPushupConstraintsOnExercise(
+      replacement.replacementExercise,
+      activeBenchmarkScaling
+    );
     const updated = {
       ...exerciseReplacements,
-      [replacement.originalExerciseId]: replacement.replacementExercise,
+      [replacement.originalExerciseId]: safeReplacement,
     };
     setExerciseReplacements(updated);
     const base = todayStateRef.current;
@@ -660,9 +680,13 @@ function TataFitDashboard({
   };
 
   const handleManualSwapExercise = (original: ExerciseItem, replacement: ExerciseItem) => {
+    const safeReplacement = enforceBenchmarkPushupConstraintsOnExercise(
+      replacement,
+      activeBenchmarkScaling
+    );
     const updated = {
       ...exerciseReplacements,
-      [original.id]: replacement,
+      [original.id]: safeReplacement,
     };
     setExerciseReplacements(updated);
     const base = todayStateRef.current;
@@ -737,11 +761,14 @@ function TataFitDashboard({
   };
 
   const handleApplyCustomAiWorkout = (workout: DailyWorkout) => {
-    const datedWorkout: DailyWorkout = {
-      ...workout,
-      dateKey: currentDateStr,
-      isCustomAiWorkout: true,
-    };
+    const datedWorkout: DailyWorkout = enforceBenchmarkPushupConstraintsOnWorkout(
+      {
+        ...workout,
+        dateKey: currentDateStr,
+        isCustomAiWorkout: true,
+      },
+      activeBenchmarkScaling
+    );
     setCustomAiWorkout(datedWorkout);
     setCustomWorkoutSwap(null);
     setExerciseReplacements({});
@@ -1022,11 +1049,6 @@ function TataFitDashboard({
     postProfileData(profileId, { progression: updated, workoutLogs, todayState: todayStateRef.current });
     scheduleCloudProfileSave(updated, todayStateRef.current, true);
   };
-
-  const activeBenchmarkScaling = useMemo(
-    () => computeBenchmarkScaling(progression, workoutLogs, currentDateStr),
-    [progression, workoutLogs, currentDateStr]
-  );
 
   const handleAcceptChallenge = (challengeId: ChallengeId) => {
     const res = acceptChallenge(progression, workoutLogs, challengeId, currentDateStr);
@@ -1922,6 +1944,7 @@ function TataFitDashboard({
                   yesterdayDateLabel={yesterdayDateLabel}
                   onMoveTodayLogToYesterday={handleMoveTodayLogToYesterday}
                   ownedEquipment={ownedEquipment}
+                  benchmarkScale={activeBenchmarkScaling}
                   skippedExerciseIds={todayState.skippedExerciseIds || []}
                   onToggleSkipExercise={handleToggleSkipExercise}
                   initialShowExerciseReview={true}
@@ -2074,6 +2097,7 @@ function TataFitDashboard({
                     yesterdayDateLabel={yesterdayDateLabel}
                     onMoveTodayLogToYesterday={handleMoveTodayLogToYesterday}
                     ownedEquipment={ownedEquipment}
+                    benchmarkScale={activeBenchmarkScaling}
                     skippedExerciseIds={todayState.skippedExerciseIds || []}
                     onToggleSkipExercise={handleToggleSkipExercise}
                   />
@@ -2113,6 +2137,7 @@ function TataFitDashboard({
             isDadMode={progression.preferences.dadMode}
             recentWorkouts={workoutLogs.slice(0, 7)}
             benchmarkSummary={activeBenchmarkScaling.aiPromptSummary}
+            benchmarkScale={activeBenchmarkScaling}
             loadMonitorContext={loadAnalysis.aiLoadContext}
             equipmentInventory={normalizeUserEquipmentInventory(progression.equipmentInventory)}
             onApplyExerciseReplacement={handleApplyExerciseReplacement}

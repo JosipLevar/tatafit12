@@ -1180,6 +1180,7 @@ service cloud.firestore {
               && incoming().type == existing().type
               && incoming().completedAt == existing().completedAt
               && incoming().diff(existing()).affectedKeys().hasOnly([
+                'title',
                 'durationMinutes',
                 'painRating',
                 'difficultyFeedback',
@@ -1189,7 +1190,13 @@ service cloud.firestore {
                 'modeUsed',
                 'rpe',
                 'metrics',
+                'schemaVersion',
+                'plannedWorkoutId',
+                'plannedTitle',
+                'plannedType',
+                'plannedExerciseIds',
                 'performedExercises',
+                'replacedExercises',
                 'skippedExerciseIds',
                 'sessionConfirmedWithoutExerciseTracking',
                 'detailsMode',

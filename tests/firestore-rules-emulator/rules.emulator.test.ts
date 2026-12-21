@@ -1460,7 +1460,65 @@ describe('Benchmark 2.0 Emulator – Eksplicitna potvrda hadExercisePain === fal
       })
     );
   });
+
+  it('8. Action 3 dopušta ažuriranje title/schemaVersion/planned* polja na dovršenom WorkoutLogu, ali i dalje odbija mutaciju immutable polja', async () => {
+    await seedOwnerProfile();
+    const db = ownerDb();
+    const logId = `${DATE_KEY}__workout_benchmark`;
+    const logRef = doc(db, 'users', OWNER_UID, 'workoutLogs', logId);
+
+    const batch = writeBatch(db);
+    batch.set(logRef, {
+      ownerId: OWNER_UID,
+      dateKey: DATE_KEY,
+      workoutId: 'workout_benchmark',
+      title: 'Mjesečni Benchmark',
+      type: 'benchmark',
+      status: 'completed',
+      completedAt: '2026-12-18T10:00:00.000Z',
+      durationMinutes: 12,
+      userNotes: 'Inicijalno',
+      completedExerciseIds: ['bench_wall_sit'],
+      schemaVersion: 1,
+      detailsMode: 'normalized',
+      detailsStatus: 'complete',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await assertSucceeds(batch.commit());
+
+    // Action 3: non-destructive update including title, schemaVersion, planned* -> ALLOWED
+    await assertSucceeds(
+      updateDoc(logRef, {
+        title: 'Mjesečni Benchmark Test (ažurirano)',
+        schemaVersion: 2,
+        plannedWorkoutId: 'workout_benchmark',
+        plannedTitle: 'Mjesečni Benchmark Test',
+        plannedType: 'benchmark',
+        plannedExerciseIds: ['bench_wall_sit', 'bench_plank'],
+        userNotes: 'Ažurirano u v2',
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Mutating immutable completedAt -> DENIED
+    await assertFails(
+      updateDoc(logRef, {
+        completedAt: '2026-12-18T15:00:00.000Z',
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Mutating immutable workoutId -> DENIED
+    await assertFails(
+      updateDoc(logRef, {
+        workoutId: 'workout_other',
+        updatedAt: serverTimestamp(),
+      })
+    );
+  });
 });
+
 
 
 
