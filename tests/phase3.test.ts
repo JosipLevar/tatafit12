@@ -308,6 +308,20 @@ describe('Phase 3 — 3, 4 & 5: Rolling Queue Order, Rest Days, Cardio & Mobilit
     assert.equal(reversed.nextNaturalSlot, 'C');
   });
 
+  it('counts duplicate copies of one canonical session only once toward the strength queue', () => {
+    const log = {
+      ...makeVerifiedCompletedLog('strength_a', '2026-12-19'),
+      sessionId: 'c3_duplicate_queue_session',
+      completedAt: '2026-12-19T10:00:00.000Z',
+    };
+
+    const queue = computeStrengthQueueState([log, { ...log }], '2026-12-20');
+
+    assert.equal(queue.strengthCompletedCount7d, 1);
+    assert.equal(queue.lastCompletedSlot, 'A');
+    assert.equal(queue.nextNaturalSlot, 'B');
+  });
+
   it('does not count a date as a consecutive rest day when a completed workout also exists that date', () => {
     const workout = {
       ...makeVerifiedCompletedLog('strength_a', '2026-12-19'),
