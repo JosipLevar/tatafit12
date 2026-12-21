@@ -294,6 +294,12 @@ export function sanitizeProgressionForFirestore(
     benchmarkHistory,
     equipmentInventory,
     preferences,
+    ...(typeof prog.updatedAt === 'string' &&
+        prog.updatedAt.length >= 10 &&
+        prog.updatedAt.length <= 40 &&
+        Number.isFinite(Date.parse(prog.updatedAt))
+      ? { updatedAt: prog.updatedAt }
+      : {}),
   };
 
   const cleanPushupCalibration = sanitizePushupRegressionCalibration(
@@ -407,6 +413,12 @@ export function sanitizeTodayStateForFirestore(ts: TodayState): Record<string, u
     customWorkoutSwap,
     customAiWorkout,
     warmupCompleted: Boolean(ts.warmupCompleted),
+    ...(typeof ts.updatedAt === 'string' &&
+        ts.updatedAt.length >= 10 &&
+        ts.updatedAt.length <= 40 &&
+        Number.isFinite(Date.parse(ts.updatedAt))
+      ? { updatedAt: ts.updatedAt }
+      : {}),
   };
 }
 
@@ -651,6 +663,43 @@ function countConsecutiveLogChain(logs: WorkoutLog[], endDateKey: string | null)
   return count;
 }
 
+function getSyncUpdatedAtMs(value: unknown): number | null {
+  if (typeof value !== 'string' || value.length < 10 || value.length > 40) return null;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+/**
+ * Resolve a single mutable state domain independently from the other domains.
+ * Explicit local mutation timestamps beat the old profile-wide activity heuristic.
+ * If only one side has a timestamp, prefer that side; if neither does, preserve legacy behavior.
+ */
+function preferRemoteSyncState(
+  localValue: { updatedAt?: string } | null | undefined,
+  remoteValue: { updatedAt?: string } | null | undefined,
+  legacyFallback: boolean
+): boolean {
+  const localMs = getSyncUpdatedAtMs(localValue?.updatedAt);
+  const remoteMs = getSyncUpdatedAtMs(remoteValue?.updatedAt);
+  if (localMs !== null && remoteMs !== null && localMs !== remoteMs) {
+    return remoteMs > localMs;
+  }
+  if (localMs === null && remoteMs !== null) return true;
+  if (remoteMs === null && localMs !== null) return false;
+  return legacyFallback;
+}
+
+function latestSyncUpdatedAt(
+  localValue: { updatedAt?: string } | null | undefined,
+  remoteValue: { updatedAt?: string } | null | undefined
+): string | undefined {
+  const localMs = getSyncUpdatedAtMs(localValue?.updatedAt);
+  const remoteMs = getSyncUpdatedAtMs(remoteValue?.updatedAt);
+  if (localMs === null) return remoteMs === null ? undefined : remoteValue?.updatedAt;
+  if (remoteMs === null || localMs >= remoteMs) return localValue?.updatedAt;
+  return remoteValue?.updatedAt;
+}
+
 export function mergeCloudAndLocalData(
   localProgression: UserProgression,
   localLogs: WorkoutLog[],
@@ -756,10 +805,6 @@ export function mergeCloudAndLocalData(
   });
 
   const cp = cloudProgression || {};
-  const benchMap = new Map<string, any>();
-  (localProgression.benchmarkHistory || []).forEach(b => benchMap.set(b.dateKey || b.id, b));
-  (cp.benchmarkHistory || []).forEach(b => benchMap.set(b.dateKey || b.id, b));
-
   const latestActiveLogDate =
     mergedLogs.find(l => l.status === 'completed' || l.status === 'rest_day')?.dateKey || '';
   const localLast = localProgression.lastCompletedDate || '';
@@ -768,10 +813,21 @@ export function mergeCloudAndLocalData(
   const mergedLastCompletedDate =
     newestDateCandidates.length > 0 ? newestDateCandidates[newestDateCandidates.length - 1] : null;
 
-  const cloudIsNewer =
+  const legacyCloudIsNewer =
     cloudLast > localLast ||
     (cloudLast === localLast &&
       (completeCloudLogs.length > localLogs.length || (cp.xp || 0) > (localProgression.xp || 0)));
+  const cloudIsNewer = preferRemoteSyncState(localProgression, cp, legacyCloudIsNewer);
+  const cloudTodayIsNewer = preferRemoteSyncState(localToday, cloudToday, cloudIsNewer);
+
+  // Histories are keyed by their natural date/id; resolve same-key conflicts with the
+  // progression timestamp winner instead of always allowing the cloud array to overwrite local.
+  const benchMap = new Map<string, any>();
+  (localProgression.benchmarkHistory || []).forEach(b => benchMap.set(b.dateKey || b.id, b));
+  (cp.benchmarkHistory || []).forEach(b => {
+    const key = b.dateKey || b.id;
+    if (!benchMap.has(key) || cloudIsNewer) benchMap.set(key, b);
+  });
 
   const completedLogsCount = mergedLogs.filter(l => l.status === 'completed').length;
   const restLogsCount = mergedLogs.filter(l => l.status === 'rest_day').length;
@@ -813,6 +869,9 @@ export function mergeCloudAndLocalData(
       )
     ).slice(-500),
     lastCompletedDate: mergedLastCompletedDate,
+    ...(latestSyncUpdatedAt(localProgression, cp)
+      ? { updatedAt: latestSyncUpdatedAt(localProgression, cp) }
+      : {}),
     totalWorkoutsCompleted: Math.max(
       localProgression.totalWorkoutsCompleted || 0,
       cp.totalWorkoutsCompleted || 0,
@@ -822,6 +881,11 @@ export function mergeCloudAndLocalData(
       localProgression.restDaysCount || 0,
       cp.restDaysCount || 0,
       restLogsCount
+    ),
+    skippedWorkoutsCount: Math.max(
+      localProgression.skippedWorkoutsCount || 0,
+      cp.skippedWorkoutsCount || 0,
+      mergedLogs.filter(l => l.status === 'skipped').length
     ),
     currentStreak: reconciledCurrentStreak,
     bestStreak: reconciledBestStreak,
@@ -850,14 +914,21 @@ export function mergeCloudAndLocalData(
     unlockedBadges: Array.from(
       new Set([...(localProgression.unlockedBadges || []), ...(cp.unlockedBadges || [])])
     ),
-    redeemedRewardIds:
-      (cp.redeemedRewardIds?.length || 0) >= (localProgression.redeemedRewardIds?.length || 0)
-        ? cp.redeemedRewardIds || []
-        : localProgression.redeemedRewardIds || [],
-    readinessHistory: {
-      ...(localProgression.readinessHistory || {}),
-      ...(cp.readinessHistory || {}),
-    },
+    redeemedRewardIds: Array.from(
+      new Set([
+        ...(localProgression.redeemedRewardIds || []),
+        ...(cp.redeemedRewardIds || []),
+      ].filter((id): id is string => typeof id === 'string' && id.length > 0))
+    ).slice(-100),
+    readinessHistory: cloudIsNewer
+      ? {
+          ...(localProgression.readinessHistory || {}),
+          ...(cp.readinessHistory || {}),
+        }
+      : {
+          ...(cp.readinessHistory || {}),
+          ...(localProgression.readinessHistory || {}),
+        },
     benchmarkHistory: sanitizeBenchmarkHistory(Array.from(benchMap.values())),
     ...(() => {
       const chosen = mergePushupRegressionCalibrations(
@@ -906,7 +977,7 @@ export function mergeCloudAndLocalData(
     localToday,
     cloudToday,
     currentZagrebDate,
-    cloudIsNewer
+    cloudTodayIsNewer
   );
 
   return {
