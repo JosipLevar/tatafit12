@@ -831,6 +831,87 @@ test('Google UID isolation: fresh browser -> no_local_data; unbound local -> exp
   assert.equal(inspectLocalProfileData('joza', storage).hasAnyLocalData, false);
 });
 
+test('archiveAndClearActiveLocalCache preserves legacy-only data, keeps both sources without overwrite, and aborts delete on archive failure', () => {
+  const keys = getProfileStorageKeysForMigration('joza');
+
+  // 1. Data exists EXCLUSIVELY in legacy ossdaily_* keys
+  const legacyOnlyStorage = createMemoryStorage();
+  const legacyProgRaw = JSON.stringify({ xp: 420, benchmarkHistory: [{ id: 'legacy-b1' }] });
+  const legacyLogsRaw = JSON.stringify([
+    { dateKey: '2026-11-10', workoutId: 'legacy_w1', status: 'completed' },
+  ]);
+  const legacyTodayRaw = JSON.stringify({
+    dateKey: '2026-11-11',
+    completedExerciseIds: ['legacy_ex1'],
+  });
+  legacyOnlyStorage.setItem('ossdaily_progression_v1', legacyProgRaw);
+  legacyOnlyStorage.setItem('ossdaily_logs_v1', legacyLogsRaw);
+  legacyOnlyStorage.setItem('ossdaily_today_exercises_v1', legacyTodayRaw);
+
+  // Confirm inspection detects legacy-only data prior to archiving
+  const legacyInspection = inspectLocalProfileData('joza', legacyOnlyStorage);
+  assert.equal(legacyInspection.hasAnyLocalData, true);
+  assert.equal(legacyInspection.workoutLogsCount, 1);
+
+  const legacyArchiveKey = archiveAndClearActiveLocalCache('joza', 'legacy_only', legacyOnlyStorage);
+  assert.ok(legacyArchiveKey);
+  const legacyArchive = JSON.parse(legacyOnlyStorage.getItem(legacyArchiveKey!)!);
+  assert.equal(legacyArchive.progressionRaw, null);
+  assert.equal(legacyArchive.logsRaw, null);
+  assert.equal(legacyArchive.todayRaw, null);
+  assert.equal(legacyArchive.legacyProgressionRaw, legacyProgRaw);
+  assert.equal(legacyArchive.legacyLogsRaw, legacyLogsRaw);
+  assert.equal(legacyArchive.legacyTodayRaw, legacyTodayRaw);
+
+  // Active legacy keys are cleared only after full archive succeeded
+  assert.equal(legacyOnlyStorage.getItem('ossdaily_progression_v1'), null);
+  assert.equal(legacyOnlyStorage.getItem('ossdaily_logs_v1'), null);
+  assert.equal(legacyOnlyStorage.getItem('ossdaily_today_exercises_v1'), null);
+  assert.equal(inspectLocalProfileData('joza', legacyOnlyStorage).hasAnyLocalData, false);
+
+  // 2. Both namespaced AND legacy keys exist simultaneously -> neither overwrites the other
+  const dualStorage = createMemoryStorage();
+  const newProgRaw = JSON.stringify({ xp: 990 });
+  const newLogsRaw = JSON.stringify([{ dateKey: '2026-12-15', workoutId: 'new_w1', status: 'completed' }]);
+  const newTodayRaw = JSON.stringify({ dateKey: '2026-12-16', completedExerciseIds: ['new_ex1'] });
+
+  dualStorage.setItem(keys.PROGRESSION, newProgRaw);
+  dualStorage.setItem(keys.LOGS, newLogsRaw);
+  dualStorage.setItem(keys.TODAY, newTodayRaw);
+  dualStorage.setItem('ossdaily_progression_v1', legacyProgRaw);
+  dualStorage.setItem('ossdaily_logs_v1', legacyLogsRaw);
+  dualStorage.setItem('ossdaily_today_exercises_v1', legacyTodayRaw);
+
+  const dualArchiveKey = archiveAndClearActiveLocalCache('joza', 'dual_sources', dualStorage);
+  assert.ok(dualArchiveKey);
+  const dualArchive = JSON.parse(dualStorage.getItem(dualArchiveKey!)!);
+  assert.equal(dualArchive.progressionRaw, newProgRaw);
+  assert.equal(dualArchive.logsRaw, newLogsRaw);
+  assert.equal(dualArchive.todayRaw, newTodayRaw);
+  assert.equal(dualArchive.legacyProgressionRaw, legacyProgRaw);
+  assert.equal(dualArchive.legacyLogsRaw, legacyLogsRaw);
+  assert.equal(dualArchive.legacyTodayRaw, legacyTodayRaw);
+  assert.equal(dualStorage.getItem(keys.LOGS), null);
+  assert.equal(dualStorage.getItem('ossdaily_logs_v1'), null);
+
+  // 3. If archive persistence fails (e.g. quota exceeded), NO active keys (namespaced or legacy) are deleted
+  const baseStorage = createMemoryStorage();
+  baseStorage.setItem('ossdaily_logs_v1', legacyLogsRaw);
+  baseStorage.setItem(keys.LOGS, newLogsRaw);
+  const failingStorage = {
+    getItem: (k: string) => baseStorage.getItem(k),
+    setItem: (_k: string, _v: string) => {
+      throw new Error('QuotaExceededError');
+    },
+    removeItem: (k: string) => baseStorage.removeItem(k),
+  };
+
+  const failedArchiveKey = archiveAndClearActiveLocalCache('joza', 'quota_fail', failingStorage);
+  assert.equal(failedArchiveKey, null);
+  assert.equal(baseStorage.getItem('ossdaily_logs_v1'), legacyLogsRaw);
+  assert.equal(baseStorage.getItem(keys.LOGS), newLogsRaw);
+});
+
 // ============================================================================
 // 8. Client Token Storage Hygiene (Never persisted to localStorage / sessionStorage)
 // ============================================================================

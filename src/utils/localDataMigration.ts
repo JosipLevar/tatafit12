@@ -319,12 +319,20 @@ export function archiveAndClearActiveLocalCache(
     progressionRaw: storage.getItem(keys.PROGRESSION),
     logsRaw: storage.getItem(keys.LOGS),
     todayRaw: storage.getItem(keys.TODAY),
+    legacyProgressionRaw: storage.getItem('ossdaily_progression_v1'),
+    legacyLogsRaw: storage.getItem('ossdaily_logs_v1'),
+    legacyTodayRaw: storage.getItem('ossdaily_today_exercises_v1'),
   };
 
+  const serializedSnapshot = JSON.stringify(snapshot);
+
   try {
-    storage.setItem(archiveKey, JSON.stringify(snapshot));
+    storage.setItem(archiveKey, serializedSnapshot);
+    if (storage.getItem(archiveKey) !== serializedSnapshot) {
+      return null;
+    }
   } catch {
-    // Continue clearing active cache only if backup succeeded; if storage full, still preserve by not wiping silently
+    // Clear active cache only if full archive write succeeded; never wipe silently on storage failure
     return null;
   }
 
