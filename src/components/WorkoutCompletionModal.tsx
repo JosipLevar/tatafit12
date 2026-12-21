@@ -117,8 +117,11 @@ const SORE_AREA_OPTIONS = [
 ];
 
 const RPE_OPTIONS: Array<{ value: number; hint: string }> = [
-  { value: 5, hint: 'Lagano' },
-  { value: 6, hint: 'Ugodno' },
+  { value: 1, hint: 'Vrlo lagano' },
+  { value: 2, hint: 'Lagano' },
+  { value: 3, hint: 'Umjereno lagano' },
+  { value: 4, hint: 'Umjereno' },
+  { value: 5, hint: 'Ugodno' },
   { value: 7, hint: 'Taman (RIR 3)' },
   { value: 8, hint: 'Čvrsto (RIR 2)' },
   { value: 9, hint: 'Vrlo teško' },
@@ -684,7 +687,7 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
                 </span>
               )}
             </div>
-            <div className="grid grid-cols-6 gap-1.5">
+            <div className="grid grid-cols-10 gap-1">
               {RPE_OPTIONS.map(opt => (
                 <button
                   key={opt.value}
