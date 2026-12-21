@@ -16,7 +16,7 @@ import {
   getEffectiveBenchmarkTestQuality,
 } from './benchmarkProgression';
 import { projectPainEventsToLegacyPainRating } from './workoutExecution';
-import { getWorkoutLogIdentityKey } from './workoutLogIdentity';
+import { getCanonicalWorkoutLogIdentity } from './workoutLogSanitizer';
 import {
   formatMicroCompletionStatusHr,
   deriveMicroCompletionStatus,
@@ -299,7 +299,7 @@ export function resolveExistingLogForEditTarget(
   if (editTarget.type === 'benchmark') return undefined;
   return workoutLogs.find(
     l =>
-      getWorkoutLogIdentityKey(l) === getWorkoutLogIdentityKey(editTarget) &&
+      getCanonicalWorkoutLogIdentity(l) === getCanonicalWorkoutLogIdentity(editTarget) &&
       l.type === editTarget.type &&
       l.type !== 'benchmark' &&
       !isStandaloneTataModeLog(l) &&
@@ -404,7 +404,7 @@ export function evaluateMainWorkoutSaveGuard(
 
     const matchedByIdentity = workoutLogs.find(
       l =>
-        getWorkoutLogIdentityKey(l) === getWorkoutLogIdentityKey({ ...editTarget, dateKey }) &&
+        getCanonicalWorkoutLogIdentity(l) === getCanonicalWorkoutLogIdentity({ ...editTarget, dateKey }) &&
         !isStandaloneTataModeLog(l) &&
         l.status === 'completed'
     );
