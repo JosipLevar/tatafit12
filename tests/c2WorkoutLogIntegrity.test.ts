@@ -104,7 +104,7 @@ describe('C2 WorkoutLog integrity', () => {
 
   it('rejects invalid identity/status on backup import', () => {
     assert.equal(
-      sanitizeWorkoutLogForImport(makeRunningLog('bad').constructor === Object ? {} : { ...makeRunningLog('bad'), type: 'not_a_workout' }),
+      sanitizeWorkoutLogForImport({ ...makeRunningLog('bad'), type: 'not_a_workout' }),
       undefined
     );
   });
