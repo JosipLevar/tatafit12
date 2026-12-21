@@ -669,7 +669,7 @@ export function buildBenchmarkWorkoutLog(params: {
     } = existingBenchmarkLog;
     return {
       ...restExisting,
-      sessionId: existingBenchmarkLog.sessionId || generateWorkoutSessionId(dateKey, stableWorkoutId),
+      ...(existingBenchmarkLog.sessionId ? { sessionId: existingBenchmarkLog.sessionId } : {}),
       schemaVersion: 2,
       dateKey,
       workoutId: stableWorkoutId,
