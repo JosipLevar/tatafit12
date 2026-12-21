@@ -240,10 +240,8 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
           : ''
       );
       setChallengeRepsStr(
-        existingLog.challengeRepsCompleted
+        typeof existingLog.challengeRepsCompleted === 'number'
           ? String(existingLog.challengeRepsCompleted)
-          : initialChallengeReps && initialChallengeReps > 0
-          ? String(initialChallengeReps)
           : ''
       );
     } else {
@@ -259,11 +257,7 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
       setRunSecondsStr('');
       setAvgHrStr('');
       setStepsStr('');
-      setChallengeRepsStr(
-        isRepChallenge && initialChallengeReps && initialChallengeReps > 0
-          ? String(initialChallengeReps)
-          : ''
-      );
+      setChallengeRepsStr('');
     }
   }, [
     isOpen,
