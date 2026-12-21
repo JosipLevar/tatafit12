@@ -108,8 +108,15 @@ export function processWorkoutCompletion(
     updated.bestStreak = updated.currentStreak;
   }
 
-  // PAMETNA PROGRESIJA (Samo ako trening nije uzrokovao jaču bol <=3)
-  if (typeof painRating === 'number' && painRating >= 1 && painRating <= 3) {
+  // Global workout-level progression is reserved for standard/full sessions.
+  // Micro sessions still earn XP and Training Balance credit, but must not scale the
+  // next full program level from a deliberately abbreviated exposure.
+  if (
+    modeUsed !== 'micro' &&
+    typeof painRating === 'number' &&
+    painRating >= 1 &&
+    painRating <= 3
+  ) {
     if (workoutType === 'shadow_boxing') {
       updated.shadowBoxingLevel = Math.min(5, (updated.shadowBoxingLevel || 1) + 1);
       updated.cardioEngineLevel = Math.min(10, (updated.cardioEngineLevel || 1) + 1);
