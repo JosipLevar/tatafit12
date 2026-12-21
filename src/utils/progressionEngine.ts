@@ -143,18 +143,31 @@ export function processWorkoutCompletion(
       updated.runningDistanceKm = Math.min(3.5, Math.round((updated.runningDistanceKm + 0.3) * 10) / 10);
     } else if (workoutType === 'running') {
       updated.cardioEngineLevel = Math.min(10, (updated.cardioEngineLevel || 1) + 1);
-      if (painRating <= 2 && metrics?.actualDistanceKm && metrics.actualDistanceKm > updated.runningDistanceKm) {
-        // Safe capped progression when user runs further than planned pain-free (max +0.4 km per step)
-        const safeStepTarget = Math.min(metrics.actualDistanceKm, updated.runningDistanceKm + 0.4);
-        updated.runningDistanceKm = Math.min(5.0, Math.round(safeStepTarget * 10) / 10);
-      } else if (difficultyFeedback === 'too_easy') {
-        updated.runningDistanceKm = Math.min(5.0, Math.round((updated.runningDistanceKm + 0.3) * 10) / 10);
-      } else if (difficultyFeedback === 'just_right') {
-        updated.runningDistanceKm = Math.min(5.0, Math.round((updated.runningDistanceKm + 0.2) * 10) / 10);
+      const hasActualDistance =
+        typeof metrics?.actualDistanceKm === 'number' && metrics.actualDistanceKm > 0;
+      if (painRating <= 2) {
+        if (hasActualDistance && metrics!.actualDistanceKm! > updated.runningDistanceKm) {
+          // Safe capped progression when actual distance exceeds the current target (max +0.4 km).
+          const safeStepTarget = Math.min(metrics!.actualDistanceKm!, updated.runningDistanceKm + 0.4);
+          updated.runningDistanceKm = Math.min(5.0, Math.round(safeStepTarget * 10) / 10);
+        } else if (hasActualDistance && metrics!.actualDistanceKm! < updated.runningDistanceKm) {
+          // Explicitly logged under-target distance is evidence to hold, not increase the next target.
+        } else if (difficultyFeedback === 'too_easy') {
+          updated.runningDistanceKm = Math.min(5.0, Math.round((updated.runningDistanceKm + 0.3) * 10) / 10);
+        } else if (difficultyFeedback === 'just_right') {
+          updated.runningDistanceKm = Math.min(5.0, Math.round((updated.runningDistanceKm + 0.2) * 10) / 10);
+        }
       }
       updated.runningLevel = Math.min(10, updated.runningLevel + 1);
     } else if (workoutType === 'walking_challenge') {
-      updated.walkingStepsTarget = Math.min(15000, (updated.walkingStepsTarget || 10000) + 1000);
+      const currentStepsTarget = updated.walkingStepsTarget || 10000;
+      if (
+        painRating <= 2 &&
+        typeof metrics?.actualSteps === 'number' &&
+        metrics.actualSteps >= currentStepsTarget
+      ) {
+        updated.walkingStepsTarget = Math.min(15000, currentStepsTarget + 1000);
+      }
     } else if (workoutType === 'challenge') {
       if (difficultyFeedback !== 'too_hard') {
         updated.challengePushups = Math.min(200, updated.challengePushups + 10);
