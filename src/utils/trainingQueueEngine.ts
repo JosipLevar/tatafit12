@@ -405,6 +405,12 @@ export function computeStrengthQueueState(
     C: null,
     D: null,
   };
+  const slotLastCompletedAt: Record<StrengthQueueSlot, string | null> = {
+    A: null,
+    B: null,
+    C: null,
+    D: null,
+  };
 
   let lastCompletedSlot: StrengthQueueSlot | null = null;
   let lastCompletedDate: string | null = null;
@@ -427,6 +433,10 @@ export function computeStrengthQueueState(
 
     if (!slotLastDates[slot]) {
       slotLastDates[slot] = log.dateKey;
+      slotLastCompletedAt[slot] =
+        typeof log.completedAt === 'string' && log.completedAt.length > 0
+          ? log.completedAt
+          : `${log.dateKey}T00:00:00.000Z`;
     }
 
     // Phase 3.1 (Korekcija B): Count ONLY verified main strength workouts classified as A, B, or C
@@ -471,9 +481,9 @@ export function computeStrengthQueueState(
   if (lastCompletedSlot === 'D') {
     const coreSlots: StrengthQueueSlot[] = ['A', 'B', 'C'];
     nextNaturalSlot = coreSlots.sort((s1, s2) => {
-      const d1 = slotLastDates[s1] || '0000-00-00';
-      const d2 = slotLastDates[s2] || '0000-00-00';
-      return d1.localeCompare(d2);
+      const d1 = slotLastCompletedAt[s1] || slotLastDates[s1] || '0000-00-00';
+      const d2 = slotLastCompletedAt[s2] || slotLastDates[s2] || '0000-00-00';
+      return d1.localeCompare(d2) || s1.localeCompare(s2);
     })[0];
   } else if (verifiedMainStrengthCount7d >= 3) {
     nextNaturalSlot = 'D';
