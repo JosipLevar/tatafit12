@@ -501,7 +501,7 @@ export function evaluateBenchmarkSaveGuard(
 
     const matchedBenchmark = workoutLogs.find(
       l =>
-        getWorkoutLogIdentityKey(l) === getWorkoutLogIdentityKey({ ...editTarget, dateKey }) &&
+        getCanonicalWorkoutLogIdentity(l) === getCanonicalWorkoutLogIdentity({ ...editTarget, dateKey }) &&
         l.type === 'benchmark' &&
         l.status === 'completed'
     );
