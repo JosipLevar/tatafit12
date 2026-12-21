@@ -785,8 +785,15 @@ export function sanitizeWorkoutLogForFirestore(
     }
   }
 
-  if (typeof log.painRating === 'number' && Number.isFinite(log.painRating)) {
-    docData.painRating = clampNum(log.painRating, 0, 10, 1);
+  // Session-level legacy pain scale is strictly 1–5. Structured painEvents remain 0–10.
+  if (
+    typeof log.painRating === 'number' &&
+    Number.isFinite(log.painRating) &&
+    Number.isInteger(log.painRating) &&
+    log.painRating >= 1 &&
+    log.painRating <= 5
+  ) {
+    docData.painRating = log.painRating;
   }
   if (difficultyFeedback) {
     docData.difficultyFeedback = difficultyFeedback;
@@ -798,8 +805,13 @@ export function sanitizeWorkoutLogForFirestore(
   if (log.modeUsed && ALLOWED_MODES.has(log.modeUsed)) {
     docData.modeUsed = log.modeUsed;
   }
-  if (typeof log.rpe === 'number' && !Number.isNaN(log.rpe)) {
-    docData.rpe = clampNum(log.rpe, 1, 10, 6);
+  if (
+    typeof log.rpe === 'number' &&
+    Number.isFinite(log.rpe) &&
+    log.rpe >= 1 &&
+    log.rpe <= 10
+  ) {
+    docData.rpe = log.rpe;
   }
   if (log.metrics && typeof log.metrics === 'object') {
     const m = log.metrics;
@@ -944,13 +956,17 @@ export function sanitizeWorkoutLogForFirestore(
             ? clampNum(item.actualCount, 0, 100000, 0)
             : undefined,
         rpe:
-          typeof item.rpe === 'number' && !Number.isNaN(item.rpe)
-            ? clampNum(item.rpe, 1, 10, 7)
+          typeof item.rpe === 'number' && Number.isFinite(item.rpe) && item.rpe >= 1 && item.rpe <= 10
+            ? item.rpe
             : undefined,
         executionQuality: safeQuality,
         painRating:
-          typeof item.painRating === 'number' && !Number.isNaN(item.painRating)
-            ? clampNum(item.painRating, 1, 5, 1)
+          typeof item.painRating === 'number' &&
+          Number.isFinite(item.painRating) &&
+          Number.isInteger(item.painRating) &&
+          item.painRating >= 1 &&
+          item.painRating <= 5
+            ? item.painRating
             : undefined,
         painRatingSource: safePainRatingSource,
         laterality: safeLaterality,
@@ -1035,9 +1051,15 @@ export function deserializeWorkoutLogFromFirestore(d: Record<string, unknown>): 
           ...(typeof raw.actualCount === 'number' && !Number.isNaN(raw.actualCount)
             ? { actualCount: raw.actualCount }
             : {}),
-          ...(typeof raw.rpe === 'number' && !Number.isNaN(raw.rpe) ? { rpe: raw.rpe } : {}),
+          ...(typeof raw.rpe === 'number' && Number.isFinite(raw.rpe) && raw.rpe >= 1 && raw.rpe <= 10
+            ? { rpe: raw.rpe }
+            : {}),
           ...(safeQuality ? { executionQuality: safeQuality } : {}),
-          ...(typeof raw.painRating === 'number' && !Number.isNaN(raw.painRating)
+          ...(typeof raw.painRating === 'number' &&
+          Number.isFinite(raw.painRating) &&
+          Number.isInteger(raw.painRating) &&
+          raw.painRating >= 1 &&
+          raw.painRating <= 5
             ? { painRating: raw.painRating }
             : {}),
           ...(safePainRatingSource ? { painRatingSource: safePainRatingSource } : {}),
@@ -1071,7 +1093,11 @@ export function deserializeWorkoutLogFromFirestore(d: Record<string, unknown>): 
     status: d.status as WorkoutLog['status'],
     completedAt: String(d.completedAt || ''),
     durationMinutes: typeof d.durationMinutes === 'number' ? d.durationMinutes : 0,
-    ...(typeof d.painRating === 'number' && Number.isFinite(d.painRating)
+    ...(typeof d.painRating === 'number' &&
+    Number.isFinite(d.painRating) &&
+    Number.isInteger(d.painRating) &&
+    d.painRating >= 1 &&
+    d.painRating <= 5
       ? { painRating: d.painRating }
       : {}),
     ...(typeof d.difficultyFeedback === 'string' && ALLOWED_DIFFICULTIES.has(d.difficultyFeedback)
@@ -1087,7 +1113,7 @@ export function deserializeWorkoutLogFromFirestore(d: Record<string, unknown>): 
     ...(typeof d.modeUsed === 'string' && ALLOWED_MODES.has(d.modeUsed)
       ? { modeUsed: d.modeUsed as TataWorkoutMode }
       : {}),
-    ...(typeof d.rpe === 'number' && !Number.isNaN(d.rpe) ? { rpe: d.rpe } : {}),
+    ...(typeof d.rpe === 'number' && Number.isFinite(d.rpe) && d.rpe >= 1 && d.rpe <= 10 ? { rpe: d.rpe } : {}),
     ...(d.metrics && typeof d.metrics === 'object' ? { metrics: d.metrics as WorkoutMetrics } : {}),
     ...(d.schemaVersion === 2 ? { schemaVersion: 2 as const } : {}),
     ...(typeof d.plannedWorkoutId === 'string' ? { plannedWorkoutId: d.plannedWorkoutId } : {}),
