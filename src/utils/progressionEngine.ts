@@ -8,7 +8,7 @@ import {
 import { getZagrebDateString } from './dateUtils';
 import { analyzeCompletedLogExecution } from './trainingBalanceEngine';
 import { classifyActualStrengthSlot } from './trainingQueueEngine';
-import { dedupeWorkoutLogsByCanonicalIdentity } from './workoutLogSanitizer';
+import { dedupeWorkoutLogsByCanonicalIdentity, getCanonicalWorkoutLogIdentity } from './workoutLogSanitizer';
 import { applyXpReconciliation, getActivityXpEventId, getWorkoutLogIdentityKey, getWorkoutLogKey } from './xpEngine';
 
 export interface CompletionResult {
