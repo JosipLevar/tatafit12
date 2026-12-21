@@ -449,6 +449,70 @@ describe('Phase 3.1 — Korekcija A: Exercise Progression Integrity & Real Data 
     );
   });
 
+  it('C3: cardio targets progress only after pain-tolerable verified volume', () => {
+    const initial = getDefaultProgression();
+    const runBelowTarget = processWorkoutCompletion(
+      'running',
+      'c3_run_below_target',
+      'too_easy',
+      1,
+      initial,
+      [],
+      'standard',
+      [],
+      '2026-12-19',
+      { actualDistanceKm: Math.max(0.1, initial.runningDistanceKm - 0.3) }
+    );
+    assert.equal(
+      runBelowTarget.updatedProgression.runningDistanceKm,
+      initial.runningDistanceKm,
+      'A logged run below target must not increase the next distance, even when marked too easy'
+    );
+
+    const walkWithoutSteps = processWorkoutCompletion(
+      'walking_challenge',
+      'c3_walk_no_metrics',
+      'just_right',
+      1,
+      initial,
+      [],
+      'standard',
+      [],
+      '2026-12-19'
+    );
+    const walkBelowTarget = processWorkoutCompletion(
+      'walking_challenge',
+      'c3_walk_below_target',
+      'just_right',
+      1,
+      initial,
+      [],
+      'standard',
+      [],
+      '2026-12-19',
+      { actualSteps: Math.max(1, initial.walkingStepsTarget - 500) }
+    );
+    const walkAtTarget = processWorkoutCompletion(
+      'walking_challenge',
+      'c3_walk_at_target',
+      'just_right',
+      1,
+      initial,
+      [],
+      'standard',
+      [],
+      '2026-12-19',
+      { actualSteps: initial.walkingStepsTarget }
+    );
+
+    assert.equal(walkWithoutSteps.updatedProgression.walkingStepsTarget, initial.walkingStepsTarget);
+    assert.equal(walkBelowTarget.updatedProgression.walkingStepsTarget, initial.walkingStepsTarget);
+    assert.equal(
+      walkAtTarget.updatedProgression.walkingStepsTarget,
+      initial.walkingStepsTarget + 1000
+    );
+  });
+
   it('C3: partial strength sessions do not advance the global program level', () => {
     const initial = getDefaultProgression();
     const template = getTemplate('strength_a', '2026-12-19');
