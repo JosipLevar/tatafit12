@@ -22,6 +22,7 @@ import {
   isScapularControlExercise,
   normalizeUserEquipmentInventory,
 } from '../data/exerciseCatalog';
+import { compareWorkoutLogsNewestFirst } from './workoutLogSanitizer';
 
 export interface BalanceCategoryConfig {
   category: BalanceCategory;
@@ -657,7 +658,9 @@ export function computeTrainingBalance(
     ownedEquipment ?? DEFAULT_USER_EQUIPMENT
   );
 
-  const relevantLogs = workoutLogs.filter(l => l.dateKey <= asOfDate);
+  const relevantLogs = workoutLogs
+    .filter(l => l.dateKey <= asOfDate)
+    .sort(compareWorkoutLogsNewestFirst);
 
   // Session breakdown in rolling 7 days (daysAgo in [0..6])
   const sessionBreakdown7d = {
