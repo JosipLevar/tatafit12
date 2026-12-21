@@ -1,6 +1,8 @@
 import { ProfileId, UserProgression, WorkoutLog } from '../types/workout';
 import { DEFAULT_USER_EQUIPMENT, normalizeUserEquipmentInventory } from '../data/exerciseCatalog';
 import type { TodayState } from './storage';
+import { getZagrebDateString } from './dateUtils';
+import { sanitizeExerciseFeedbackMap } from './workoutLogSanitizer';
 
 export const BOUND_OWNER_STORAGE_KEY = 'tatafit_bound_owner_uid_v1';
 export const PRE_MIGRATION_BACKUP_PREFIX = 'tatafit_pre_migration_backup_';
@@ -448,7 +450,8 @@ export function archiveAndClearActiveLocalCache(
  */
 export function readRawLocalDataForMigration(
   profileId: ProfileId,
-  storage: StorageLike | null = getDefaultStorage()
+  storage: StorageLike | null = getDefaultStorage(),
+  targetDateKey: string = getZagrebDateString()
 ): {
   progression: Partial<UserProgression> | null;
   workoutLogs: WorkoutLog[];
@@ -477,7 +480,29 @@ export function readRawLocalDataForMigration(
 
   try {
     const rawToday = storage.getItem(keys.TODAY) || storage.getItem('ossdaily_today_exercises_v1');
-    if (rawToday) todayState = JSON.parse(rawToday);
+    if (rawToday) {
+      const parsed = JSON.parse(rawToday);
+      if (parsed && typeof parsed === 'object' && parsed.dateKey === targetDateKey) {
+        todayState = parsed;
+      }
+    }
+  } catch {}
+
+  // Older releases stored today's exercise feedback in a separate per-date key.
+  // Bring only the target date into the active migration payload; older dates belong in WorkoutLogs.
+  try {
+    const legacyFeedbackRaw = storage.getItem(`tatafit_${profileId}_ex_feedback_${targetDateKey}`);
+    if (legacyFeedbackRaw) {
+      const legacyFeedback = sanitizeExerciseFeedbackMap(JSON.parse(legacyFeedbackRaw));
+      if (Object.keys(legacyFeedback).length > 0) {
+        const currentFeedback = sanitizeExerciseFeedbackMap(todayState?.exerciseFeedback);
+        todayState = {
+          ...(todayState || {}),
+          dateKey: targetDateKey,
+          exerciseFeedback: { ...legacyFeedback, ...currentFeedback },
+        };
+      }
+    }
   } catch {}
 
   return { progression, workoutLogs, todayState };

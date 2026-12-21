@@ -499,10 +499,13 @@ function TataFitDashboard({
     setMigrationBusy(true);
     setMigrationError(null);
     try {
-      // Non-destructive backup snapshot BEFORE any cloud sync
-      createPreMigrationLocalBackup(profileId, `merge_to_${firebaseUser.uid}`);
+      // Non-destructive backup snapshot BEFORE any cloud sync. Abort if it cannot be verified.
+      const backupKey = createPreMigrationLocalBackup(profileId, `merge_to_${firebaseUser.uid}`);
+      if (!backupKey) {
+        throw new Error('Pre-migration local backup could not be persisted.');
+      }
 
-      const rawLocal = readRawLocalDataForMigration(profileId);
+      const rawLocal = readRawLocalDataForMigration(profileId, undefined, getZagrebDateString());
       const baseProg: UserProgression = {
         ...getCleanInitialProgression(),
         ...(rawLocal.progression || {}),

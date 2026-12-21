@@ -967,6 +967,10 @@ test('Local migration inspection detects custom settings, equipment, XP ledger, 
   assert.equal(backup.legacyFeedbackEntries.length, 1);
   assert.equal(backup.legacyFeedbackEntries[0].key, 'tatafit_joza_ex_feedback_2026-12-20');
 
+  const migratedRaw = readRawLocalDataForMigration('joza', storage, '2026-12-20');
+  assert.equal(migratedRaw.todayState?.dateKey, '2026-12-20');
+  assert.equal(migratedRaw.todayState?.exerciseFeedback?.pushup_standard?.painRating, 2);
+
   const archiveKey = archiveAndClearActiveLocalCache('joza', 'custom_settings', storage);
   assert.ok(archiveKey);
   const archive = JSON.parse(storage.getItem(archiveKey!)!);
