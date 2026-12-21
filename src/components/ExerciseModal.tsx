@@ -1385,8 +1385,8 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
                 <span className="text-[10px] font-semibold text-slate-400 block">
                   RPE vježbe {feedback?.rpe !== undefined ? `(${feedback.rpe}/10)` : '· nije odabrano'}
                 </span>
-                <div className="grid grid-cols-6 gap-1">
-                  {[5, 6, 7, 8, 9, 10].map(val => {
+                <div className="grid grid-cols-10 gap-1">
+                  {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(val => {
                     const active = feedback?.rpe === val;
                     return (
                       <button
