@@ -945,13 +945,13 @@ function sanitizeBackupProgression(raw: unknown): UserProgression | null {
   if (raw.preferences !== undefined && !isPlainBackupRecord(raw.preferences)) return null;
   const preferences = isPlainBackupRecord(raw.preferences) ? raw.preferences : {};
   for (const key of ['dadMode', 'soundEnabled', 'backInjuryAwareness', 'voiceCuesEnabled'] as const) {
-    if (preferences[key] !== undefined && typeof preferences[key] !== 'boolean') return fail('preference ' + key);
+    if (preferences[key] !== undefined && typeof preferences[key] !== 'boolean') return null;
   }
   if (preferences.activeTataMode !== undefined &&
       !['standard', 'micro', 'full'].includes(String(preferences.activeTataMode))) return null;
 
   for (const key of ['lastCompletedDate', 'lastSkippedDate'] as const) {
-    if (raw[key] !== undefined && raw[key] !== null && !isValidBackupDateKey(raw[key])) return fail('date ' + key + ': ' + String(raw[key]));
+    if (raw[key] !== undefined && raw[key] !== null && !isValidBackupDateKey(raw[key])) return null;
   }
   if (raw.completionEventIds !== undefined && !isStringArray(raw.completionEventIds)) return null;
   if (raw.xpLegacyLogKeys !== undefined && !isStringArray(raw.xpLegacyLogKeys)) return null;
