@@ -532,7 +532,7 @@ export function buildReliableWorkoutLog(params: BuildReliableWorkoutLogParams): 
       ...existingCompletedLog,
       durationMinutes:
         typeof durationMinutes === 'number' && Number.isFinite(durationMinutes) && durationMinutes > 0
-          ? Math.round(durationMinutes)
+          ? Math.round(durationMinutes * 100) / 100
           : existingCompletedLog.durationMinutes,
       ...(typeof painRating === 'number' && Number.isFinite(painRating) && painRating >= 1 && painRating <= 5
         ? { painRating }
@@ -772,7 +772,7 @@ export function buildReliableWorkoutLog(params: BuildReliableWorkoutLogParams): 
     completedAt: new Date().toISOString(),
     durationMinutes:
       typeof durationMinutes === 'number' && Number.isFinite(durationMinutes) && durationMinutes > 0
-        ? Math.round(durationMinutes)
+        ? Math.round(durationMinutes * 100) / 100
         : existingCompletedLog?.durationMinutes || 0,
     ...(typeof painRating === 'number' && Number.isFinite(painRating) && painRating >= 1 && painRating <= 5
       ? { painRating }
