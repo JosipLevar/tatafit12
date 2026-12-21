@@ -9,7 +9,7 @@ import { getZagrebDateString } from './dateUtils';
 import { analyzeCompletedLogExecution } from './trainingBalanceEngine';
 import { classifyActualStrengthSlot } from './trainingQueueEngine';
 import { dedupeWorkoutLogsByCanonicalIdentity, getCanonicalWorkoutLogIdentity } from './workoutLogSanitizer';
-import { applyXpReconciliation, getWorkoutLogIdentityKey, getWorkoutLogKey } from './xpEngine';
+import { applyXpReconciliation, getActivityXpEventId, getWorkoutLogIdentityKey, getWorkoutLogKey } from './xpEngine';
 
 export interface CompletionResult {
   updatedProgression: UserProgression;
@@ -580,8 +580,26 @@ export function processBenchmarkCompletion(
     sessionId: benchmarkLog.sessionId,
   };
   const benchmarkLogKey = getWorkoutLogKey(benchmarkIdentity);
+  const sameWorkoutSessions = allLogs
+    .filter(log => getWorkoutLogKey(log) === benchmarkLogKey)
+    .slice()
+    .sort((a, b) => {
+      const byTime = (a.completedAt || '').localeCompare(b.completedAt || '');
+      return byTime !== 0
+        ? byTime
+        : getWorkoutLogIdentityKey(a).localeCompare(getWorkoutLogIdentityKey(b));
+    });
+  const isAdditionalSameDaySession =
+    sameWorkoutSessions.length > 1 &&
+    getWorkoutLogIdentityKey(sameWorkoutSessions[0]) !== getWorkoutLogIdentityKey(benchmarkLog);
+  const benchmarkEventId = getActivityXpEventId(benchmarkIdentity, isAdditionalSameDaySession);
   const benchmarkIdentityKey = getCanonicalWorkoutLogIdentity(benchmarkIdentity);
-  const wasAlreadyCounted = hasProcessedWorkoutLogEvent(currentProgression, benchmarkIdentityKey);
+  // completionEventIds is authoritative for new data; XP history remains a compatibility
+  // fallback for benchmarks already processed before the progression-event ledger existed.
+  const wasAlreadyCounted =
+    hasProcessedWorkoutLogEvent(currentProgression, benchmarkIdentityKey) ||
+    currentProgression.xpLedger?.[benchmarkEventId] !== undefined ||
+    currentProgression.xpLegacyLogKeys?.includes(benchmarkLogKey) === true;
 
   const { updatedProgression: updated, xpDelta: xpGained } = applyXpReconciliation(
     updatedBase,
