@@ -433,10 +433,12 @@ export function computeStrengthQueueState(
 
     if (!slotLastDates[slot]) {
       slotLastDates[slot] = log.dateKey;
+      const completionTime =
+        typeof log.completedAt === 'string'
+          ? log.completedAt.match(/T(\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?)/)?.[1]
+          : null;
       slotLastCompletedAt[slot] =
-        typeof log.completedAt === 'string' && log.completedAt.length > 0
-          ? log.completedAt
-          : `${log.dateKey}T00:00:00.000Z`;
+        `${log.dateKey}T${completionTime || '00:00:00.000'}`;
     }
 
     // Phase 3.1 (Korekcija B): Count ONLY verified main strength workouts classified as A, B, or C
