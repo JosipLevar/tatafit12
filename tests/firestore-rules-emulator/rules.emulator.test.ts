@@ -1023,6 +1023,7 @@ describe('Benchmark 2.0 Emulator – Eksplicitna potvrda hadExercisePain === fal
           workoutId: null,
           completedExerciseIds: [],
           skippedExerciseIds: [],
+          exerciseReps: {},
         },
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -1085,6 +1086,7 @@ describe('Benchmark 2.0 Emulator – Eksplicitna potvrda hadExercisePain === fal
           workoutId: null,
           completedExerciseIds: [],
           skippedExerciseIds: [],
+          exerciseReps: {},
         },
         createdAt: Timestamp.fromDate(new Date('2026-12-10T08:00:00.000Z')),
         updatedAt: Timestamp.fromDate(new Date('2026-12-10T08:00:00.000Z')),
@@ -1102,6 +1104,7 @@ describe('Benchmark 2.0 Emulator – Eksplicitna potvrda hadExercisePain === fal
           workoutId: 'workout_challenge',
           completedExerciseIds: ['chal_pushups'],
           skippedExerciseIds: [],
+          exerciseReps: { chal_pushups: 15 },
         },
         updatedAt: serverTimestamp(),
       })
@@ -1461,33 +1464,56 @@ describe('Benchmark 2.0 Emulator – Eksplicitna potvrda hadExercisePain === fal
     );
   });
 
-  it('8. Action 3 dopušta ažuriranje title/schemaVersion/planned* polja na dovršenom WorkoutLogu, ali i dalje odbija mutaciju immutable polja', async () => {
+  it('8. Action 3 dopušta migraciju v1→v2 i ažuriranje title/schemaVersion/planned*/metrics polja na dovršenom WorkoutLogu, odbija create s schemaVersion: 1 i mutaciju immutable polja', async () => {
     await seedOwnerProfile();
     const db = ownerDb();
     const logId = `${DATE_KEY}__workout_benchmark`;
     const logRef = doc(db, 'users', OWNER_UID, 'workoutLogs', logId);
+    const oldTs = Timestamp.fromDate(new Date('2026-12-18T10:00:00.000Z'));
 
-    const batch = writeBatch(db);
-    batch.set(logRef, {
-      ownerId: OWNER_UID,
-      dateKey: DATE_KEY,
-      workoutId: 'workout_benchmark',
-      title: 'Mjesečni Benchmark',
-      type: 'benchmark',
-      status: 'completed',
-      completedAt: '2026-12-18T10:00:00.000Z',
-      durationMinutes: 12,
-      userNotes: 'Inicijalno',
-      completedExerciseIds: ['bench_wall_sit'],
-      schemaVersion: 1,
-      detailsMode: 'normalized',
-      detailsStatus: 'complete',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
+    // Normal client create with schemaVersion: 1 MUST FAIL (rules enforce schemaVersion == 2 on new writes)
+    await assertFails(
+      setDoc(logRef, {
+        ownerId: OWNER_UID,
+        dateKey: DATE_KEY,
+        workoutId: 'workout_benchmark',
+        title: 'Mjesečni Benchmark',
+        type: 'benchmark',
+        status: 'completed',
+        completedAt: '2026-12-18T10:00:00.000Z',
+        durationMinutes: 12,
+        userNotes: 'Inicijalno',
+        completedExerciseIds: ['bench_wall_sit'],
+        schemaVersion: 1,
+        detailsMode: 'normalized',
+        detailsStatus: 'complete',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Seed pre-existing historical v1 completed WorkoutLog bypassing rules
+    await testEnv.withSecurityRulesDisabled(async ctx => {
+      await setDoc(doc(ctx.firestore(), 'users', OWNER_UID, 'workoutLogs', logId), {
+        ownerId: OWNER_UID,
+        dateKey: DATE_KEY,
+        workoutId: 'workout_benchmark',
+        title: 'Mjesečni Benchmark',
+        type: 'benchmark',
+        status: 'completed',
+        completedAt: '2026-12-18T10:00:00.000Z',
+        durationMinutes: 12,
+        userNotes: 'Inicijalno',
+        completedExerciseIds: ['bench_wall_sit'],
+        schemaVersion: 1,
+        detailsMode: 'normalized',
+        detailsStatus: 'complete',
+        createdAt: oldTs,
+        updatedAt: oldTs,
+      });
     });
-    await assertSucceeds(batch.commit());
 
-    // Action 3: non-destructive update including title, schemaVersion, planned* -> ALLOWED
+    // Action 3: non-destructive v1->v2 migration update with full metadata -> ALLOWED
     await assertSucceeds(
       updateDoc(logRef, {
         title: 'Mjesečni Benchmark Test (ažurirano)',
@@ -1496,6 +1522,12 @@ describe('Benchmark 2.0 Emulator – Eksplicitna potvrda hadExercisePain === fal
         plannedTitle: 'Mjesečni Benchmark Test',
         plannedType: 'benchmark',
         plannedExerciseIds: ['bench_wall_sit', 'bench_plank'],
+        replacedExercises: [{ from: 'bench_pushups', to: 'bench_incline_pushups' }],
+        metrics: {
+          actualDurationSec: 720,
+          volumeVsPlan: 'as_planned',
+          volumeDeltaPct: 0,
+        },
         userNotes: 'Ažurirano u v2',
         updatedAt: serverTimestamp(),
       })
@@ -1513,6 +1545,472 @@ describe('Benchmark 2.0 Emulator – Eksplicitna potvrda hadExercisePain === fal
     await assertFails(
       updateDoc(logRef, {
         workoutId: 'workout_other',
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Mutating immutable type -> DENIED
+    await assertFails(
+      updateDoc(logRef, {
+        type: 'challenge',
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Mutating immutable dateKey -> DENIED
+    await assertFails(
+      updateDoc(logRef, {
+        dateKey: '2026-12-19',
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Downgrading completed -> skipped -> DENIED
+    await assertFails(
+      updateDoc(logRef, {
+        status: 'skipped',
+        updatedAt: serverTimestamp(),
+      })
+    );
+  });
+
+  it('9. odbija konfliktne prepise postojećeg kanonskog dokumenta i terminalnog rest_day zapisa, ali dopušta Action 2 (skipped -> completed)', async () => {
+    await seedOwnerProfile();
+    const db = ownerDb();
+    const sid = 'sess_conflict_001';
+    const canonicalLogId = `${DATE_KEY}__sid__${sid}`;
+    const canonicalRef = doc(db, 'users', OWNER_UID, 'workoutLogs', canonicalLogId);
+    const oldTs = Timestamp.fromDate(new Date('2026-12-18T08:00:00.000Z'));
+
+    // Create initial canonical completed log
+    await assertSucceeds(
+      setDoc(canonicalRef, {
+        ownerId: OWNER_UID,
+        sessionId: sid,
+        dateKey: DATE_KEY,
+        workoutId: 'workout_challenge',
+        title: 'Dnevni Izazov',
+        type: 'challenge',
+        status: 'completed',
+        completedAt: '2026-12-18T10:00:00.000Z',
+        durationMinutes: 10,
+        userNotes: 'Original',
+        completedExerciseIds: ['chal_pushups'],
+        schemaVersion: 2,
+        detailsMode: 'normalized',
+        detailsStatus: 'complete',
+        createdAt: oldTs,
+        updatedAt: oldTs,
+      })
+    );
+
+    // Conflicting overwrite attempt with different workoutId -> DENIED
+    await assertFails(
+      setDoc(canonicalRef, {
+        ownerId: OWNER_UID,
+        sessionId: sid,
+        dateKey: DATE_KEY,
+        workoutId: 'workout_morning_a',
+        title: 'Konfliktni trening',
+        type: 'challenge',
+        status: 'completed',
+        completedAt: '2026-12-18T10:00:00.000Z',
+        durationMinutes: 15,
+        userNotes: 'Konflikt',
+        completedExerciseIds: ['legs_box_squat'],
+        schemaVersion: 2,
+        detailsMode: 'normalized',
+        detailsStatus: 'complete',
+        createdAt: oldTs,
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Conflicting overwrite attempt with different completedAt -> DENIED
+    await assertFails(
+      setDoc(canonicalRef, {
+        ownerId: OWNER_UID,
+        sessionId: sid,
+        dateKey: DATE_KEY,
+        workoutId: 'workout_challenge',
+        title: 'Dnevni Izazov',
+        type: 'challenge',
+        status: 'completed',
+        completedAt: '2026-12-18T16:30:00.000Z',
+        durationMinutes: 10,
+        userNotes: 'Konflikt timestamp',
+        completedExerciseIds: ['chal_pushups'],
+        schemaVersion: 2,
+        detailsMode: 'normalized',
+        detailsStatus: 'complete',
+        createdAt: oldTs,
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Conflicting overwrite attempt changing sessionId -> DENIED
+    await assertFails(
+      updateDoc(canonicalRef, {
+        sessionId: 'sess_different_999',
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Terminal rest_day document cannot be mutated via update -> DENIED
+    const restDayRef = doc(db, 'users', OWNER_UID, 'workoutLogs', `${DATE_KEY}__rest_day`);
+    await assertSucceeds(
+      setDoc(restDayRef, {
+        ownerId: OWNER_UID,
+        dateKey: DATE_KEY,
+        workoutId: 'rest_day',
+        title: 'Dan odmora',
+        type: 'recovery_choice',
+        status: 'rest_day',
+        completedAt: '2026-12-18T09:00:00.000Z',
+        durationMinutes: 0,
+        userNotes: '',
+        completedExerciseIds: [],
+        schemaVersion: 2,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      updateDoc(restDayRef, {
+        status: 'completed',
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      updateDoc(restDayRef, {
+        userNotes: 'Pokušaj izmjene rest_day',
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Action 2: skipped -> completed upgrade -> ALLOWED
+    const skippedRef = doc(db, 'users', OWNER_UID, 'workoutLogs', `${DATE_KEY}__workout_morning_a`);
+    await assertSucceeds(
+      setDoc(skippedRef, {
+        ownerId: OWNER_UID,
+        dateKey: DATE_KEY,
+        workoutId: 'workout_morning_a',
+        title: 'Trening A',
+        type: 'strength_a',
+        status: 'skipped',
+        completedAt: '2026-12-18T07:30:00.000Z',
+        durationMinutes: 0,
+        userNotes: 'Preskočeno ujutro',
+        completedExerciseIds: [],
+        schemaVersion: 2,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertSucceeds(
+      updateDoc(skippedRef, {
+        status: 'completed',
+        completedAt: '2026-12-18T18:00:00.000Z',
+        durationMinutes: 35,
+        completedExerciseIds: ['legs_box_squat'],
+        plannedWorkoutId: 'workout_morning_a',
+        plannedTitle: 'Trening A',
+        plannedType: 'strength_a',
+        userNotes: 'Odrađeno navečer',
+        updatedAt: serverTimestamp(),
+      })
+    );
+  });
+
+  it('10. pokriva neuspjeh migracije, atomični rollback lošeg batcha, Action 1 finalizaciju (writing -> complete) i čišćenje nepotpunog/siročad zapisa', async () => {
+    await seedOwnerProfile();
+    const db = ownerDb();
+    const failedSid = 'sess_mig_fail_001';
+    const failedLogId = `${DATE_KEY}__sid__${failedSid}`;
+    const failedLogRef = doc(db, 'users', OWNER_UID, 'workoutLogs', failedLogId);
+    const failedChildRef = doc(
+      db,
+      'users',
+      OWNER_UID,
+      'workoutLogs',
+      failedLogId,
+      'performedExercises',
+      makeWorkoutPerformedExerciseDocId(0)
+    );
+    const oldTs = Timestamp.fromDate(new Date('2026-12-12T08:00:00.000Z'));
+
+    // 10a. Atomic migration batch where child has invalid payload (wrong logId binding) -> ENTIRE BATCH MUST FAIL
+    const brokenBatch = writeBatch(db);
+    brokenBatch.set(failedLogRef, {
+      ownerId: OWNER_UID,
+      sessionId: failedSid,
+      dateKey: DATE_KEY,
+      workoutId: 'workout_challenge',
+      title: 'Dnevni Izazov',
+      type: 'challenge',
+      status: 'completed',
+      completedAt: '2026-12-18T17:00:00.000Z',
+      durationMinutes: 12,
+      userNotes: '',
+      completedExerciseIds: ['chal_pushups'],
+      schemaVersion: 2,
+      detailsMode: 'normalized',
+      detailsStatus: 'complete',
+      createdAt: oldTs,
+      updatedAt: oldTs,
+    });
+    brokenBatch.set(failedChildRef, {
+      ownerId: OWNER_UID,
+      logId: `${DATE_KEY}__sid__WRONG_PARENT_ID`,
+      dateKey: DATE_KEY,
+      orderIndex: 0,
+      exerciseId: 'chal_pushups',
+      name: 'Sklekovi',
+      status: 'completed',
+      createdAt: oldTs,
+      updatedAt: oldTs,
+    });
+    await assertFails(brokenBatch.commit());
+
+    // Confirm failed batch rolled back cleanly (orphan child create without parent MUST FAIL)
+    await assertFails(
+      setDoc(failedChildRef, {
+        ownerId: OWNER_UID,
+        logId: failedLogId,
+        dateKey: DATE_KEY,
+        orderIndex: 0,
+        exerciseId: 'chal_pushups',
+        name: 'Sklekovi',
+        status: 'completed',
+        createdAt: oldTs,
+        updatedAt: oldTs,
+      })
+    );
+
+    // 10b. Two-phase migration write: Phase 1 creates parent with detailsStatus: 'writing' + child, then Action 1 finalizes 'writing' -> 'complete'
+    const twoPhaseSid = 'sess_mig_twophase_001';
+    const twoPhaseLogId = `${DATE_KEY}__sid__${twoPhaseSid}`;
+    const twoPhaseRef = doc(db, 'users', OWNER_UID, 'workoutLogs', twoPhaseLogId);
+    const twoPhaseChildRef = doc(
+      db,
+      'users',
+      OWNER_UID,
+      'workoutLogs',
+      twoPhaseLogId,
+      'performedExercises',
+      makeWorkoutPerformedExerciseDocId(0)
+    );
+
+    const phase1 = writeBatch(db);
+    phase1.set(twoPhaseRef, {
+      ownerId: OWNER_UID,
+      sessionId: twoPhaseSid,
+      dateKey: DATE_KEY,
+      workoutId: 'workout_challenge',
+      title: 'Dnevni Izazov',
+      type: 'challenge',
+      status: 'completed',
+      completedAt: '2026-12-18T17:00:00.000Z',
+      durationMinutes: 12,
+      userNotes: '',
+      completedExerciseIds: ['chal_pushups'],
+      schemaVersion: 2,
+      detailsMode: 'normalized',
+      detailsStatus: 'writing',
+      createdAt: oldTs,
+      updatedAt: oldTs,
+    });
+    phase1.set(twoPhaseChildRef, {
+      ownerId: OWNER_UID,
+      logId: twoPhaseLogId,
+      dateKey: DATE_KEY,
+      orderIndex: 0,
+      exerciseId: 'chal_pushups',
+      name: 'Standardni sklekovi na podu kroz dan',
+      status: 'completed',
+      variantSignature: 'standard:floor_low',
+      createdAt: oldTs,
+      updatedAt: oldTs,
+    });
+    await assertSucceeds(phase1.commit());
+
+    // Action 1 finalize: 'writing' -> 'complete' -> ALLOWED
+    await assertSucceeds(
+      updateDoc(twoPhaseRef, {
+        detailsStatus: 'complete',
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // 10c. Cleanup after aborted migration: owner can delete parent and then delete orphaned child
+    const abortedSid = 'sess_mig_aborted_001';
+    const abortedLogId = `${DATE_KEY}__sid__${abortedSid}`;
+    const abortedRef = doc(db, 'users', OWNER_UID, 'workoutLogs', abortedLogId);
+    const abortedChildRef = doc(
+      db,
+      'users',
+      OWNER_UID,
+      'workoutLogs',
+      abortedLogId,
+      'performedExercises',
+      makeWorkoutPerformedExerciseDocId(0)
+    );
+
+    const abortedBatch = writeBatch(db);
+    abortedBatch.set(abortedRef, {
+      ownerId: OWNER_UID,
+      sessionId: abortedSid,
+      dateKey: DATE_KEY,
+      workoutId: 'workout_challenge',
+      title: 'Dnevni Izazov',
+      type: 'challenge',
+      status: 'completed',
+      completedAt: '2026-12-18T17:00:00.000Z',
+      durationMinutes: 12,
+      userNotes: '',
+      completedExerciseIds: ['chal_pushups'],
+      schemaVersion: 2,
+      detailsMode: 'normalized',
+      detailsStatus: 'writing',
+      createdAt: oldTs,
+      updatedAt: oldTs,
+    });
+    abortedBatch.set(abortedChildRef, {
+      ownerId: OWNER_UID,
+      logId: abortedLogId,
+      dateKey: DATE_KEY,
+      orderIndex: 0,
+      exerciseId: 'chal_pushups',
+      name: 'Standardni sklekovi',
+      status: 'completed',
+      createdAt: oldTs,
+      updatedAt: oldTs,
+    });
+    await assertSucceeds(abortedBatch.commit());
+
+    // Delete parent first, then orphaned child cleanup MUST SUCCEED
+    await assertSucceeds(deleteDoc(abortedRef));
+    await assertSucceeds(deleteDoc(abortedChildRef));
+  });
+
+  it('11. produkcijski stress test: puni korisnički profil (sva progression polja + kalibracija) i puni WorkoutLog (create + Action 3) prolaze ispod limita od 1.000 izraza', async () => {
+    await seedOwnerProfile();
+    const db = ownerDb();
+    const profileRef = doc(db, 'users', OWNER_UID);
+
+    const fullProgression = {
+      ...makeBaseProgression(),
+      runningLevel: 3,
+      runningDistanceKm: 5.5,
+      cardioEngineLevel: 2,
+      challengePushups: 25,
+      walkingStepsTarget: 8500,
+      coreChallengeReps: 40,
+      squatsChallengeReps: 45,
+      shadowBoxingLevel: 2,
+      bjjFlowLevel: 2,
+      animalFlowLevel: 1,
+      backRehabCount: 12,
+      restDaysCount: 6,
+      skippedWorkoutsCount: 1,
+      lastCompletedDate: DATE_KEY,
+      lastSkippedDate: '2026-12-10',
+      xpBaseline: 500,
+      xpLedger: { '2026-12-18__workout_challenge': 120 },
+      xpLegacyLogKeys: ['2026-12-01__workout_a'],
+      xpLegacyCutoffDate: '2026-12-01',
+      xpMigratedAt: '2026-12-02T08:00:00.000Z',
+      spentXp: 100,
+      streakFreezes: 2,
+      redeemedRewardIds: ['reward_coffee'],
+      readinessHistory: { [DATE_KEY]: { score: 82 } },
+      benchmarkHistory: [
+        {
+          id: 'bench_2026-12-18',
+          dateKey: DATE_KEY,
+          wallSitSeconds: 60,
+          plankSeconds: 90,
+          maxPushups: 2,
+          upperBackHoldSeconds: 45,
+        },
+      ],
+      pushupRegressionCalibration: makeValidCalibrationPayload({ hadExercisePain: false }),
+      equipmentInventory: ['pullup_bar', 'resistance_bands'],
+      challengeState: { active: [{ id: 'ch_1' }], history: [{ id: 'ch_0' }] },
+    };
+
+    await assertSucceeds(
+      updateDoc(profileRef, {
+        displayName: 'Joža Produkcija',
+        progression: fullProgression,
+        todayState: makeBaseTodayState({
+          sessionStartedAt: '2026-12-18T08:00:00.000Z',
+          customWorkoutSwap: null,
+          customAiWorkout: null,
+          warmupCompleted: true,
+        }),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    const heavySid = 'sess_prod_heavy_20261218';
+    const heavyLogId = `${DATE_KEY}__sid__${heavySid}`;
+    const heavyLogRef = doc(db, 'users', OWNER_UID, 'workoutLogs', heavyLogId);
+
+    await assertSucceeds(
+      setDoc(heavyLogRef, {
+        ownerId: OWNER_UID,
+        sessionId: heavySid,
+        dateKey: DATE_KEY,
+        workoutId: 'workout_strength_d',
+        title: 'Trening D – Gornji dio i leđa',
+        type: 'strength_d',
+        status: 'completed',
+        completedAt: '2026-12-18T18:30:00.000Z',
+        durationMinutes: 42,
+        painRating: 1,
+        difficultyFeedback: 'just_right',
+        userNotes: 'Puni produkcijski zapis sa svim opcionalnim poljima',
+        completedExerciseIds: ['push_incline', 'pull_wt', 'core_deadbug'],
+        challengeRepsCompleted: 25,
+        modeUsed: 'full',
+        rpe: 7,
+        metrics: {
+          plannedDistanceKm: 0,
+          actualDistanceKm: 0,
+          actualDurationSec: 2520,
+          plannedSteps: 1000,
+          actualSteps: 1200,
+          volumeVsPlan: 'as_planned',
+          volumeDeltaPct: 5,
+          soreAreas: ['shoulder'],
+        },
+        schemaVersion: 2,
+        plannedWorkoutId: 'workout_strength_d',
+        plannedTitle: 'Trening D – Plan',
+        plannedType: 'strength_d',
+        plannedExerciseIds: ['push_incline', 'pull_wt', 'core_deadbug'],
+        replacedExercises: [{ from: 'push_floor', to: 'push_incline' }],
+        skippedExerciseIds: [],
+        sessionConfirmedWithoutExerciseTracking: false,
+        detailsMode: 'normalized',
+        detailsStatus: 'complete',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    await assertSucceeds(
+      updateDoc(heavyLogRef, {
+        title: 'Trening D – Ažurirani naslov',
+        userNotes: 'Ažurirano nakon provjere',
+        rpe: 8,
+        metrics: {
+          actualDurationSec: 2600,
+          volumeVsPlan: 'exceeded',
+          volumeDeltaPct: 12,
+          soreAreas: ['shoulder', 'upper_back_thoracic'],
+        },
         updatedAt: serverTimestamp(),
       })
     );

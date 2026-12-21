@@ -23,7 +23,7 @@ service cloud.firestore {
     }
 
     function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      return id.matches('^[a-zA-Z0-9_\\-]{1,128}$');
     }
 
     function isValidWorkoutSessionId(id) {
@@ -33,7 +33,7 @@ service cloud.firestore {
     // Historical extended sessionId (65..128 chars) from prior releases: NEVER allowed on create or mutation,
     // permitted ONLY when untouched on update of an already-stored legacy document.
     function isHistoricalWorkoutSessionId(id) {
-      return id is string && id.size() >= 65 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      return id.matches('^[a-zA-Z0-9_\\-]{65,128}$');
     }
 
     function isCanonicalSessionMigrationDocId(logId, data) {
@@ -67,7 +67,7 @@ service cloud.firestore {
     }
 
     function isValidDateKey(dk) {
-      return dk is string && dk.size() == 10 && dk.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+      return dk.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
     }
 
     function isValidExerciseKey(k) {
@@ -76,10 +76,9 @@ service cloud.firestore {
 
     // Canonical workoutId: non-empty trimmed string (no leading/trailing whitespace) and never reserved sentinel '__unassigned__'.
     function isValidCanonicalWorkoutId(wid) {
-      return wid is string
+      return wid == wid.trim()
         && wid.size() >= 1
         && wid.size() <= 128
-        && wid == wid.trim()
         && wid != '__unassigned__';
     }
 
@@ -94,7 +93,7 @@ service cloud.firestore {
     }
 
     function isVerifiedOwner(userId) {
-      return isSignedIn()
+      return request.auth != null
         && request.auth.uid == userId
         && request.auth.token.email_verified == true;
     }
@@ -115,7 +114,7 @@ service cloud.firestore {
     function isBoundedStringList(arr, maxLen) {
       return arr is list
         && arr.size() <= maxLen
-        && (arr.size() == 0 || arr[0] is string);
+        && (arr == [] || arr[0] is string);
     }
 
     // =========================================================================
@@ -177,9 +176,7 @@ service cloud.firestore {
     // Shared O(1) Leaf Validators
     // =========================================================================
     function isValidPreferences(prefs) {
-      return prefs is map
-        && prefs.keys().hasAll(['dadMode', 'soundEnabled', 'backInjuryAwareness'])
-        && prefs.keys().hasOnly([
+      return prefs.keys().hasOnly([
           'dadMode',
           'soundEnabled',
           'voiceCuesEnabled',
@@ -189,34 +186,25 @@ service cloud.firestore {
         && prefs.dadMode is bool
         && prefs.soundEnabled is bool
         && prefs.backInjuryAwareness is bool
-        && (!('voiceCuesEnabled' in prefs) || prefs.voiceCuesEnabled is bool)
-        && (!('activeTataMode' in prefs) || (prefs.activeTataMode is string && prefs.activeTataMode in ['micro', 'standard', 'full']));
+        && prefs.get('voiceCuesEnabled', false) is bool
+        && prefs.get('activeTataMode', 'standard').matches('^(micro|standard|full)$');
     }
 
     function isValidChallengeState(cs) {
-      return cs is map
-        && cs.keys().hasAll(['active', 'history'])
-        && cs.keys().hasOnly(['active', 'history'])
+      return cs.keys().hasOnly(['active', 'history'])
         && cs.active is list
         && cs.active.size() <= 2
-        && (cs.active.size() == 0 || cs.active[0] is map)
+        && (cs.active == [] || cs.active[0] is map)
         && cs.history is list
         && cs.history.size() <= 60
-        && (cs.history.size() == 0 || cs.history[0] is map);
+        && (cs.history == [] || cs.history[0] is map);
     }
 
+    // NOTE: pushupRegressionCalibration is validated once at the users/{userId} create/update gate
+    // (via isValidPushupRegressionCalibration / isValidPushupCalibrationOnUpdate) to avoid evaluating
+    // calibration rules multiple times per write and exceeding Firestore's 1,000-expression limit.
     function isValidProgression(prog) {
-      return prog is map
-        && prog.keys().hasAll([
-          'calisthenicsLevel',
-          'totalWorkoutsCompleted',
-          'currentStreak',
-          'bestStreak',
-          'xp',
-          'unlockedBadges',
-          'preferences'
-        ])
-        && prog.keys().hasOnly([
+      return prog.keys().hasOnly([
           'calisthenicsLevel',
           'runningLevel',
           'runningDistanceKm',
@@ -253,44 +241,29 @@ service cloud.firestore {
           'challengeState',
           'preferences'
         ])
-        && prog.calisthenicsLevel is number && prog.calisthenicsLevel >= 1 && prog.calisthenicsLevel <= 100
-        && prog.totalWorkoutsCompleted is number && prog.totalWorkoutsCompleted >= 0 && prog.totalWorkoutsCompleted <= 100000
-        && prog.currentStreak is number && prog.currentStreak >= 0 && prog.currentStreak <= 10000
-        && prog.bestStreak is number && prog.bestStreak >= 0 && prog.bestStreak <= 10000
-        && prog.xp is number && prog.xp >= 0 && prog.xp <= 10000000
-        && (!('xpBaseline' in prog) || (prog.xpBaseline is number && prog.xpBaseline >= 0 && prog.xpBaseline <= 10000000))
-        && (!('xpLedger' in prog) || (prog.xpLedger is map && prog.xpLedger.size() <= 1000))
-        && (!('xpLegacyLogKeys' in prog) || isBoundedStringList(prog.xpLegacyLogKeys, 500))
-        && (!('xpLegacyCutoffDate' in prog) || isValidDateKey(prog.xpLegacyCutoffDate))
-        && (!('xpMigratedAt' in prog) || (prog.xpMigratedAt is string && prog.xpMigratedAt.size() >= 10 && prog.xpMigratedAt.size() <= 40))
+        && prog.calisthenicsLevel >= 1 && prog.calisthenicsLevel <= 100
+        && prog.totalWorkoutsCompleted >= 0 && prog.totalWorkoutsCompleted <= 100000
+        && prog.currentStreak >= 0 && prog.currentStreak <= 10000
+        && prog.bestStreak >= 0 && prog.bestStreak <= 10000
+        && prog.xp >= 0 && prog.xp <= 10000000
+        && (!('xpBaseline' in prog) || (prog.xpBaseline >= 0 && prog.xpBaseline <= 10000000))
+        && prog.get('xpLedger', {}).keys().size() <= 1000
+        && isBoundedStringList(prog.get('xpLegacyLogKeys', []), 500)
+        && prog.get('xpLegacyCutoffDate', '2000-01-01').matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && prog.get('xpMigratedAt', '2000-01-01').matches('^.{10,40}$')
         && isBoundedStringList(prog.unlockedBadges, 100)
         && isValidPreferences(prog.preferences)
-        && (!('redeemedRewardIds' in prog) || isBoundedStringList(prog.redeemedRewardIds, 100))
-        && (!('equipmentInventory' in prog) || isBoundedStringList(prog.equipmentInventory, 20))
+        && isBoundedStringList(prog.get('redeemedRewardIds', []), 100)
+        && isBoundedStringList(prog.get('equipmentInventory', []), 20)
         && (!('challengeState' in prog) || isValidChallengeState(prog.challengeState))
-        && (!('benchmarkHistory' in prog) || (prog.benchmarkHistory is list && prog.benchmarkHistory.size() <= 100 && (prog.benchmarkHistory.size() == 0 || prog.benchmarkHistory[0] is map)))
-        && (!('pushupRegressionCalibration' in prog)
-          || isValidPushupRegressionCalibration(prog.pushupRegressionCalibration)
-          || isLegacyPushupRegressionCalibration(prog.pushupRegressionCalibration))
-        && (!('readinessHistory' in prog) || (prog.readinessHistory is map && prog.readinessHistory.size() <= 1000))
-        && (!('lastCompletedDate' in prog) || prog.lastCompletedDate == null || isValidDateKey(prog.lastCompletedDate))
-        && (!('lastSkippedDate' in prog) || prog.lastSkippedDate == null || isValidDateKey(prog.lastSkippedDate));
+        && (!('benchmarkHistory' in prog) || (prog.benchmarkHistory is list && prog.benchmarkHistory.size() <= 100 && (prog.benchmarkHistory == [] || prog.benchmarkHistory[0] is map)))
+        && prog.get('readinessHistory', {}).keys().size() <= 1000
+        && (!('lastCompletedDate' in prog) || prog.lastCompletedDate == null || prog.lastCompletedDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'))
+        && (!('lastSkippedDate' in prog) || prog.lastSkippedDate == null || prog.lastSkippedDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'));
     }
 
     function isValidPushupRegressionCalibrationBase(cal) {
-      return cal is map
-        && cal.keys().hasAll([
-          'variant',
-          'heightPreset',
-          'calibratedWorkingReps',
-          'calibratedRir',
-          'executionQuality',
-          'calibratedAt',
-          'benchmarkDateKey',
-          'benchmarkMaxPushups',
-          'variantSignature'
-        ])
-        && cal.keys().hasOnly([
+      return cal.keys().hasOnly([
           'variant',
           'heightPreset',
           'heightCm',
@@ -305,30 +278,37 @@ service cloud.firestore {
           'variantSignature'
         ])
         && cal.variant == 'incline_pushup'
-        && cal.heightPreset is string
-        && cal.heightPreset in ['wall_high', 'counter_table', 'couch_bench', 'low_step', 'custom']
+        && cal.heightPreset.matches('^(wall_high|counter_table|couch_bench|low_step|custom)$')
         && (!('heightCm' in cal) || (cal.heightCm is int && cal.heightCm >= 10 && cal.heightCm <= 180))
-        && (!('surfaceLabel' in cal) || (cal.surfaceLabel is string && cal.surfaceLabel.size() >= 1 && cal.surfaceLabel.size() <= 60))
+        && cal.get('surfaceLabel', 'x').matches('^.{1,60}$')
         && (cal.heightPreset != 'custom' || ('surfaceLabel' in cal))
-        && cal.calibratedWorkingReps is int && cal.calibratedWorkingReps >= 8 && cal.calibratedWorkingReps <= 12
-        && cal.calibratedRir is int && cal.calibratedRir >= 2 && cal.calibratedRir <= 4
-        && cal.executionQuality is string && cal.executionQuality in ['clean', 'solid']
-        && isValidDateKey(cal.calibratedAt)
-        && isValidDateKey(cal.benchmarkDateKey)
-        && cal.benchmarkMaxPushups is int && cal.benchmarkMaxPushups >= 1 && cal.benchmarkMaxPushups <= 4
-        && cal.variantSignature is string && cal.variantSignature.size() >= 1 && cal.variantSignature.size() <= 80;
+        && cal.calibratedWorkingReps in [8, 9, 10, 11, 12]
+        && cal.calibratedRir in [2, 3, 4]
+        && cal.executionQuality.matches('^(clean|solid)$')
+        && (cal.calibratedAt + ':' + cal.benchmarkDateKey).matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}:[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && cal.benchmarkMaxPushups in [1, 2, 3, 4]
+        && cal.variantSignature.matches('^.{1,80}$');
     }
 
     function isValidPushupRegressionCalibration(cal) {
-      return isValidPushupRegressionCalibrationBase(cal)
-        && cal.keys().hasAll(['hadExercisePain'])
-        && cal.hadExercisePain is bool
-        && cal.hadExercisePain == false;
+      return 'hadExercisePain' in cal
+        && cal.hadExercisePain == false
+        && isValidPushupRegressionCalibrationBase(cal);
     }
 
-    function isLegacyPushupRegressionCalibration(cal) {
-      return isValidPushupRegressionCalibrationBase(cal)
-        && !('hadExercisePain' in cal);
+    // Single-pass update validator:
+    // - omission allowed (safe client migration)
+    // - new or modified calibration MUST explicitly confirm hadExercisePain == false
+    // - untouched existing legacy calibration (without hadExercisePain) allowed in 1 base pass
+    function isValidPushupCalibrationOnUpdate(incProg, exProg) {
+      return !('pushupRegressionCalibration' in incProg)
+        || isValidPushupRegressionCalibration(incProg.pushupRegressionCalibration)
+        || (
+          'pushupRegressionCalibration' in exProg
+          && incProg.pushupRegressionCalibration == exProg.pushupRegressionCalibration
+          && !('hadExercisePain' in exProg.pushupRegressionCalibration)
+          && isValidPushupRegressionCalibrationBase(exProg.pushupRegressionCalibration)
+        );
     }
 
     function isValidPerformedSetLoad(load) {
@@ -342,24 +322,23 @@ service cloud.firestore {
     }
 
     function isValidBodyLocation(loc) {
-      return loc is string
-        && loc in [
-          'neck_cervical',
-          'upper_back_thoracic',
-          'lower_back_lumbar',
-          'si_joint_pelvis',
-          'hip',
-          'groin_adductor',
-          'glute_piriformis',
-          'knee',
-          'hamstring',
-          'quad',
-          'calf_achilles',
-          'ankle_foot',
-          'shoulder',
-          'elbow',
-          'wrist_hand'
-        ];
+      return loc is string && loc in [
+        'neck_cervical',
+        'upper_back_thoracic',
+        'lower_back_lumbar',
+        'si_joint_pelvis',
+        'hip',
+        'groin_adductor',
+        'glute_piriformis',
+        'knee',
+        'hamstring',
+        'quad',
+        'calf_achilles',
+        'ankle_foot',
+        'shoulder',
+        'elbow',
+        'wrist_hand'
+      ];
     }
 
     function isValidSetMetricFields(data) {
@@ -672,9 +651,7 @@ service cloud.firestore {
     // forbidden from being added or mutated on update (legacy read-only until stripped).
     // =========================================================================
     function isValidTodayState(ts) {
-      return ts is map
-        && ts.keys().hasAll(['dateKey', 'completedExerciseIds', 'exerciseReps'])
-        && ts.keys().hasOnly([
+      return ts.keys().hasOnly([
           'dateKey',
           'workoutId',
           'completedExerciseIds',
@@ -688,22 +665,22 @@ service cloud.firestore {
           'customAiWorkout',
           'warmupCompleted'
         ])
-        && isValidDateKey(ts.dateKey)
+        && ts.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
         && (!('workoutId' in ts) || ts.workoutId == null || isValidCanonicalWorkoutId(ts.workoutId))
         && isBoundedStringList(ts.completedExerciseIds, 60)
-        && (!('skippedExerciseIds' in ts) || isBoundedStringList(ts.skippedExerciseIds, 60))
-        && ts.exerciseReps is map && ts.exerciseReps.size() <= 60
-        && (!('exerciseReplacements' in ts) || (ts.exerciseReplacements is map && ts.exerciseReplacements.size() <= 30))
-        && (!('exerciseSets' in ts) || (ts.exerciseSets is map && ts.exerciseSets.size() <= 60))
-        && (!('exerciseFeedback' in ts) || (ts.exerciseFeedback is map && ts.exerciseFeedback.size() <= 60))
-        && (!('sessionStartedAt' in ts) || ts.sessionStartedAt == null || (ts.sessionStartedAt is string && ts.sessionStartedAt.size() >= 10 && ts.sessionStartedAt.size() <= 40))
-        && (!('customWorkoutSwap' in ts) || ts.customWorkoutSwap == null || (ts.customWorkoutSwap is string && ts.customWorkoutSwap.size() <= 40))
-        && (!('customAiWorkout' in ts) || ts.customAiWorkout == null || (ts.customAiWorkout is map && ts.customAiWorkout.size() <= 20))
-        && (!('warmupCompleted' in ts) || ts.warmupCompleted is bool);
+        && isBoundedStringList(ts.get('skippedExerciseIds', []), 60)
+        && ts.exerciseReps.keys().size() <= 60
+        && ts.get('exerciseReplacements', {}).keys().size() <= 30
+        && ts.get('exerciseSets', {}).keys().size() <= 60
+        && ts.get('exerciseFeedback', {}).keys().size() <= 60
+        && (!('sessionStartedAt' in ts) || ts.sessionStartedAt == null || ts.sessionStartedAt.matches('^.{10,40}$'))
+        && (!('customWorkoutSwap' in ts) || ts.customWorkoutSwap == null || ts.customWorkoutSwap.matches('^.{0,40}$'))
+        && (!('customAiWorkout' in ts) || ts.customAiWorkout == null || ts.customAiWorkout.keys().size() <= 20)
+        && ts.get('warmupCompleted', false) is bool;
     }
 
     function isValidUserProfile(data) {
-      return data.keys().hasAll([
+      return data.keys().hasOnly([
           'ownerId',
           'displayName',
           'progression',
@@ -711,15 +688,6 @@ service cloud.firestore {
           'createdAt',
           'updatedAt'
         ])
-        && data.keys().hasOnly([
-          'ownerId',
-          'displayName',
-          'progression',
-          'todayState',
-          'createdAt',
-          'updatedAt'
-        ])
-        && isValidId(data.ownerId)
         && data.ownerId == request.auth.uid
         && data.displayName is string
         && data.displayName.size() >= 1
@@ -730,9 +698,30 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidUserProfileUpdate(inc, ex) {
+      return inc.keys().hasOnly([
+          'ownerId',
+          'displayName',
+          'progression',
+          'todayState',
+          'createdAt',
+          'updatedAt'
+        ])
+        && inc.ownerId == ex.ownerId
+        && inc.createdAt == ex.createdAt
+        && inc.updatedAt == request.time
+        && inc.displayName is string
+        && inc.displayName.size() >= 1
+        && inc.displayName.size() <= 80
+        && (inc.progression == ex.progression || isValidProgression(inc.progression))
+        && isValidPushupCalibrationOnUpdate(inc.progression, ex.progression)
+        && (inc.todayState == ex.todayState || isValidTodayState(inc.todayState))
+        && (!('exerciseSets' in inc.todayState) || ('exerciseSets' in ex.todayState && inc.todayState.exerciseSets == ex.todayState.exerciseSets))
+        && (!('exerciseFeedback' in inc.todayState) || ('exerciseFeedback' in ex.todayState && inc.todayState.exerciseFeedback == ex.todayState.exerciseFeedback));
+    }
+
     function isValidWorkoutMetrics(m) {
-      return m is map
-        && m.keys().hasOnly([
+      return m.keys().hasOnly([
           'plannedDistanceKm',
           'actualDistanceKm',
           'actualDurationSec',
@@ -744,66 +733,26 @@ service cloud.firestore {
           'volumeDeltaPct',
           'soreAreas'
         ])
-        && (!('plannedDistanceKm' in m) || (m.plannedDistanceKm is number && m.plannedDistanceKm >= 0 && m.plannedDistanceKm <= 100))
-        && (!('actualDistanceKm' in m) || (m.actualDistanceKm is number && m.actualDistanceKm >= 0 && m.actualDistanceKm <= 100))
-        && (!('actualDurationSec' in m) || (m.actualDurationSec is number && m.actualDurationSec >= 0 && m.actualDurationSec <= 86400))
-        && (!('paceSecPerKm' in m) || (m.paceSecPerKm is number && m.paceSecPerKm >= 120 && m.paceSecPerKm <= 2000))
-        && (!('avgHeartRate' in m) || (m.avgHeartRate is number && m.avgHeartRate >= 40 && m.avgHeartRate <= 230))
-        && (!('plannedSteps' in m) || (m.plannedSteps is number && m.plannedSteps >= 0 && m.plannedSteps <= 100000))
-        && (!('actualSteps' in m) || (m.actualSteps is number && m.actualSteps >= 0 && m.actualSteps <= 100000))
-        && (!('volumeVsPlan' in m) || (m.volumeVsPlan is string && m.volumeVsPlan in ['less', 'as_planned', 'exceeded']))
-        && (!('volumeDeltaPct' in m) || (m.volumeDeltaPct is number && m.volumeDeltaPct >= -100 && m.volumeDeltaPct <= 500))
+        && (!('plannedDistanceKm' in m) || (m.plannedDistanceKm >= 0 && m.plannedDistanceKm <= 100))
+        && (!('actualDistanceKm' in m) || (m.actualDistanceKm >= 0 && m.actualDistanceKm <= 100))
+        && (!('actualDurationSec' in m) || (m.actualDurationSec >= 0 && m.actualDurationSec <= 86400))
+        && (!('paceSecPerKm' in m) || (m.paceSecPerKm >= 120 && m.paceSecPerKm <= 2000))
+        && (!('avgHeartRate' in m) || (m.avgHeartRate >= 40 && m.avgHeartRate <= 230))
+        && (!('plannedSteps' in m) || (m.plannedSteps >= 0 && m.plannedSteps <= 100000))
+        && (!('actualSteps' in m) || (m.actualSteps >= 0 && m.actualSteps <= 100000))
+        && (!('volumeVsPlan' in m) || m.volumeVsPlan.matches('^(less|as_planned|exceeded)$'))
+        && (!('volumeDeltaPct' in m) || (m.volumeDeltaPct >= -100 && m.volumeDeltaPct <= 500))
         && (!('soreAreas' in m) || isBoundedStringList(m.soreAreas, 8));
     }
 
     function isValidWorkoutType(t) {
-      return t is string
-        && t.size() >= 1
-        && t.size() <= 40
-        && t in [
-          'back_bulletproof',
-          'calisthenics',
-          'running',
-          'challenge',
-          'walking_challenge',
-          'core_challenge',
-          'squat_challenge',
-          'shadow_boxing',
-          'bjj_flow',
-          'animal_flow',
-          'emom',
-          'pyramid',
-          'tabata',
-          'isometrics',
-          'recovery_choice',
-          'benchmark',
-          'strength_a',
-          'strength_b',
-          'strength_c',
-          'strength_d',
-          'hip_mobility',
-          'spine_thoracic'
-        ];
+      return t.matches('^(back_bulletproof|calisthenics|running|challenge|walking_challenge|core_challenge|squat_challenge|shadow_boxing|bjj_flow|animal_flow|emom|pyramid|tabata|isometrics|recovery_choice|benchmark|strength_[abcd]|hip_mobility|spine_thoracic)$');
     }
 
     // Validation Blueprint: WorkoutLogDoc (O(1))
     // Inline `performedExercises` is forbidden on create and forbidden from being added/mutated on update.
     function isValidWorkoutLogCore(data) {
-      return data.keys().hasAll([
-          'ownerId',
-          'dateKey',
-          'workoutId',
-          'title',
-          'type',
-          'status',
-          'completedAt',
-          'durationMinutes',
-          'userNotes',
-          'completedExerciseIds',
-          'createdAt',
-          'updatedAt'
-        ])
-        && data.keys().hasOnly([
+      return data.keys().hasOnly([
           'ownerId',
           'sessionId',
           'dateKey',
@@ -835,7 +784,6 @@ service cloud.firestore {
           'createdAt',
           'updatedAt'
         ])
-        && isValidId(data.ownerId)
         && data.ownerId == request.auth.uid
         && isValidDateKey(data.dateKey)
         && isValidCanonicalWorkoutId(data.workoutId)
@@ -843,25 +791,21 @@ service cloud.firestore {
         && data.title.size() >= 1
         && data.title.size() <= 160
         && isValidWorkoutType(data.type)
-        && data.status is string
-        && data.status in ['completed', 'skipped', 'rest_day']
-        && data.completedAt is string
-        && data.completedAt.size() >= 10
-        && data.completedAt.size() <= 40
-        && data.durationMinutes is number
+        && data.status.matches('^(completed|skipped|rest_day)$')
+        && data.completedAt.matches('^.{10,40}$')
         && data.durationMinutes >= 0
         && data.durationMinutes <= 600
-        && (!('painRating' in data) || (data.painRating is number && data.painRating >= 0 && data.painRating <= 10))
-        && (!('difficultyFeedback' in data) || (data.difficultyFeedback is string && data.difficultyFeedback in ['too_easy', 'just_right', 'too_hard']))
+        && (!('painRating' in data) || (data.painRating >= 0 && data.painRating <= 10))
+        && (!('difficultyFeedback' in data) || data.difficultyFeedback.matches('^(too_easy|just_right|too_hard)$'))
         && data.userNotes is string
         && data.userNotes.size() <= 1000
         && isBoundedStringList(data.completedExerciseIds, 60)
-        && (!('challengeRepsCompleted' in data) || (data.challengeRepsCompleted is number && data.challengeRepsCompleted >= 0 && data.challengeRepsCompleted <= 100000))
-        && (!('modeUsed' in data) || (data.modeUsed is string && data.modeUsed in ['micro', 'standard', 'full']))
-        && (!('rpe' in data) || (data.rpe is number && data.rpe >= 1 && data.rpe <= 10))
+        && (!('challengeRepsCompleted' in data) || (data.challengeRepsCompleted >= 0 && data.challengeRepsCompleted <= 100000))
+        && (!('modeUsed' in data) || data.modeUsed.matches('^(micro|standard|full)$'))
+        && (!('rpe' in data) || (data.rpe >= 1 && data.rpe <= 10))
         && (!('metrics' in data) || isValidWorkoutMetrics(data.metrics))
-        && (!('schemaVersion' in data) || (data.schemaVersion is number && data.schemaVersion == 2))
-        && (!('plannedWorkoutId' in data) || (data.plannedWorkoutId is string && data.plannedWorkoutId.size() >= 1 && data.plannedWorkoutId.size() <= 128))
+        && (!('schemaVersion' in data) || data.schemaVersion == 2)
+        && (!('plannedWorkoutId' in data) || data.plannedWorkoutId.matches('^.{1,128}$'))
         && (!('plannedTitle' in data) || (data.plannedTitle is string && data.plannedTitle.size() >= 1 && data.plannedTitle.size() <= 160))
         && (!('plannedType' in data) || isValidWorkoutType(data.plannedType))
         && (!('plannedExerciseIds' in data) || isBoundedStringList(data.plannedExerciseIds, 60))
@@ -869,8 +813,8 @@ service cloud.firestore {
         && (!('performedExercises' in data) || (data.performedExercises is list && data.performedExercises.size() <= 30))
         && (!('replacedExercises' in data) || (data.replacedExercises is list && data.replacedExercises.size() <= 20 && (data.replacedExercises.size() == 0 || data.replacedExercises[0] is map)))
         && (!('sessionConfirmedWithoutExerciseTracking' in data) || data.sessionConfirmedWithoutExerciseTracking is bool)
-        && (!('detailsMode' in data) || (data.detailsMode is string && data.detailsMode == 'normalized'))
-        && (!('detailsStatus' in data) || (data.detailsStatus is string && data.detailsStatus in ['writing', 'complete'] && 'detailsMode' in data && data.detailsMode == 'normalized'))
+        && (!('detailsMode' in data) || data.detailsMode == 'normalized')
+        && (!('detailsStatus' in data) || (data.detailsStatus.matches('^(writing|complete)$') && 'detailsMode' in data && data.detailsMode == 'normalized'))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -904,41 +848,18 @@ service cloud.firestore {
 
       allow create: if isVerifiedOwner(userId)
         && isValidId(userId)
-        && isValidUserProfile(incoming())
-        && (!('pushupRegressionCalibration' in incoming().progression)
-          || isValidPushupRegressionCalibration(incoming().progression.pushupRegressionCalibration))
-        && !('exerciseSets' in incoming().todayState)
-        && !('exerciseFeedback' in incoming().todayState)
-        && incoming().ownerId == userId
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && isValidUserProfile(request.resource.data)
+        && (!('pushupRegressionCalibration' in request.resource.data.progression)
+          || isValidPushupRegressionCalibration(request.resource.data.progression.pushupRegressionCalibration))
+        && !('exerciseSets' in request.resource.data.todayState)
+        && !('exerciseFeedback' in request.resource.data.todayState)
+        && request.resource.data.ownerId == userId
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
 
       allow update: if isVerifiedOwner(userId)
         && isValidId(userId)
-        && isValidUserProfile(incoming())
-        && incoming().ownerId == existing().ownerId
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        // Require explicit hadExercisePain == false on any new or modified calibration;
-        // allow omission (safe client migration) or untouched legacy equality during unrelated updates.
-        && (!('pushupRegressionCalibration' in incoming().progression)
-          || isValidPushupRegressionCalibration(incoming().progression.pushupRegressionCalibration)
-          || ('pushupRegressionCalibration' in existing().progression
-            && incoming().progression.pushupRegressionCalibration == existing().progression.pushupRegressionCalibration
-            && isLegacyPushupRegressionCalibration(existing().progression.pushupRegressionCalibration)))
-        // Forbid adding or mutating inline exerciseSets/exerciseFeedback; allow omission (migration) or untouched legacy equality.
-        && (!('exerciseSets' in incoming().todayState) || ('exerciseSets' in existing().todayState && incoming().todayState.exerciseSets == existing().todayState.exerciseSets))
-        && (!('exerciseFeedback' in incoming().todayState) || ('exerciseFeedback' in existing().todayState && incoming().todayState.exerciseFeedback == existing().todayState.exerciseFeedback))
-        && (
-          // Action 1: Update progression state only
-          incoming().diff(existing()).affectedKeys().hasOnly(['progression', 'updatedAt']) ||
-          // Action 2: Update today's active workout state only
-          incoming().diff(existing()).affectedKeys().hasOnly(['todayState', 'updatedAt']) ||
-          // Action 3: Full profile sync (progression + todayState)
-          incoming().diff(existing()).affectedKeys().hasOnly(['progression', 'todayState', 'updatedAt']) ||
-          // Action 4: Sync displayName with progression & todayState
-          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'progression', 'todayState', 'updatedAt'])
-        );
+        && isValidUserProfileUpdate(request.resource.data, resource.data);
 
       allow delete: if false;
 
@@ -1114,10 +1035,10 @@ service cloud.firestore {
         allow create: if isVerifiedOwner(userId)
           && isValidId(userId)
           && isValidId(logId)
-          && isValidWorkoutLog(incoming())
-          && !('performedExercises' in incoming())
-          && incoming().ownerId == userId
-          && isValidWorkoutLogCreateTimestamps(logId, incoming())
+          && isValidWorkoutLog(request.resource.data)
+          && !('performedExercises' in request.resource.data)
+          && request.resource.data.ownerId == userId
+          && isValidWorkoutLogCreateTimestamps(logId, request.resource.data)
           && hasValidParentProfile(userId);
 
         // Pillar 6: Terminal State Locking ('rest_day' immutable; 'skipped' -> 'completed' allowed;
@@ -1126,85 +1047,33 @@ service cloud.firestore {
         allow update: if isVerifiedOwner(userId)
           && isValidId(userId)
           && isValidId(logId)
-          && isValidWorkoutLogForUpdate(incoming(), existing())
-          && incoming().ownerId == existing().ownerId
-          && incoming().dateKey == existing().dateKey
-          && incoming().createdAt == existing().createdAt
-          && incoming().updatedAt == request.time
-          && (!('performedExercises' in incoming()) || ('performedExercises' in existing() && incoming().performedExercises == existing().performedExercises))
-          && hasValidParentProfile(userId)
+          && request.resource.data.ownerId == resource.data.ownerId
+          && request.resource.data.dateKey == resource.data.dateKey
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.updatedAt == request.time
+          && (!('performedExercises' in request.resource.data) || ('performedExercises' in resource.data && request.resource.data.performedExercises == resource.data.performedExercises))
           && (
             (
               // Action 1: Finalize two-phase normalized child write ('writing' -> 'complete')
-              existing().detailsMode == 'normalized'
-              && existing().detailsStatus == 'writing'
-              && incoming().detailsStatus == 'complete'
-              && incoming().diff(existing()).affectedKeys().hasOnly(['detailsStatus', 'updatedAt'])
+              resource.data.get('detailsMode', '') == 'normalized'
+              && resource.data.get('detailsStatus', '') == 'writing'
+              && request.resource.data.get('detailsStatus', '') == 'complete'
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['detailsStatus', 'updatedAt'])
             ) || (
-              // Action 2: Upgrade skipped log to completed
-              existing().status == 'skipped'
-              && incoming().status == 'completed'
-              && incoming().diff(existing()).affectedKeys().hasOnly([
-                'workoutId',
-                'title',
-                'type',
-                'status',
-                'completedAt',
-                'durationMinutes',
-                'painRating',
-                'difficultyFeedback',
-                'userNotes',
-                'completedExerciseIds',
-                'challengeRepsCompleted',
-                'modeUsed',
-                'rpe',
-                'metrics',
-                'schemaVersion',
-                'plannedWorkoutId',
-                'plannedTitle',
-                'plannedType',
-                'plannedExerciseIds',
-                'performedExercises',
-                'replacedExercises',
-                'skippedExerciseIds',
-                'sessionConfirmedWithoutExerciseTracking',
-                'detailsMode',
-                'detailsStatus',
-                'updatedAt'
-              ])
+              // Action 2: Upgrade skipped log to completed (immutable ownerId/sessionId/dateKey/createdAt already locked above)
+              resource.data.status == 'skipped'
+              && request.resource.data.status == 'completed'
             ) || (
-              // Action 3: Non-destructive edits or migration of completed log
-              existing().status == 'completed'
-              && incoming().status == 'completed'
-              && incoming().workoutId == existing().workoutId
-              && incoming().type == existing().type
-              && incoming().completedAt == existing().completedAt
-              && incoming().diff(existing()).affectedKeys().hasOnly([
-                'title',
-                'durationMinutes',
-                'painRating',
-                'difficultyFeedback',
-                'userNotes',
-                'completedExerciseIds',
-                'challengeRepsCompleted',
-                'modeUsed',
-                'rpe',
-                'metrics',
-                'schemaVersion',
-                'plannedWorkoutId',
-                'plannedTitle',
-                'plannedType',
-                'plannedExerciseIds',
-                'performedExercises',
-                'replacedExercises',
-                'skippedExerciseIds',
-                'sessionConfirmedWithoutExerciseTracking',
-                'detailsMode',
-                'detailsStatus',
-                'updatedAt'
-              ])
+              // Action 3: Non-destructive edits or migration of completed log (all immutable keys explicitly locked)
+              resource.data.status == 'completed'
+              && request.resource.data.status == 'completed'
+              && request.resource.data.workoutId == resource.data.workoutId
+              && request.resource.data.type == resource.data.type
+              && request.resource.data.completedAt == resource.data.completedAt
             )
-          );
+          )
+          && isValidWorkoutLogForUpdate(request.resource.data, resource.data)
+          && hasValidParentProfile(userId);
 
         allow delete: if isVerifiedOwner(userId)
           && isValidId(userId)
