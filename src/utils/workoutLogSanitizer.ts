@@ -1224,7 +1224,7 @@ export function sanitizeWorkoutLogForImport(raw: unknown): WorkoutLog | undefine
   const source = raw as Record<string, unknown>;
   if (
     typeof source.dateKey !== 'string' ||
-    !/^\\d{4}-\\d{2}-\\d{2}$/.test(source.dateKey) ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(source.dateKey) ||
     typeof source.workoutId !== 'string' ||
     source.workoutId.trim().length === 0 ||
     source.workoutId.length > 128 ||
