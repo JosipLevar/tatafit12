@@ -32,6 +32,7 @@ import {
 import {
   computeRawWorkoutXp,
   computeXpReconciliation,
+  getWorkoutLogIdentityKey,
   getWorkoutLogKey,
   WEEKLY_BALANCE_REQUIRED_DOMAINS,
   WEEKLY_CONSISTENCY_REQUIRED_DAYS,
@@ -273,7 +274,7 @@ function deduplicateLogs(workoutLogs: WorkoutLog[]): WorkoutLog[] {
   const map = new Map<string, WorkoutLog>();
   for (const log of workoutLogs) {
     if (!log || !log.dateKey || !log.workoutId) continue;
-    const key = getWorkoutLogKey(log);
+    const key = getWorkoutLogIdentityKey(log);
     const existing = map.get(key);
     if (!existing) {
       map.set(key, log);
