@@ -54,9 +54,16 @@ function hasRelevantSoreArea(soreAreas: string[], meta: ExerciseMetadata): boole
 
   const touchesHip =
     meta.primaryCategory === 'hip_mobility' ||
+    meta.primaryCategory === 'hip_dominant' ||
     meta.primaryCategory === 'unilateral_lower_body' ||
     meta.primaryCategory === 'knee_dominant' ||
-    meta.primaryCategory === 'gluteus';
+    meta.primaryCategory === 'gluteus' ||
+    meta.secondaryCategories.some(
+      contribution =>
+        (contribution.category === 'hip_mobility' ||
+          contribution.category === 'hip_dominant') &&
+        contribution.weight >= 0.3
+    );
 
   if (touchesHip && /(kuk|prepon|hip)/i.test(joined)) {
     return true;
