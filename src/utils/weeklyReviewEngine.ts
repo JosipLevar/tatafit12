@@ -33,7 +33,6 @@ import {
   computeRawWorkoutXp,
   computeXpReconciliation,
   getWorkoutLogIdentityKey,
-  getWorkoutLogKey,
   WEEKLY_BALANCE_REQUIRED_DOMAINS,
   WEEKLY_CONSISTENCY_REQUIRED_DAYS,
   XpLevelInfo,
