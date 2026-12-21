@@ -1188,9 +1188,15 @@ export function isCloudWorkoutLogIncompleteWriting(
 export function getWorkoutLogKey(
   log: Pick<WorkoutLog, 'dateKey' | 'workoutId' | 'sessionId'>
 ): string {
-  // Shared in-memory identity used by local/cloud merges, XP and Weekly Review.
-  // Firestore document IDs remain separately encoded by makeSafeLogDocId().
-  return getCanonicalWorkoutLogIdentity(log);
+  const resolved = resolveAnyStoredWorkoutSessionId(log.sessionId);
+  if (resolved?.format === 'canonical') {
+    return `${log.dateKey}__sid__${resolved.sessionId}`;
+  }
+  if (resolved?.format === 'historical_extended') {
+    // Dedicated compatibility namespace for pre-cutoff 65..128 sessionIds.
+    return `${log.dateKey}__hsid__${resolved.sessionId}`;
+  }
+  return `${log.dateKey}_${log.workoutId}`;
 }
 
 export type WorkoutLogCandidateSource = 'canonical_cloud' | 'previous_cloud' | 'local';
