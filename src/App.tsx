@@ -105,6 +105,7 @@ import {
 } from './utils/progressionEngine';
 import { applyXpReconciliation, getWorkoutLogKey } from './utils/xpEngine';
 import { getEffectiveDailyTarget, getWorkoutDurationInfo, transformExerciseForMode } from './utils/exerciseTarget';
+import { resolvePlannedRunningDistanceKm } from './utils/workoutMetrics';
 import {
   computeBenchmarkScaling,
   enforceBenchmarkPushupConstraintsOnExercise,
@@ -2248,7 +2249,7 @@ function TataFitDashboard({
             }
             targetDateKey={completionTargetDate}
             existingLog={existingLogForCompletionModal}
-            plannedDistanceKm={progression.runningDistanceKm}
+            plannedDistanceKm={resolvePlannedRunningDistanceKm(modalWorkout, progression.runningDistanceKm)}
             plannedSteps={progression.walkingStepsTarget}
             initialChallengeReps={initialChallengeRepsForModal}
             confirmedExercisesCount={modalConfirmedCount}
