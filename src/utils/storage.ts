@@ -875,17 +875,22 @@ function isStringArray(value: unknown, maxItems = 10000): value is string[] {
 function sanitizeBackupProgression(raw: unknown): UserProgression | null {
   if (!isPlainBackupRecord(raw)) return null;
   const defaults = getDefaultProgression();
-  const requiredNumericKeys = ['calisthenicsLevel', 'runningLevel', 'runningDistanceKm',
-    'cardioEngineLevel', 'challengePushups', 'walkingStepsTarget', 'coreChallengeReps',
-    'squatsChallengeReps', 'shadowBoxingLevel', 'bjjFlowLevel', 'animalFlowLevel',
-    'backRehabCount', 'totalWorkoutsCompleted', 'skippedWorkoutsCount', 'currentStreak',
-    'bestStreak', 'xp', 'spentXp', 'streakFreezes'];
-  for (const key of requiredNumericKeys) {
+  if (typeof raw.xp !== 'number' || !Number.isFinite(raw.xp) || raw.xp < 0 ||
+      typeof raw.totalWorkoutsCompleted !== 'number' ||
+      !Number.isFinite(raw.totalWorkoutsCompleted) || raw.totalWorkoutsCompleted < 0) return null;
+
+  const numericKeys = [
+    'calisthenicsLevel', 'runningLevel', 'runningDistanceKm', 'cardioEngineLevel',
+    'challengePushups', 'walkingStepsTarget', 'coreChallengeReps', 'squatsChallengeReps',
+    'shadowBoxingLevel', 'bjjFlowLevel', 'animalFlowLevel', 'backRehabCount',
+    'totalWorkoutsCompleted', 'skippedWorkoutsCount', 'currentStreak', 'bestStreak',
+    'xp', 'spentXp', 'streakFreezes', 'restDaysCount', 'xpBaseline',
+  ];
+  for (const key of numericKeys) {
     const value = raw[key];
     if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) ||
         value < 0 || value > 1000000000)) return null;
   }
-  if (typeof raw.xp !== 'number' || typeof raw.totalWorkoutsCompleted !== 'number') return null;
 
   if (raw.unlockedBadges !== undefined && !isStringArray(raw.unlockedBadges, 1000)) return null;
   if (raw.preferences !== undefined && !isPlainBackupRecord(raw.preferences)) return null;
@@ -898,10 +903,6 @@ function sanitizeBackupProgression(raw: unknown): UserProgression | null {
 
   for (const key of ['lastCompletedDate', 'lastSkippedDate'] as const) {
     if (raw[key] !== undefined && raw[key] !== null && !isValidBackupDateKey(raw[key])) return null;
-  }
-  for (const key of ['restDaysCount', 'xpBaseline'] as const) {
-    const value = raw[key];
-    if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) || value < 0)) return null;
   }
   if (raw.completionEventIds !== undefined && !isStringArray(raw.completionEventIds)) return null;
   if (raw.xpLegacyLogKeys !== undefined && !isStringArray(raw.xpLegacyLogKeys)) return null;
