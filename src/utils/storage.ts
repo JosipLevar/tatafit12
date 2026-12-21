@@ -58,6 +58,56 @@ const getProfileKeys = (profileId: ProfileId) => ({
   NOV13_BACK_MIGRATION: `tatafit_${profileId}_back_2026_11_13_v1`,
 });
 
+interface BackupStorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
+const getBackupImportJournalKey = (profileId: ProfileId) =>
+  `tatafit_${profileId}_backup_import_journal_v1`;
+
+export function recoverPendingBackupImport(
+  profileId: ProfileId = 'joza',
+  storage: BackupStorageLike = localStorage
+): boolean {
+  const journalKey = getBackupImportJournalKey(profileId);
+  let rawJournal: string | null;
+  try {
+    rawJournal = storage.getItem(journalKey);
+  } catch {
+    return false;
+  }
+  if (rawJournal === null) return true;
+
+  try {
+    const journal: unknown = JSON.parse(rawJournal);
+    const keys = getProfileKeys(profileId);
+    const expectedKeys = [keys.PROGRESSION, keys.LOGS, keys.DAY_EXERCISES_STATE];
+    if (
+      !isPlainBackupRecord(journal) ||
+      journal.version !== 1 ||
+      !Array.isArray(journal.targetKeys) ||
+      journal.targetKeys.length !== expectedKeys.length ||
+      !journal.targetKeys.every((key, index) => key === expectedKeys[index]) ||
+      !Array.isArray(journal.previousValues) ||
+      journal.previousValues.length !== expectedKeys.length ||
+      !journal.previousValues.every(value => value === null || typeof value === 'string')
+    ) return false;
+
+    for (let index = expectedKeys.length - 1; index >= 0; index -= 1) {
+      const previousValue = journal.previousValues[index] as string | null;
+      if (previousValue === null) storage.removeItem(expectedKeys[index]);
+      else storage.setItem(expectedKeys[index], previousValue);
+    }
+    storage.removeItem(journalKey);
+    return true;
+  } catch {
+    // Keep the journal intact; every reader remains fail-closed and retries recovery later.
+    return false;
+  }
+}
+
 export function getDefaultProgression(_profileId: ProfileId = 'joza'): UserProgression {
   return {
     calisthenicsLevel: 2,
@@ -238,6 +288,7 @@ export function triggerBackgroundServerSync(profileId: ProfileId = 'joza') {
 export function loadProgression(profileId: ProfileId = 'joza'): UserProgression {
   const def = getDefaultProgression(profileId);
   try {
+    if (!recoverPendingBackupImport(profileId)) return def;
     ensureSeedData(profileId);
     const keys = getProfileKeys(profileId);
     const raw = localStorage.getItem(keys.PROGRESSION);
@@ -322,6 +373,7 @@ export function migrateLocalProfileXpLite(profileId: ProfileId = 'joza'): {
 
 export function loadWorkoutLogs(profileId: ProfileId = 'joza'): WorkoutLog[] {
   try {
+    if (!recoverPendingBackupImport(profileId)) return [];
     ensureSeedData(profileId);
     const keys = getProfileKeys(profileId);
     const raw = localStorage.getItem(keys.LOGS);
@@ -478,6 +530,7 @@ export function loadTodayState(
     warmupCompleted: false,
   };
   try {
+    if (!recoverPendingBackupImport(profileId)) return emptyState;
     const keys = getProfileKeys(profileId);
     const legacyFeedback = loadLegacyExerciseFeedbackForMigration(profileId, dateKey);
     const hasLegacyFeedback = Object.keys(legacyFeedback).length > 0;
@@ -850,12 +903,6 @@ export async function syncUserDataWithServer(profileId: ProfileId = 'joza'): Pro
 /**
  * Export full backup as JSON string for current profile
  */
-interface BackupStorageLike {
-  getItem(key: string): string | null;
-  setItem(key: string, value: string): void;
-  removeItem(key: string): void;
-}
-
 function isPlainBackupRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value));
 }
@@ -984,6 +1031,9 @@ export function importBackupJSON(
   if (typeof jsonStr !== 'string' || jsonStr.length === 0 || jsonStr.length > 20_000_000) {
     return { success: false, message: 'Sigurnosna kopija je prazna ili premašuje dopuštenu veličinu.' };
   }
+  if (!recoverPendingBackupImport(profileId, storage)) {
+    return { success: false, message: 'Prethodni uvoz nije moguće sigurno oporaviti. Novi uvoz je blokiran.' };
+  }
 
   let data: Record<string, unknown>;
   try {
@@ -1041,14 +1091,34 @@ export function importBackupJSON(
     JSON.stringify(sanitizedLogs),
     sanitizedToday ? JSON.stringify(sanitizedToday) : null,
   ];
+  const journalKey = getBackupImportJournalKey(profileId);
+  const journalValue = JSON.stringify({
+    version: 1,
+    targetKeys,
+    previousValues,
+  });
 
   try {
+    // Persist the rollback journal before the first active-data mutation.
+    storage.setItem(journalKey, journalValue);
+    if (storage.getItem(journalKey) !== journalValue) {
+      throw new Error('Backup import journal could not be verified.');
+    }
     for (let index = 0; index < targetKeys.length; index += 1) {
       const nextValue = nextValues[index];
       if (nextValue === null) storage.removeItem(targetKeys[index]);
       else storage.setItem(targetKeys[index], nextValue);
+      const actualValue = storage.getItem(targetKeys[index]);
+      if (actualValue !== nextValue) {
+        throw new Error('Backup import write could not be verified.');
+      }
     }
-  } catch (writeError) {
+    // Removing the journal is the commit point. If the app closes earlier, next read rolls back.
+    storage.removeItem(journalKey);
+    if (storage.getItem(journalKey) !== null) {
+      throw new Error('Backup import journal could not be cleared.');
+    }
+  } catch {
     let rollbackFailed = false;
     for (let index = targetKeys.length - 1; index >= 0; index -= 1) {
       try {
@@ -1059,10 +1129,17 @@ export function importBackupJSON(
         rollbackFailed = true;
       }
     }
+    if (!rollbackFailed) {
+      try {
+        storage.removeItem(journalKey);
+      } catch {
+        rollbackFailed = true;
+      }
+    }
     return {
       success: false,
       message: rollbackFailed
-        ? 'Uvoz nije uspio, a automatski povrat prethodnih podataka nije u potpunosti uspio. Nemoj zatvarati aplikaciju; sačuvaj postojeću sigurnosnu kopiju i provjeri lokalne podatke.'
+        ? 'Uvoz nije uspio i rollback nije dovršen. Sigurnosni zapis je sačuvan; aplikacija će pokušati oporavak pri sljedećem učitavanju. Nemoj brisati lokalne podatke.'
         : 'Uvoz nije uspio. Prethodni podaci uspješno su vraćeni.',
     };
   }
