@@ -6667,3 +6667,62 @@ describe('Benchmark 2.0 – T. Consolidated Finalization: Identitet (dateKey + s
 
 
 
+
+
+describe('C4 – Benchmark defaults are independent from global program progression', () => {
+  it('does not increase unmeasured Benchmark fallback targets when calisthenicsLevel rises', () => {
+    const beginner = computeBenchmarkScaling({
+      calisthenicsLevel: 1,
+      benchmarkHistory: [],
+    });
+    const advanced = computeBenchmarkScaling({
+      calisthenicsLevel: 10,
+      benchmarkHistory: [],
+    });
+
+    assert.deepEqual(
+      {
+        effectiveMaxPushups: advanced.effectiveMaxPushups,
+        pushWorkingReps: advanced.pushWorkingReps,
+        emomPushReps: advanced.emomPushReps,
+        pyramidPeak: advanced.pyramidPeak,
+        wallSitWorkSec: advanced.wallSitWorkSec,
+        plankWorkSec: advanced.plankWorkSec,
+        effectiveUpperBackSec: advanced.effectiveUpperBackSec,
+      },
+      {
+        effectiveMaxPushups: beginner.effectiveMaxPushups,
+        pushWorkingReps: beginner.pushWorkingReps,
+        emomPushReps: beginner.emomPushReps,
+        pyramidPeak: beginner.pyramidPeak,
+        wallSitWorkSec: beginner.wallSitWorkSec,
+        plankWorkSec: beginner.plankWorkSec,
+        effectiveUpperBackSec: beginner.effectiveUpperBackSec,
+      }
+    );
+    assert.equal(advanced.pushupsSource.sourceQuality, 'none');
+    assert.equal(advanced.wallSitSource.sourceQuality, 'none');
+    assert.equal(advanced.plankSource.sourceQuality, 'none');
+    assert.equal(advanced.upperBackSource.sourceQuality, 'none');
+  });
+
+  it('uses the same measured working targets across global program levels when Benchmark data is valid', () => {
+    const benchmarkHistory = [
+      makeValidBenchmark('2026-12-01', {
+        wallSitSeconds: 60,
+        plankSeconds: 90,
+        maxPushups: 20,
+        upperBackHoldSeconds: 45,
+      }),
+    ];
+    const lowLevel = computeBenchmarkScaling({ calisthenicsLevel: 1, benchmarkHistory });
+    const highLevel = computeBenchmarkScaling({ calisthenicsLevel: 10, benchmarkHistory });
+
+    assert.equal(highLevel.pushWorkingReps, lowLevel.pushWorkingReps);
+    assert.equal(highLevel.wallSitWorkSec, lowLevel.wallSitWorkSec);
+    assert.equal(highLevel.plankWorkSec, lowLevel.plankWorkSec);
+    assert.equal(highLevel.pushupsSource.effectiveValue, 20);
+    assert.equal(highLevel.wallSitSource.effectiveValue, 60);
+    assert.equal(highLevel.plankSource.effectiveValue, 90);
+  });
+});
