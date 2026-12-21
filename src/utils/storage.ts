@@ -861,7 +861,7 @@ function isPlainBackupRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function isValidBackupDateKey(value: unknown): value is string {
-  if (typeof value !== 'string' || !/^\\d{4}-\\d{2}-\\d{2}$/.test(value)) return false;
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const parsed = new Date(`${value}T00:00:00.000Z`);
   return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 }
@@ -873,7 +873,7 @@ function isStringArray(value: unknown, maxItems = 10000): value is string[] {
 }
 
 function sanitizeBackupProgression(raw: unknown): UserProgression | null {
-  const fail = (reason: string): null => { console.error('[C6.2 backup progression validation]', reason); return null; };
+  const fail = (_reason: string): null => null;
   if (!isPlainBackupRecord(raw) ||
       typeof raw.xp !== 'number' || !Number.isFinite(raw.xp) || raw.xp < 0 ||
       typeof raw.totalWorkoutsCompleted !== 'number' ||
