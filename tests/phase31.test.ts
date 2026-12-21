@@ -448,6 +448,45 @@ describe('Phase 3.1 — Korekcija A: Exercise Progression Integrity & Real Data 
     );
   });
 
+  it('C3: Training Balance uses per-exercise pain when session pain is absent', () => {
+    const makePainLog = (painRating: number): WorkoutLog => {
+      const log = makeVerifiedLog('strength_a', '2026-12-19', {
+        allExerciseFeedback: { rpe: 6, executionQuality: 'clean', painRating },
+      });
+      delete log.painRating;
+      log.performedExercises = [{
+        exerciseId: 'legs_tempo_box_squat',
+        name: 'Tempo box squat',
+        status: 'completed',
+        completedSets: 3,
+        actualCount: 30,
+        rpe: 6,
+        executionQuality: 'clean',
+        painRating,
+      }];
+      log.completedExerciseIds = ['legs_tempo_box_squat'];
+      return log;
+    };
+
+    const painFree = computeTrainingBalance(
+      [makePainLog(1)],
+      '2026-12-20',
+      DEFAULT_USER_EQUIPMENT
+    );
+    const painful = computeTrainingBalance(
+      [makePainLog(4)],
+      '2026-12-20',
+      DEFAULT_USER_EQUIPMENT
+    );
+
+    assert.equal(painful.categories.knee_dominant.avgPainRating7d, 4);
+    assert.ok(
+      painful.categories.knee_dominant.workUnits7d <
+        painFree.categories.knee_dominant.workUnits7d,
+      'High exercise-level pain must conservatively reduce credited category dose'
+    );
+  });
+
   it('C3: selected knee and foot/Achilles soreness blocks progression for matching lower-limb exercises', () => {
     const kneeLog = makeVerifiedLog('strength_a', '2026-12-19', {
       sessionPainRating: 1,
