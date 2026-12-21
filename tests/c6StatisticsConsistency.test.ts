@@ -52,7 +52,10 @@ describe('C6.4 statistics consistency and event idempotency', () => {
   it('keeps distinct same-day sessions with the same workoutId during local/cloud merge', () => {
     const morning = makeLog('session_morning_1');
     const evening = makeLog('session_evening_2');
-    const progression = getDefaultProgression('joza');
+    const progression = {
+      ...getDefaultProgression('joza'),
+      totalWorkoutsCompleted: 0,
+    };
 
     const merged = mergeCloudAndLocalData(
       progression,
