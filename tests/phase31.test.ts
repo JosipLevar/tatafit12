@@ -14,6 +14,7 @@ import {
   evaluateExerciseProgression,
   extractVerifiedExerciseExposures,
 } from '../src/utils/exerciseProgression';
+import { processWorkoutCompletion } from '../src/utils/progressionEngine';
 import {
   computeAdaptiveRecommendation,
   computeStrengthQueueState,
@@ -445,6 +446,34 @@ describe('Phase 3.1 — Korekcija A: Exercise Progression Integrity & Real Data 
     assert.equal(
       evaluateExerciseProgression('band_seated_row', [logExPain], '2026-12-16').action,
       'hold_or_regress'
+    );
+  });
+
+  it('C3: micro sessions earn completion credit but do not advance global workout levels', () => {
+    const initial = getDefaultProgression();
+    const microLog = makeVerifiedLog('strength_a', '2026-12-19', {
+      modeUsed: 'micro',
+      sessionPainRating: 1,
+      allExerciseFeedback: { rpe: 6, executionQuality: 'clean', painRating: 1 },
+    });
+
+    const result = processWorkoutCompletion(
+      'strength_a',
+      microLog.workoutId,
+      'just_right',
+      1,
+      initial,
+      [microLog],
+      'micro',
+      microLog.completedExerciseIds,
+      '2026-12-19'
+    );
+
+    assert.equal(result.updatedProgression.calisthenicsLevel, initial.calisthenicsLevel);
+    assert.equal(
+      result.updatedProgression.totalWorkoutsCompleted,
+      initial.totalWorkoutsCompleted + 1,
+      'A micro session remains a completed workout for history and completion totals'
     );
   });
 
