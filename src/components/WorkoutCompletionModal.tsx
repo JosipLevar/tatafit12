@@ -101,8 +101,8 @@ export interface WorkoutCompletionModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSubmitLog: (
-    difficulty: 'too_easy' | 'just_right' | 'too_hard',
-    painRating: number,
+    difficulty?: 'too_easy' | 'just_right' | 'too_hard',
+    painRating?: number,
     notes: string,
     extras?: WorkoutCompletionExtras
   ) => void;
@@ -215,8 +215,6 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
 
       if (existingLog.metrics?.actualDistanceKm !== undefined) {
         setDistanceStr(String(existingLog.metrics.actualDistanceKm));
-      } else if (isRunning && plannedDistanceKm) {
-        setDistanceStr(plannedDistanceKm.toFixed(1));
       } else {
         setDistanceStr('');
       }
@@ -233,10 +231,8 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
 
       setAvgHrStr(existingLog.metrics?.avgHeartRate ? String(existingLog.metrics.avgHeartRate) : '');
       setStepsStr(
-        existingLog.metrics?.actualSteps
+        typeof existingLog.metrics?.actualSteps === 'number'
           ? String(existingLog.metrics.actualSteps)
-          : isWalking && plannedSteps
-          ? String(plannedSteps)
           : ''
       );
       setChallengeRepsStr(
