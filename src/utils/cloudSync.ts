@@ -717,10 +717,8 @@ export function mergeCloudAndLocalData(
   workoutLogs: WorkoutLog[];
   todayState: TodayState;
 } {
-  const localLogMap = new Map<string, WorkoutLog>();
   const localLogsByLegacyKey = new Map<string, WorkoutLog[]>();
   localLogs.forEach(log => {
-    localLogMap.set(getCanonicalWorkoutLogIdentity(log), log);
     const legacyKey = getWorkoutLogKey(log);
     const matches = localLogsByLegacyKey.get(legacyKey) || [];
     matches.push(log);

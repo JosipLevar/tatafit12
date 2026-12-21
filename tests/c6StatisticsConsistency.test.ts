@@ -25,7 +25,15 @@ function makeLog(sessionId: string, overrides: Partial<WorkoutLog> = {}): Workou
     completedAt: `${DATE}T${sessionId.endsWith('1') ? '08:00:00' : '18:00:00'}.000Z`,
     durationMinutes: 30,
     userNotes: '',
-    completedExerciseIds: [],
+    completedExerciseIds: ['verified_exercise'],
+    performedExercises: [{
+      exerciseId: 'verified_exercise',
+      name: 'Verified exercise',
+      status: 'completed',
+    }],
+    difficultyFeedback: 'just_right',
+    painRating: 1,
+    modeUsed: 'standard',
     ...overrides,
   };
 }
