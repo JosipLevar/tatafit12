@@ -60,8 +60,7 @@ export function processWorkoutCompletion(
   modeUsed: TataWorkoutMode = 'standard',
   completedExerciseIds: string[] = [],
   targetDateKey?: string,
-  metrics?: WorkoutMetrics,
-  sessionId?: string
+  metrics?: WorkoutMetrics
 ): CompletionResult {
   const effectiveDateStr = targetDateKey || getZagrebDateString();
   const newlyUnlockedBadges: string[] = [];
@@ -73,7 +72,7 @@ export function processWorkoutCompletion(
     allLogs,
     {
       excludeLogKeysFromLegacyBaseline: [
-        getWorkoutLogKey({ dateKey: effectiveDateStr, workoutId, sessionId }),
+        getWorkoutLogKey({ dateKey: effectiveDateStr, workoutId }),
       ],
     }
   );
