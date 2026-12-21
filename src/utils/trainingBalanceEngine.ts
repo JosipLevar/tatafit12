@@ -236,7 +236,11 @@ export function classifySessionScale(log: WorkoutLog): {
 
   if (completedCount === 0) {
     if (hasVerifiedCardioMetrics) {
-      return { scale: 'full_session', sessionWeight: 1.0 };
+      // Aggregate cardio metrics can verify an activity without exercise rows.
+      // Preserve the micro-session ceiling instead of silently upgrading it to a full session.
+      return log.modeUsed === 'micro'
+        ? { scale: 'micro_session', sessionWeight: 0.65 }
+        : { scale: 'full_session', sessionWeight: 1.0 };
     }
     return { scale: 'single_activity', sessionWeight: 0 };
   }
