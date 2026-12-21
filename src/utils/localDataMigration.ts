@@ -1,5 +1,8 @@
 import { ProfileId, UserProgression, WorkoutLog } from '../types/workout';
+import { DEFAULT_USER_EQUIPMENT, normalizeUserEquipmentInventory } from '../data/exerciseCatalog';
 import type { TodayState } from './storage';
+import { getZagrebDateString } from './dateUtils';
+import { sanitizeExerciseFeedbackMap } from './workoutLogSanitizer';
 
 export const BOUND_OWNER_STORAGE_KEY = 'tatafit_bound_owner_uid_v1';
 export const PRE_MIGRATION_BACKUP_PREFIX = 'tatafit_pre_migration_backup_';
@@ -19,6 +22,7 @@ export interface LocalDataInspection {
   todayActiveItemsCount: number;
   hasCalibration: boolean;
   otherRecordsCount: number;
+  legacyFeedbackRecordsCount: number;
   hasAnyLocalData: boolean;
   boundOwner: BoundOwnerRecord | null;
 }
@@ -40,6 +44,79 @@ export interface StorageLike {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
   removeItem(key: string): void;
+  /** Optional Storage enumeration support; available on browser localStorage. */
+  readonly length?: number;
+  key?(index: number): string | null;
+}
+
+function getLegacyFeedbackStorageKeys(profileId: ProfileId, storage: StorageLike): string[] {
+  if (typeof storage.length !== 'number' || typeof storage.key !== 'function') return [];
+  const prefix = `tatafit_${profileId}_ex_feedback_`;
+  const keys: string[] = [];
+  for (let index = 0; index < storage.length; index += 1) {
+    const key = storage.key(index);
+    if (key?.startsWith(prefix)) keys.push(key);
+  }
+  return keys.sort();
+}
+
+function hasMeaningfulProgressionData(prog: Partial<UserProgression>): boolean {
+  const numericDefaults: Partial<Record<keyof UserProgression, number>> = {
+    calisthenicsLevel: 1,
+    runningLevel: 1,
+    runningDistanceKm: 1,
+    cardioEngineLevel: 1,
+    challengePushups: 100,
+    walkingStepsTarget: 10000,
+    coreChallengeReps: 100,
+    squatsChallengeReps: 100,
+    shadowBoxingLevel: 1,
+    bjjFlowLevel: 1,
+    animalFlowLevel: 1,
+    backRehabCount: 0,
+    totalWorkoutsCompleted: 0,
+    skippedWorkoutsCount: 0,
+    currentStreak: 0,
+    bestStreak: 0,
+    xp: 0,
+    spentXp: 0,
+    restDaysCount: 0,
+    streakFreezes: 2,
+  };
+  const changedNumeric = Object.entries(numericDefaults).some(([key, defaultValue]) => {
+    const value = prog[key as keyof UserProgression];
+    return typeof value === 'number' && Number.isFinite(value) && value !== defaultValue;
+  });
+  const equipment = normalizeUserEquipmentInventory(prog.equipmentInventory);
+  const defaultEquipment = normalizeUserEquipmentInventory(DEFAULT_USER_EQUIPMENT);
+  const equipmentChanged =
+    Array.isArray(prog.equipmentInventory) &&
+    [...equipment].sort().join('|') !== [...defaultEquipment].sort().join('|');
+  const prefs = prog.preferences;
+  const preferencesChanged = Boolean(
+    prefs && (
+      prefs.dadMode !== true ||
+      prefs.soundEnabled !== true ||
+      prefs.backInjuryAwareness !== true ||
+      (prefs.activeTataMode !== undefined && prefs.activeTataMode !== 'standard') ||
+      prefs.voiceCuesEnabled !== undefined
+    )
+  );
+  return Boolean(
+    changedNumeric ||
+    equipmentChanged ||
+    preferencesChanged ||
+    prog.lastCompletedDate ||
+    prog.lastSkippedDate ||
+    (prog.xpBaseline ?? 0) > 0 ||
+    Object.keys(prog.xpLedger || {}).length > 0 ||
+    (prog.xpLegacyLogKeys?.length || 0) > 0 ||
+    prog.xpLegacyCutoffDate ||
+    prog.xpMigratedAt ||
+    (prog.completionEventIds?.length || 0) > 0 ||
+    (prog.redeemedRewardIds?.length || 0) > 0 ||
+    (prog.unlockedBadges?.length || 0) > 0
+  );
 }
 
 function getDefaultStorage(): StorageLike | null {
@@ -126,6 +203,7 @@ export function inspectLocalProfileData(
       todayActiveItemsCount: 0,
       hasCalibration: false,
       otherRecordsCount: 0,
+      legacyFeedbackRecordsCount: 0,
       hasAnyLocalData: false,
       boundOwner,
     };
@@ -138,6 +216,7 @@ export function inspectLocalProfileData(
   let todayActiveItemsCount = 0;
   let hasCalibration = false;
   let hasCustomProgressionProgress = false;
+  const legacyFeedbackKeys = getLegacyFeedbackStorageKeys(profileId, storage);
 
   try {
     const rawLogs = storage.getItem(keys.LOGS) || storage.getItem('ossdaily_logs_v1');
@@ -164,13 +243,7 @@ export function inspectLocalProfileData(
       if (prog?.pushupRegressionCalibration && typeof prog.pushupRegressionCalibration === 'object') {
         hasCalibration = true;
       }
-      if (
-        (typeof prog?.xp === 'number' && prog.xp > 0) ||
-        (typeof prog?.totalWorkoutsCompleted === 'number' && prog.totalWorkoutsCompleted > 0) ||
-        (Array.isArray(prog?.unlockedBadges) && prog.unlockedBadges.length > 0)
-      ) {
-        hasCustomProgressionProgress = true;
-      }
+      hasCustomProgressionProgress = hasMeaningfulProgressionData(prog || {});
     }
   } catch {
     // ignore malformed progression
@@ -184,15 +257,21 @@ export function inspectLocalProfileData(
       const reps = ts?.exerciseReps ? Object.keys(ts.exerciseReps).length : 0;
       const sets = ts?.exerciseSets ? Object.keys(ts.exerciseSets).length : 0;
       const fb = ts?.exerciseFeedback ? Object.keys(ts.exerciseFeedback).length : 0;
+      const skipped = Array.isArray(ts?.skippedExerciseIds) ? ts.skippedExerciseIds.length : 0;
+      const replacements = ts?.exerciseReplacements ? Object.keys(ts.exerciseReplacements).length : 0;
       const swaps = ts?.customWorkoutSwap || ts?.customAiWorkout ? 1 : 0;
-      todayActiveItemsCount = completed + reps + sets + fb + swaps;
+      const session = ts?.sessionStartedAt ? 1 : 0;
+      const warmup = ts?.warmupCompleted ? 1 : 0;
+      const workout = ts?.workoutId ? 1 : 0;
+      todayActiveItemsCount = completed + skipped + reps + sets + fb + replacements + swaps + session + warmup + workout;
     }
   } catch {
     // ignore malformed today state
   }
 
+  const legacyFeedbackRecordsCount = legacyFeedbackKeys.length;
   const otherRecordsCount =
-    benchmarksCount + readinessCount + todayActiveItemsCount + (hasCalibration ? 1 : 0);
+    benchmarksCount + readinessCount + todayActiveItemsCount + (hasCalibration ? 1 : 0) + legacyFeedbackRecordsCount;
   const hasAnyLocalData =
     workoutLogsCount > 0 || otherRecordsCount > 0 || hasCustomProgressionProgress;
 
@@ -204,6 +283,7 @@ export function inspectLocalProfileData(
     todayActiveItemsCount,
     hasCalibration,
     otherRecordsCount,
+    legacyFeedbackRecordsCount,
     hasAnyLocalData,
     boundOwner,
   };
@@ -285,6 +365,7 @@ export function createPreMigrationLocalBackup(
     progressionRaw: storage.getItem(keys.PROGRESSION),
     logsRaw: storage.getItem(keys.LOGS),
     todayRaw: storage.getItem(keys.TODAY),
+    legacyFeedbackEntries: getLegacyFeedbackStorageKeys(profileId, storage).map(key => ({ key, value: storage.getItem(key) })),
   };
   const backupKey = `${PRE_MIGRATION_BACKUP_PREFIX}${profileId}_${Date.now()}`;
   try {
@@ -322,6 +403,7 @@ export function archiveAndClearActiveLocalCache(
     legacyProgressionRaw: storage.getItem('ossdaily_progression_v1'),
     legacyLogsRaw: storage.getItem('ossdaily_logs_v1'),
     legacyTodayRaw: storage.getItem('ossdaily_today_exercises_v1'),
+    legacyFeedbackEntries: getLegacyFeedbackStorageKeys(profileId, storage).map(key => ({ key, value: storage.getItem(key) })),
   };
 
   const serializedSnapshot = JSON.stringify(snapshot);
@@ -345,9 +427,19 @@ export function archiveAndClearActiveLocalCache(
     storage.removeItem('ossdaily_progression_v1');
     storage.removeItem('ossdaily_logs_v1');
     storage.removeItem('ossdaily_today_exercises_v1');
+    for (const key of getLegacyFeedbackStorageKeys(profileId, storage)) {
+      storage.removeItem(key);
+    }
     storage.removeItem(BOUND_OWNER_STORAGE_KEY);
+    const remainingKeys = [
+      keys.PROGRESSION, keys.LOGS, keys.TODAY, keys.SEED_FLAG, keys.NOV13_BACK_MIGRATION,
+      'ossdaily_progression_v1', 'ossdaily_logs_v1', 'ossdaily_today_exercises_v1',
+      ...getLegacyFeedbackStorageKeys(profileId, storage), BOUND_OWNER_STORAGE_KEY,
+    ];
+    if (remainingKeys.some(key => storage.getItem(key) !== null)) return null;
   } catch {
-    // ignore
+    // The verified archive remains available; block cloud-only switching if active-key cleanup was incomplete.
+    return null;
   }
 
   return archiveKey;
@@ -358,7 +450,8 @@ export function archiveAndClearActiveLocalCache(
  */
 export function readRawLocalDataForMigration(
   profileId: ProfileId,
-  storage: StorageLike | null = getDefaultStorage()
+  storage: StorageLike | null = getDefaultStorage(),
+  targetDateKey: string = getZagrebDateString()
 ): {
   progression: Partial<UserProgression> | null;
   workoutLogs: WorkoutLog[];
@@ -387,7 +480,29 @@ export function readRawLocalDataForMigration(
 
   try {
     const rawToday = storage.getItem(keys.TODAY) || storage.getItem('ossdaily_today_exercises_v1');
-    if (rawToday) todayState = JSON.parse(rawToday);
+    if (rawToday) {
+      const parsed = JSON.parse(rawToday);
+      if (parsed && typeof parsed === 'object' && parsed.dateKey === targetDateKey) {
+        todayState = parsed;
+      }
+    }
+  } catch {}
+
+  // Older releases stored today's exercise feedback in a separate per-date key.
+  // Bring only the target date into the active migration payload; older dates belong in WorkoutLogs.
+  try {
+    const legacyFeedbackRaw = storage.getItem(`tatafit_${profileId}_ex_feedback_${targetDateKey}`);
+    if (legacyFeedbackRaw) {
+      const legacyFeedback = sanitizeExerciseFeedbackMap(JSON.parse(legacyFeedbackRaw));
+      if (Object.keys(legacyFeedback).length > 0) {
+        const currentFeedback = sanitizeExerciseFeedbackMap(todayState?.exerciseFeedback);
+        todayState = {
+          ...(todayState || {}),
+          dateKey: targetDateKey,
+          exerciseFeedback: { ...legacyFeedback, ...currentFeedback },
+        };
+      }
+    }
   } catch {}
 
   return { progression, workoutLogs, todayState };
