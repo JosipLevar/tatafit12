@@ -511,6 +511,29 @@ describe('Phase 3.1 — Korekcija A: Exercise Progression Integrity & Real Data 
       'Selected knee soreness must block progression for knee-dominant exercises'
     );
 
+    const hipLog = makeVerifiedLog('strength_a', '2026-12-19', {
+      sessionPainRating: 1,
+      allExerciseFeedback: { rpe: 6, executionQuality: 'clean', painRating: 1 },
+    });
+    hipLog.metrics = { soreAreas: ['Desni kuk'] };
+    hipLog.performedExercises = [{
+      exerciseId: 'hip_hinge_b_stance_rdl',
+      name: 'B-stance Romanian deadlift',
+      status: 'completed',
+      completedSets: 3,
+      actualCount: 30,
+      rpe: 6,
+      executionQuality: 'clean',
+      painRating: 1,
+    }];
+    hipLog.completedExerciseIds = ['hip_hinge_b_stance_rdl'];
+
+    assert.equal(
+      evaluateExerciseProgression('hip_hinge_b_stance_rdl', [hipLog], '2026-12-20').action,
+      'hold_or_regress',
+      'Selected hip soreness must block progression for hip-dominant exercises'
+    );
+
     const footLog = makeVerifiedLog('strength_a', '2026-12-19', {
       sessionPainRating: 1,
       allExerciseFeedback: { rpe: 6, executionQuality: 'clean', painRating: 1 },
