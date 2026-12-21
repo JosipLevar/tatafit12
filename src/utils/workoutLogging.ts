@@ -1011,6 +1011,17 @@ export function mergeTodayStatesSafely(
   currentZagrebDate: string,
   preferRemoteOnConflict = false
 ): TodayState {
+  const localUpdatedAtCandidate = normalizeSessionStartedAt(localToday.updatedAt);
+  const remoteUpdatedAtCandidate = normalizeSessionStartedAt(remoteToday?.updatedAt);
+  const localUpdatedMs = localUpdatedAtCandidate ? Date.parse(localUpdatedAtCandidate) : Number.NaN;
+  const remoteUpdatedMs = remoteUpdatedAtCandidate ? Date.parse(remoteUpdatedAtCandidate) : Number.NaN;
+  const localUpdatedAt = Number.isFinite(localUpdatedMs) ? localUpdatedAtCandidate : null;
+  const remoteUpdatedAt = Number.isFinite(remoteUpdatedMs) ? remoteUpdatedAtCandidate : null;
+  const mergedUpdatedAt =
+    localUpdatedAt && remoteUpdatedAt
+      ? (localUpdatedMs >= remoteUpdatedMs ? localUpdatedAt : remoteUpdatedAt)
+      : localUpdatedAt || remoteUpdatedAt || undefined;
+
   if (!remoteToday || remoteToday.dateKey !== currentZagrebDate) {
     const cleanSets = sanitizeExerciseSetsMap(localToday.exerciseSets);
     const cleanFeedback = sanitizeExerciseFeedbackMap(localToday.exerciseFeedback);
@@ -1053,6 +1064,7 @@ export function mergeTodayStatesSafely(
       const remoteStartedAt = normalizeSessionStartedAt(remoteToday.sessionStartedAt);
       return {
         dateKey: currentZagrebDate,
+        ...(mergedUpdatedAt ? { updatedAt: mergedUpdatedAt } : {}),
         workoutId: remoteWid,
         completedExerciseIds: Array.from(new Set(remoteToday.completedExerciseIds || [])),
         skippedExerciseIds: Array.from(new Set(remoteToday.skippedExerciseIds || [])),
@@ -1072,6 +1084,7 @@ export function mergeTodayStatesSafely(
     return {
       ...localToday,
       dateKey: currentZagrebDate,
+      ...(mergedUpdatedAt ? { updatedAt: mergedUpdatedAt } : {}),
       workoutId: localWid,
       skippedExerciseIds: localToday.skippedExerciseIds || [],
       ...(localToday.exerciseSets !== undefined || Object.keys(localSets).length > 0
@@ -1117,6 +1130,7 @@ export function mergeTodayStatesSafely(
 
   return {
     dateKey: currentZagrebDate,
+    ...(mergedUpdatedAt ? { updatedAt: mergedUpdatedAt } : {}),
     workoutId: localWid || remoteWid || null,
     completedExerciseIds: mergedCompleted,
     skippedExerciseIds: mergedSkipped,

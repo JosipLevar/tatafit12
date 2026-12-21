@@ -548,6 +548,8 @@ export interface UserProgression {
   totalWorkoutsCompleted: number;
   /** Canonical WorkoutLog identities whose completion side effects have already been applied. */
   completionEventIds?: string[];
+  /** Local mutation timestamp used to resolve cross-device sync conflicts (ISO 8601). */
+  updatedAt?: string;
   restDaysCount?: number;       // Pametno evidentirani dani odmora
   skippedWorkoutsCount: number;
   currentStreak: number;

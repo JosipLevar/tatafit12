@@ -330,7 +330,10 @@ export function saveProgression(progression: UserProgression, profileId: Profile
     const preservedCalibration = preserveStoredOrLegacyPushupCalibration(
       progression.pushupRegressionCalibration
     );
-    const toStore: UserProgression = { ...progression };
+    const toStore: UserProgression = {
+      ...progression,
+      updatedAt: new Date().toISOString(),
+    };
     if (preservedCalibration) {
       toStore.pushupRegressionCalibration =
         preservedCalibration as UserProgression['pushupRegressionCalibration'];
@@ -457,6 +460,8 @@ export function loadBadges(profileId: ProfileId = 'joza'): Badge[] {
 
 export interface TodayState {
   dateKey: string;
+  /** Local mutation timestamp used to resolve cross-device sync conflicts (ISO 8601). */
+  updatedAt?: string;
   workoutId?: string | null;
   completedExerciseIds: string[];
   skippedExerciseIds?: string[];
@@ -603,7 +608,11 @@ export function saveTodayState(state: TodayState, profileId: ProfileId = 'joza')
   try {
     if (!recoverPendingBackupImport(profileId)) return;
     const keys = getProfileKeys(profileId);
-    localStorage.setItem(keys.DAY_EXERCISES_STATE, JSON.stringify(state));
+    const toStore: TodayState = {
+      ...state,
+      updatedAt: new Date().toISOString(),
+    };
+    localStorage.setItem(keys.DAY_EXERCISES_STATE, JSON.stringify(toStore));
     triggerBackgroundServerSync(profileId);
   } catch (e) {
     console.error('Failed to save today state:', e);
@@ -974,6 +983,9 @@ function sanitizeBackupProgression(raw: unknown): UserProgression | null {
       !isValidBackupDateKey(raw.xpLegacyCutoffDate)) return null;
   if (raw.xpMigratedAt !== undefined &&
       (typeof raw.xpMigratedAt !== 'string' || !Number.isFinite(Date.parse(raw.xpMigratedAt)))) return null;
+  if (raw.updatedAt !== undefined &&
+      (typeof raw.updatedAt !== 'string' || raw.updatedAt.length < 10 ||
+       raw.updatedAt.length > 40 || !Number.isFinite(Date.parse(raw.updatedAt)))) return null;
   if (raw.xpLedger !== undefined && !isPlainBackupRecord(raw.xpLedger)) return null;
   if (raw.readinessHistory !== undefined && !isPlainBackupRecord(raw.readinessHistory)) return null;
   if (raw.benchmarkHistory !== undefined && !Array.isArray(raw.benchmarkHistory)) return null;
@@ -1019,6 +1031,9 @@ function sanitizeBackupTodayState(raw: unknown): TodayState | null {
       (typeof raw.workoutId !== 'string' || raw.workoutId.length > 256)) return null;
   if (raw.sessionStartedAt !== undefined && raw.sessionStartedAt !== null &&
       (typeof raw.sessionStartedAt !== 'string' || !Number.isFinite(Date.parse(raw.sessionStartedAt)))) return null;
+  if (raw.updatedAt !== undefined &&
+      (typeof raw.updatedAt !== 'string' || raw.updatedAt.length < 10 ||
+       raw.updatedAt.length > 40 || !Number.isFinite(Date.parse(raw.updatedAt)))) return null;
   if (raw.customWorkoutSwap !== undefined && raw.customWorkoutSwap !== null &&
       typeof raw.customWorkoutSwap !== 'string') return null;
   if (raw.customAiWorkout !== undefined && raw.customAiWorkout !== null &&
