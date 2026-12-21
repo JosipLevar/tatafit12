@@ -28,7 +28,6 @@ import {
   ALLOWED_SET_STATUSES,
   classifySessionLogDocId,
   deserializeWorkoutLogFromFirestore,
-  getCanonicalWorkoutLogIdentity,
   isPreviousFormatSessionDocId,
   makePreviousSessionLogDocId,
   makeSafeLogDocId,
