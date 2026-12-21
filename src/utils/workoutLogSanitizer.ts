@@ -816,16 +816,29 @@ export function sanitizeWorkoutLogForFirestore(
   if (log.metrics && typeof log.metrics === 'object') {
     const m = log.metrics;
     const cleanMetrics: Record<string, unknown> = {};
-    if (typeof m.plannedDistanceKm === 'number' && !Number.isNaN(m.plannedDistanceKm)) {
-      cleanMetrics.plannedDistanceKm =
-        Math.round(clampNum(m.plannedDistanceKm, 0, 100, 0) * 100) / 100;
+    if (
+      typeof m.plannedDistanceKm === 'number' &&
+      Number.isFinite(m.plannedDistanceKm) &&
+      m.plannedDistanceKm > 0 &&
+      m.plannedDistanceKm <= 100
+    ) {
+      cleanMetrics.plannedDistanceKm = Math.round(m.plannedDistanceKm * 100) / 100;
     }
-    if (typeof m.actualDistanceKm === 'number' && !Number.isNaN(m.actualDistanceKm)) {
-      cleanMetrics.actualDistanceKm =
-        Math.round(clampNum(m.actualDistanceKm, 0, 100, 0) * 100) / 100;
+    if (
+      typeof m.actualDistanceKm === 'number' &&
+      Number.isFinite(m.actualDistanceKm) &&
+      m.actualDistanceKm > 0 &&
+      m.actualDistanceKm <= 100
+    ) {
+      cleanMetrics.actualDistanceKm = Math.round(m.actualDistanceKm * 100) / 100;
     }
-    if (typeof m.actualDurationSec === 'number' && !Number.isNaN(m.actualDurationSec)) {
-      cleanMetrics.actualDurationSec = Math.round(clampNum(m.actualDurationSec, 0, 86400, 0));
+    if (
+      typeof m.actualDurationSec === 'number' &&
+      Number.isFinite(m.actualDurationSec) &&
+      m.actualDurationSec > 0 &&
+      m.actualDurationSec <= 86400
+    ) {
+      cleanMetrics.actualDurationSec = Math.round(m.actualDurationSec);
     }
     if (
       typeof m.paceSecPerKm === 'number' &&
@@ -843,11 +856,23 @@ export function sanitizeWorkoutLogForFirestore(
     ) {
       cleanMetrics.avgHeartRate = Math.round(m.avgHeartRate);
     }
-    if (typeof m.plannedSteps === 'number' && !Number.isNaN(m.plannedSteps)) {
-      cleanMetrics.plannedSteps = Math.round(clampNum(m.plannedSteps, 0, 100000, 0));
+    if (
+      typeof m.plannedSteps === 'number' &&
+      Number.isFinite(m.plannedSteps) &&
+      Number.isInteger(m.plannedSteps) &&
+      m.plannedSteps > 0 &&
+      m.plannedSteps <= 100000
+    ) {
+      cleanMetrics.plannedSteps = m.plannedSteps;
     }
-    if (typeof m.actualSteps === 'number' && !Number.isNaN(m.actualSteps)) {
-      cleanMetrics.actualSteps = Math.round(clampNum(m.actualSteps, 0, 100000, 0));
+    if (
+      typeof m.actualSteps === 'number' &&
+      Number.isFinite(m.actualSteps) &&
+      Number.isInteger(m.actualSteps) &&
+      m.actualSteps > 0 &&
+      m.actualSteps <= 100000
+    ) {
+      cleanMetrics.actualSteps = m.actualSteps;
     }
     if (
       m.volumeVsPlan === 'less' ||
@@ -856,8 +881,13 @@ export function sanitizeWorkoutLogForFirestore(
     ) {
       cleanMetrics.volumeVsPlan = m.volumeVsPlan;
     }
-    if (typeof m.volumeDeltaPct === 'number' && !Number.isNaN(m.volumeDeltaPct)) {
-      cleanMetrics.volumeDeltaPct = Math.round(clampNum(m.volumeDeltaPct, -100, 500, 0));
+    if (
+      typeof m.volumeDeltaPct === 'number' &&
+      Number.isFinite(m.volumeDeltaPct) &&
+      m.volumeDeltaPct >= -100 &&
+      m.volumeDeltaPct <= 500
+    ) {
+      cleanMetrics.volumeDeltaPct = Math.round(m.volumeDeltaPct);
     }
     if (Array.isArray(m.soreAreas) && m.soreAreas.length > 0) {
       const cleanAreas = Array.from(
