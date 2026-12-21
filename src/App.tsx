@@ -106,6 +106,7 @@ import {
 import { applyXpReconciliation, getWorkoutLogKey } from './utils/xpEngine';
 import { getEffectiveDailyTarget, getWorkoutDurationInfo, transformExerciseForMode } from './utils/exerciseTarget';
 import { resolvePlannedRunningDistanceKm } from './utils/workoutMetrics';
+import { generateWorkoutSessionId } from './utils/workoutLogSanitizer';
 import {
   computeBenchmarkScaling,
   enforceBenchmarkPushupConstraintsOnExercise,
@@ -1011,6 +1012,7 @@ function TataFitDashboard({
     }
 
     const newLog: WorkoutLog = {
+      sessionId: generateWorkoutSessionId(effectiveDate, `rest_${effectiveDate}`),
       dateKey: effectiveDate,
       workoutId: `rest_${effectiveDate}`,
       title: 'Pametan Odmor & Regeneracija',
@@ -1018,8 +1020,6 @@ function TataFitDashboard({
       status: 'rest_day',
       completedAt: new Date().toISOString(),
       durationMinutes: 0,
-      painRating: 1,
-      difficultyFeedback: 'just_right',
       userNotes: 'Svjesno odabran dan odmora za regeneraciju zglobova i oporavak uz bebu.',
       completedExerciseIds: [],
     };
@@ -1708,6 +1708,7 @@ function TataFitDashboard({
   const handleSkipWorkout = () => {
     const plannedIds = plannedBaseWorkout.exercises.map(e => e.id);
     const newLog: WorkoutLog = {
+      sessionId: generateWorkoutSessionId(currentDateStr, displayedWorkout.id),
       schemaVersion: 2,
       dateKey: currentDateStr,
       workoutId: displayedWorkout.id,
@@ -1716,8 +1717,6 @@ function TataFitDashboard({
       status: 'skipped',
       completedAt: new Date().toISOString(),
       durationMinutes: 0,
-      painRating: 3,
-      difficultyFeedback: 'just_right',
       userNotes: 'Preskočen trening za danas.',
       completedExerciseIds: [],
       plannedWorkoutId: plannedBaseWorkout.id,
