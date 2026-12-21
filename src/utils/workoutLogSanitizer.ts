@@ -504,13 +504,19 @@ export const MIN_WORKOUT_SESSION_ID_LENGTH = 1;
  * Synchronized verbatim with `firestore.rules` (`isValidWorkoutSessionId`) and `firebase-blueprint.json`.
  */
 export const MAX_WORKOUT_SESSION_ID_LENGTH = 64;
+/**
+ * Maximum length accepted ONLY by the historical compatibility resolver for already-persisted
+ * pre-cutoff records (65..128 chars). New writes and `sanitizeWorkoutSessionId()` remain strictly <= 64.
+ */
+export const MAX_HISTORICAL_WORKOUT_SESSION_ID_LENGTH = 128;
 
 const VALID_SESSION_ID_PATTERN = /^[a-zA-Z0-9_\-]{1,64}$/;
+const HISTORICAL_EXTENDED_SESSION_ID_PATTERN = /^[a-zA-Z0-9_\-]{65,128}$/;
 
 let fallbackSessionCounter = 0;
 
 /**
- * Validates an existing WorkoutLog `sessionId`.
+ * Validates an existing canonical WorkoutLog `sessionId`.
  * Strictly enforces `1 <= length <= 64` and `^[a-zA-Z0-9_\-]+$` with NO silent truncation or trimming
  * (1-to-1 parity with `firestore.rules` `isValidWorkoutSessionId`).
  * NEVER fabricates a `sessionId` for legacy logs.
@@ -525,6 +531,48 @@ export function sanitizeWorkoutSessionId(raw: unknown): string | undefined {
     return undefined;
   }
   return raw;
+}
+
+/**
+ * Compatibility resolver ONLY for historical WorkoutLog records created before the 64-char cap
+ * was introduced (65..128 chars matching `^[a-zA-Z0-9_\-]+$`).
+ * NEVER truncates, trims, or fabricates IDs, and NEVER widens allowed lengths for new writes.
+ */
+export function parseHistoricalWorkoutSessionId(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  if (
+    raw.length <= MAX_WORKOUT_SESSION_ID_LENGTH ||
+    raw.length > MAX_HISTORICAL_WORKOUT_SESSION_ID_LENGTH ||
+    !HISTORICAL_EXTENDED_SESSION_ID_PATTERN.test(raw)
+  ) {
+    return undefined;
+  }
+  return raw;
+}
+
+export interface ResolvedStoredWorkoutSessionId {
+  sessionId: string;
+  format: 'canonical' | 'historical_extended';
+}
+
+/**
+ * Resolves any stored WorkoutLog `sessionId` for read/identity/delete/migration compatibility:
+ * - 1..64 chars -> `{ sessionId, format: 'canonical' }`
+ * - 65..128 chars -> `{ sessionId, format: 'historical_extended' }` (read-compatible, never truncated)
+ * - otherwise -> `null`
+ */
+export function resolveAnyStoredWorkoutSessionId(
+  raw: unknown
+): ResolvedStoredWorkoutSessionId | null {
+  const canonical = sanitizeWorkoutSessionId(raw);
+  if (canonical) {
+    return { sessionId: canonical, format: 'canonical' };
+  }
+  const historical = parseHistoricalWorkoutSessionId(raw);
+  if (historical) {
+    return { sessionId: historical, format: 'historical_extended' };
+  }
+  return null;
 }
 
 /**
@@ -569,16 +617,52 @@ export function generateWorkoutSessionId(dateKey: string, workoutId?: string): s
 }
 
 /**
+ * Computes the EXACT previous-format Firestore document ID (`${dateKey}__${cleanWorkout}__${sessionId}`.slice(0, 128))
+ * used prior to the injective `${dateKey}__sid__${sessionId}` format.
+ * Returns `null` for legacy logs without a stored `sessionId`.
+ */
+export function makePreviousSessionLogDocId(
+  log: Pick<WorkoutLog, 'dateKey' | 'workoutId' | 'sessionId'>
+): string | null {
+  const resolved = resolveAnyStoredWorkoutSessionId(log.sessionId);
+  if (!resolved) return null;
+  const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(log.dateKey) ? log.dateKey : getZagrebDateString();
+  const cleanWorkout =
+    (log.workoutId || 'workout')
+      .replace(/[^a-zA-Z0-9_\-]/g, '_')
+      .slice(0, 100) || 'session';
+  return `${cleanDate}__${cleanWorkout}__${resolved.sessionId}`.slice(0, 128);
+}
+
+/**
+ * Returns `true` when `docId` is a non-canonical (previous-format) Firestore document ID
+ * storing a valid canonical `sessionId` (1..64 chars) on a valid `YYYY-MM-DD` dateKey.
+ * Returns `false` for already-canonical docs, legacy logs without `sessionId`, and historical 65..128 docs.
+ */
+export function isPreviousFormatSessionDocId(
+  docId: string,
+  log: Pick<WorkoutLog, 'dateKey' | 'workoutId' | 'sessionId'>
+): boolean {
+  if (typeof docId !== 'string' || docId.length === 0) return false;
+  if (typeof log.dateKey !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(log.dateKey)) return false;
+  const canonicalSession = sanitizeWorkoutSessionId(log.sessionId);
+  if (!canonicalSession) return false;
+  const canonicalDocId = `${log.dateKey}__sid__${canonicalSession}`;
+  return docId !== canonicalDocId;
+}
+
+/**
  * Canonical identity key for deduplicating WorkoutLog records:
- * - New logs with valid `sessionId` -> `session::<sessionId>` (distinguishes two legitimate sessions on the same date + workoutId)
+ * - Logs with canonical (1..64) or historical extended (65..128) `sessionId` -> `session::<sessionId>`
+ *   (distinguishes two legitimate sessions on the same date + workoutId and never collapses historical 65..128 records into legacy)
  * - Legacy logs without `sessionId` -> deterministic `legacy::<dateKey>__<workoutId>` (never fabricates random IDs on load)
  */
 export function getCanonicalWorkoutLogIdentity(
   log: Pick<WorkoutLog, 'dateKey' | 'workoutId' | 'sessionId'>
 ): string {
-  const cleanSession = sanitizeWorkoutSessionId(log.sessionId);
-  if (cleanSession) {
-    return `session::${cleanSession}`;
+  const resolved = resolveAnyStoredWorkoutSessionId(log.sessionId);
+  if (resolved) {
+    return `session::${resolved.sessionId}`;
   }
   const cleanDate = typeof log.dateKey === 'string' ? log.dateKey.trim() : '';
   const cleanWorkoutId =
@@ -590,12 +674,18 @@ export function getCanonicalWorkoutLogIdentity(
 
 export function makeSafeLogDocId(log: WorkoutLog): string {
   const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(log.dateKey) ? log.dateKey : getZagrebDateString();
-  const cleanSession = sanitizeWorkoutSessionId(log.sessionId);
-  if (cleanSession) {
+  const resolved = resolveAnyStoredWorkoutSessionId(log.sessionId);
+  if (resolved?.format === 'canonical') {
     // Injective, zero-truncation document ID:
     // cleanDate (10) + '__sid__' (7) + cleanSession (1..64) = 18..81 chars (strictly <= 128).
     // Two distinct valid sessionIds can NEVER collide regardless of shared prefix or workoutId.
-    return `${cleanDate}__sid__${cleanSession}`;
+    return `${cleanDate}__sid__${resolved.sessionId}`;
+  }
+  if (resolved?.format === 'historical_extended') {
+    // Compatibility resolver for historical 65..128 sessionIds:
+    // preserves the exact previous-format docId so the record stays reachable without truncation
+    // or being misrouted to a legacy `${dateKey}__${cleanWorkout}` docId.
+    return makePreviousSessionLogDocId(log)!;
   }
   const cleanWorkout =
     (log.workoutId || 'workout')
@@ -616,7 +706,8 @@ export function makeSafeLogDocId(log: WorkoutLog): string {
  */
 export function sanitizeWorkoutLogForFirestore(
   log: WorkoutLog,
-  ownerId: string
+  ownerId: string,
+  options?: { preserveHistoricalSessionId?: boolean }
 ): Record<string, unknown> {
   const dateKey = /^\d{4}-\d{2}-\d{2}$/.test(log.dateKey) ? log.dateKey : getZagrebDateString();
   const type = ALLOWED_WORKOUT_TYPES.has(log.type) ? log.type : ('calisthenics' as WorkoutType);
@@ -650,6 +741,11 @@ export function sanitizeWorkoutLogForFirestore(
   const cleanSessionId = sanitizeWorkoutSessionId(log.sessionId);
   if (cleanSessionId) {
     docData.sessionId = cleanSessionId;
+  } else if (options?.preserveHistoricalSessionId === true) {
+    const historicalSessionId = parseHistoricalWorkoutSessionId(log.sessionId);
+    if (historicalSessionId) {
+      docData.sessionId = historicalSessionId;
+    }
   }
 
   if (typeof log.painRating === 'number' && Number.isFinite(log.painRating)) {
@@ -927,10 +1023,10 @@ export function deserializeWorkoutLogFromFirestore(d: Record<string, unknown>): 
       })
     : undefined;
 
-  const cleanSessionId = sanitizeWorkoutSessionId(d.sessionId);
+  const resolvedSession = resolveAnyStoredWorkoutSessionId(d.sessionId);
 
   return {
-    ...(cleanSessionId ? { sessionId: cleanSessionId } : {}),
+    ...(resolvedSession ? { sessionId: resolvedSession.sessionId } : {}),
     dateKey: String(d.dateKey || ''),
     workoutId: String(d.workoutId || ''),
     title: String(d.title || ''),

@@ -30,6 +30,42 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 64 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    // Historical extended sessionId (65..128 chars) from prior releases: NEVER allowed on create or mutation,
+    // permitted ONLY when untouched on update of an already-stored legacy document.
+    function isHistoricalWorkoutSessionId(id) {
+      return id is string && id.size() >= 65 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isCanonicalSessionMigrationDocId(logId, data) {
+      return 'sessionId' in data
+        && isValidWorkoutSessionId(data.sessionId)
+        && isValidDateKey(data.dateKey)
+        && logId == data.dateKey + '__sid__' + data.sessionId;
+    }
+
+    function isValidPreservedMigrationTimestampPair(data) {
+      return data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.createdAt <= request.time
+        && data.updatedAt <= request.time
+        && data.createdAt <= data.updatedAt;
+    }
+
+    function isValidWorkoutLogCreateTimestamps(logId, data) {
+      return (data.createdAt == request.time && data.updatedAt == request.time)
+        || (isCanonicalSessionMigrationDocId(logId, data) && isValidPreservedMigrationTimestampPair(data));
+    }
+
+    function isValidChildCreateTimestamps(logId, data) {
+      return (data.createdAt == request.time && data.updatedAt == request.time)
+        || (
+          isValidDateKey(data.dateKey)
+          && logId.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}__sid__[a-zA-Z0-9_\\-]{1,64}$')
+          && logId[0:10] == data.dateKey
+          && isValidPreservedMigrationTimestampPair(data)
+        );
+    }
+
     function isValidDateKey(dk) {
       return dk is string && dk.size() == 10 && dk.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
     }
@@ -752,7 +788,7 @@ service cloud.firestore {
 
     // Validation Blueprint: WorkoutLogDoc (O(1))
     // Inline `performedExercises` is forbidden on create and forbidden from being added/mutated on update.
-    function isValidWorkoutLog(data) {
+    function isValidWorkoutLogCore(data) {
       return data.keys().hasAll([
           'ownerId',
           'dateKey',
@@ -801,7 +837,6 @@ service cloud.firestore {
         ])
         && isValidId(data.ownerId)
         && data.ownerId == request.auth.uid
-        && (!('sessionId' in data) || isValidWorkoutSessionId(data.sessionId))
         && isValidDateKey(data.dateKey)
         && isValidCanonicalWorkoutId(data.workoutId)
         && data.title is string
@@ -838,6 +873,26 @@ service cloud.firestore {
         && (!('detailsStatus' in data) || (data.detailsStatus is string && data.detailsStatus in ['writing', 'complete'] && 'detailsMode' in data && data.detailsMode == 'normalized'))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidWorkoutLog(data) {
+      return isValidWorkoutLogCore(data)
+        && (!('sessionId' in data) || isValidWorkoutSessionId(data.sessionId));
+    }
+
+    // Allows non-destructive updates on pre-existing historical 65..128 sessionId docs ONLY when
+    // sessionId is completely untouched; strictly forbids adding, removing, or mutating sessionId.
+    function isValidWorkoutLogForUpdate(incomingData, existingData) {
+      return isValidWorkoutLogCore(incomingData)
+        && (
+          (!('sessionId' in incomingData) && !('sessionId' in existingData))
+          || (
+            'sessionId' in existingData
+            && 'sessionId' in incomingData
+            && incomingData.sessionId == existingData.sessionId
+            && (isValidWorkoutSessionId(incomingData.sessionId) || isHistoricalWorkoutSessionId(existingData.sessionId))
+          )
+        );
     }
 
     // =========================================================================
@@ -1062,8 +1117,7 @@ service cloud.firestore {
           && isValidWorkoutLog(incoming())
           && !('performedExercises' in incoming())
           && incoming().ownerId == userId
-          && incoming().createdAt == request.time
-          && incoming().updatedAt == request.time
+          && isValidWorkoutLogCreateTimestamps(logId, incoming())
           && hasValidParentProfile(userId);
 
         // Pillar 6: Terminal State Locking ('rest_day' immutable; 'skipped' -> 'completed' allowed;
@@ -1072,7 +1126,7 @@ service cloud.firestore {
         allow update: if isVerifiedOwner(userId)
           && isValidId(userId)
           && isValidId(logId)
-          && isValidWorkoutLog(incoming())
+          && isValidWorkoutLogForUpdate(incoming(), existing())
           && incoming().ownerId == existing().ownerId
           && incoming().dateKey == existing().dateKey
           && incoming().createdAt == existing().createdAt
@@ -1170,8 +1224,7 @@ service cloud.firestore {
             && isValidWorkoutPerformedExerciseDoc(incoming(), logId)
             && isValidWorkoutPerformedExerciseDocId(docId, incoming().orderIndex)
             && incoming().ownerId == userId
-            && incoming().createdAt == request.time
-            && incoming().updatedAt == request.time
+            && isValidChildCreateTimestamps(logId, incoming())
             && hasValidParentProfile(userId)
             && hasValidParentWorkoutLogAfter(userId, logId, incoming().dateKey);
 
@@ -1204,6 +1257,7 @@ service cloud.firestore {
               'wasReplaced',
               'activityType',
               'primaryCategory',
+              'variantSignature',
               'updatedAt'
             ])
             && hasValidParentProfile(userId)
@@ -1237,8 +1291,7 @@ service cloud.firestore {
             && isValidWorkoutSetDoc(incoming(), logId)
             && isValidWorkoutSetDocId(docId, incoming().orderIndex, incoming().setNumber)
             && incoming().ownerId == userId
-            && incoming().createdAt == request.time
-            && incoming().updatedAt == request.time
+            && isValidChildCreateTimestamps(logId, incoming())
             && hasValidParentProfile(userId)
             && hasValidParentWorkoutLogAfter(userId, logId, incoming().dateKey);
 
@@ -1298,8 +1351,7 @@ service cloud.firestore {
             && isValidWorkoutPainEventDoc(incoming(), logId)
             && isValidWorkoutPainEventDocId(docId, incoming().orderIndex, incoming().eventIndex)
             && incoming().ownerId == userId
-            && incoming().createdAt == request.time
-            && incoming().updatedAt == request.time
+            && isValidChildCreateTimestamps(logId, incoming())
             && hasValidParentProfile(userId)
             && hasValidParentWorkoutLogAfter(userId, logId, incoming().dateKey);
 

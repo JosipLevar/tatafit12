@@ -14,11 +14,11 @@ import { DEFAULT_USER_EQUIPMENT, normalizeUserEquipmentInventory } from '../data
 import { getZagrebDateString } from './dateUtils';
 import { mergeTodayStatesSafely } from './workoutLogging';
 import {
+  resolveAnyStoredWorkoutSessionId,
   sanitizeExerciseFeedbackMap,
   sanitizeExerciseSetsMap,
-  sanitizeWorkoutSessionId,
 } from './workoutLogSanitizer';
-import { getWorkoutLogKey } from './normalizedFirestoreCodec';
+import { getWorkoutLogEffectiveRecencyMs, getWorkoutLogKey } from './normalizedFirestoreCodec';
 import {
   applyXpReconciliation,
   isXpMigrationInitialized,
@@ -273,14 +273,15 @@ export function loadWorkoutLogs(profileId: ProfileId = 'joza'): WorkoutLog[] {
 
 export function saveWorkoutLog(log: WorkoutLog, profileId: ProfileId = 'joza'): WorkoutLog[] {
   const currentLogs = loadWorkoutLogs(profileId);
-  const incomingSessionId = sanitizeWorkoutSessionId(log.sessionId);
+  const incomingSessionId = resolveAnyStoredWorkoutSessionId(log.sessionId)?.sessionId;
 
-  // Deduplicate/update strictly by canonical session identity:
-  // - If incoming log has `sessionId`: replace matching `sessionId` (update/retry) or skipped placeholder on same dateKey,
-  //   while preserving any other completed session with a distinct `sessionId` on the same dateKey + workoutId.
+  // Deduplicate/update strictly by canonical or historical session identity:
+  // - If incoming log has `sessionId` (1..64 or historical 65..128): replace matching `sessionId`
+  //   (update/retry) or skipped placeholder on same dateKey, while preserving any other completed
+  //   session with a distinct `sessionId` on the same dateKey + workoutId.
   // - If incoming log is legacy (no `sessionId`): replace matching legacy log on same (dateKey, workoutId) or skipped status.
   const filtered = currentLogs.filter(existing => {
-    const existingSessionId = sanitizeWorkoutSessionId(existing.sessionId);
+    const existingSessionId = resolveAnyStoredWorkoutSessionId(existing.sessionId)?.sessionId;
     if (incomingSessionId) {
       if (existingSessionId && existingSessionId === incomingSessionId) return false;
       if (existing.dateKey === log.dateKey && existing.status === 'skipped') return false;
@@ -553,7 +554,20 @@ export async function syncUserDataWithServer(profileId: ProfileId = 'joza'): Pro
       logMap.set(getWorkoutLogKey(l), l);
     });
     localLogs.forEach(l => {
-      logMap.set(getWorkoutLogKey(l), l);
+      const key = getWorkoutLogKey(l);
+      const existingServer = logMap.get(key);
+      if (!existingServer) {
+        logMap.set(key, l);
+      } else {
+        const localMs = getWorkoutLogEffectiveRecencyMs(l);
+        const serverMs = getWorkoutLogEffectiveRecencyMs(existingServer);
+        // Preserve strictly newer server log; otherwise local wins (preserving existing behavior)
+        if (serverMs !== null && localMs !== null && serverMs > localMs) {
+          logMap.set(key, existingServer);
+        } else {
+          logMap.set(key, l);
+        }
+      }
     });
     const mergedLogs = Array.from(logMap.values()).sort((a, b) => {
       const byDate = b.dateKey.localeCompare(a.dateKey);

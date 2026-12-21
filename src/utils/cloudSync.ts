@@ -37,9 +37,14 @@ import {
   deserializeWorkoutLogFromFirestore,
   generateWorkoutSessionId,
   getCanonicalWorkoutLogIdentity,
+  isPreviousFormatSessionDocId,
+  makePreviousSessionLogDocId,
   makeSafeLogDocId,
+  MAX_HISTORICAL_WORKOUT_SESSION_ID_LENGTH,
   MAX_WORKOUT_SESSION_ID_LENGTH,
   MIN_WORKOUT_SESSION_ID_LENGTH,
+  parseHistoricalWorkoutSessionId,
+  resolveAnyStoredWorkoutSessionId,
   sanitizeWorkoutLogForFirestore,
   sanitizeWorkoutSessionId,
 } from './workoutLogSanitizer';
@@ -69,12 +74,17 @@ import {
   canSafelyRecoverWritingWorkoutLog,
   ChildDocDeleteOp,
   ChildDocWriteOp,
+  chooseAuthoritativeWorkoutLogCandidate,
   chunkItems,
   computeSafeDiffDeleteIds,
+  computeWorkoutLogRichnessScore,
   DEFAULT_SESSION_READ_MAX_PAGES,
   DEFAULT_SESSION_READ_PAGE_SIZE,
   DEFAULT_STALE_CLEANUP_MAX_PAGES,
   DEFAULT_STALE_CLEANUP_PAGE_SIZE,
+  deleteWorkoutLogWithAdapter,
+  extractComparableTimestampMs,
+  getWorkoutLogEffectiveRecencyMs,
   getWorkoutLogKey,
   HydratedWorkoutLogsResult,
   hydrateWorkoutLogSnapshotsWithAdapter,
@@ -91,10 +101,12 @@ import {
   makeWorkoutSetDocId,
   markIncompleteWritingCloudLog,
   MAX_FIRESTORE_BATCH_OPS,
+  migratePreviousSessionWorkoutLogsWithAdapter,
   normalizeWorkoutId,
   persistWorkoutLogWithAdapter,
   planWorkoutLogDeletionBatches,
   planWritingLogRecoveries,
+  PreservedMigrationTimestamps,
   readAllPagesWithCursor,
   readCloudExerciseIds,
   reassembleTodayStateFromSubcollections,
@@ -104,6 +116,7 @@ import {
   sha256Hex,
   sha256Hex128,
   UNASSIGNED_SESSION_KEY,
+  WorkoutLogPersistenceAdapter,
   WorkoutLogSourceProvenance,
 } from './normalizedFirestoreCodec';
 
@@ -111,17 +124,25 @@ export {
   buildNormalizedTodayStateBundle,
   buildNormalizedWorkoutLogBundle,
   canSafelyRecoverWritingWorkoutLog,
+  chooseAuthoritativeWorkoutLogCandidate,
   computeSafeDiffDeleteIds,
+  computeWorkoutLogRichnessScore,
+  deleteWorkoutLogWithAdapter,
   deserializeWorkoutLogFromFirestore,
+  extractComparableTimestampMs,
   generateWorkoutSessionId,
   getCanonicalWorkoutLogIdentity,
+  getWorkoutLogEffectiveRecencyMs,
   getWorkoutLogKey,
   hydrateWorkoutLogSnapshotsWithAdapter,
   IncompleteSessionReadError,
   isCloudWorkoutLogIncompleteWriting,
   isIncompleteWritingCloudLog,
+  isPreviousFormatSessionDocId,
   isTrustedCompleteLocalWorkoutLog,
+  makePreviousSessionLogDocId,
   makeSafeLogDocId,
+  MAX_HISTORICAL_WORKOUT_SESSION_ID_LENGTH,
   MAX_WORKOUT_SESSION_ID_LENGTH,
   MIN_WORKOUT_SESSION_ID_LENGTH,
   makeTodayFeedbackDocId,
@@ -131,7 +152,9 @@ export {
   makeWorkoutPerformedExerciseDocId,
   makeWorkoutSetDocId,
   markIncompleteWritingCloudLog,
+  migratePreviousSessionWorkoutLogsWithAdapter,
   normalizeWorkoutId,
+  parseHistoricalWorkoutSessionId,
   persistWorkoutLogWithAdapter,
   planWorkoutLogDeletionBatches,
   planWritingLogRecoveries,
@@ -139,6 +162,7 @@ export {
   readCloudExerciseIds,
   reassembleTodayStateFromSubcollections,
   reassembleWorkoutLogFromSubcollections,
+  resolveAnyStoredWorkoutSessionId,
   resolveSessionIdentity,
   runPaginatedStaleCleanup,
   sanitizeWorkoutLogForFirestore,
@@ -687,16 +711,36 @@ export function mergeCloudAndLocalData(
 
   // Phase 5.1.3.1: Cloud records in `detailsStatus: 'writing'` are potentially incomplete and
   // MUST NEVER become authoritative or overwrite a complete local WorkoutLog.
+  // Benchmark 2.0: Deduplicate multiple complete cloud records for the same canonical key
+  // deterministically by authoritativeness (never by arbitrary documentId alphabetical order).
   const incompleteWritingKeys = new Set<string>(options?.incompleteWritingLogKeys || []);
-  const completeCloudLogs: WorkoutLog[] = [];
+  const completeCloudByKey = new Map<string, WorkoutLog>();
   for (const cl of cloudLogs) {
     const key = getWorkoutLogKey(cl);
-    if (incompleteWritingKeys.has(key) || isIncompleteWritingCloudLog(cl)) {
-      incompleteWritingKeys.add(key);
+    if (isIncompleteWritingCloudLog(cl)) {
+      if (!completeCloudByKey.has(key)) {
+        incompleteWritingKeys.add(key);
+      }
       continue;
     }
-    completeCloudLogs.push(cl);
+    if (incompleteWritingKeys.has(key) && !options?.incompleteWritingLogKeys?.has(key)) {
+      // Complete cloud record arrived alongside an incomplete marker for the same key
+      incompleteWritingKeys.delete(key);
+    } else if (options?.incompleteWritingLogKeys?.has(key)) {
+      continue;
+    }
+    const existingCloud = completeCloudByKey.get(key);
+    if (!existingCloud) {
+      completeCloudByKey.set(key, cl);
+    } else {
+      const winner = chooseAuthoritativeWorkoutLogCandidate(
+        { log: existingCloud, source: 'canonical_cloud', isComplete: true },
+        { log: cl, source: 'previous_cloud', isComplete: true }
+      );
+      completeCloudByKey.set(key, winner.log);
+    }
   }
+  const completeCloudLogs = Array.from(completeCloudByKey.values());
 
   const logMap = new Map<string, WorkoutLog>();
   if (options?.authoritativeCloudLogs) {
@@ -710,10 +754,38 @@ export function mergeCloudAndLocalData(
   } else {
     localLogs.forEach(l => {
       if (!isIncompleteWritingCloudLog(l)) {
-        logMap.set(getWorkoutLogKey(l), l);
+        const key = getWorkoutLogKey(l);
+        const prev = logMap.get(key);
+        if (!prev) {
+          logMap.set(key, l);
+        } else {
+          logMap.set(
+            key,
+            chooseAuthoritativeWorkoutLogCandidate(
+              { log: prev, source: 'local', isComplete: true },
+              { log: l, source: 'local', isComplete: true }
+            ).log
+          );
+        }
       }
     });
-    completeCloudLogs.forEach(l => logMap.set(getWorkoutLogKey(l), l));
+    completeCloudLogs.forEach(cl => {
+      const key = getWorkoutLogKey(cl);
+      const localMatch = logMap.get(key);
+      if (!localMatch) {
+        logMap.set(key, cl);
+      } else {
+        const localMs = getWorkoutLogEffectiveRecencyMs(localMatch);
+        const cloudMs = getWorkoutLogEffectiveRecencyMs(cl);
+        if (localMs !== null && cloudMs !== null && localMs > cloudMs) {
+          // Local copy has a strictly newer effective timestamp (e.g. offline edit)
+          logMap.set(key, localMatch);
+        } else {
+          // Cloud is newer or timestamps tie -> preserve existing cloud-authoritative merge behavior
+          logMap.set(key, cl);
+        }
+      }
+    });
   }
   const mergedLogs = Array.from(logMap.values()).sort((a, b) => {
     const byDate = b.dateKey.localeCompare(a.dateKey);
@@ -1056,8 +1128,157 @@ export async function saveProfileToCloud(
   }
 }
 
+function createFirestorePersistenceAdapterForLog(
+  uid: string,
+  logId: string
+): WorkoutLogPersistenceAdapter {
+  const logRef = doc(db, 'users', uid, 'workoutLogs', logId);
+  return {
+    getExistingParent: async () => {
+      const snap = await getDoc(logRef);
+      return snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+    },
+    createAtomicSingleBatch: async (parentPayload, childOps) => {
+      const batch = writeBatch(db);
+      batch.set(logRef, parentPayload);
+      for (const op of childOps) {
+        batch.set(
+          doc(db, 'users', uid, 'workoutLogs', logId, op.subcollection, op.docId),
+          op.payload
+        );
+      }
+      await batch.commit();
+    },
+    createParentDoc: async parentPayload => {
+      await setDoc(logRef, parentPayload);
+    },
+    finalizeParentComplete: async () => {
+      await updateDoc(logRef, {
+        detailsStatus: 'complete',
+        updatedAt: serverTimestamp(),
+      });
+    },
+    updateParentDoc: async parentPayload => {
+      await setDoc(logRef, parentPayload);
+    },
+    fetchAllExistingChildren: async () => {
+      const existing = await fetchAllWorkoutLogDetailSubcollections(uid, logId);
+      return {
+        performedExercises: { docs: existing.performedExercises.docs, complete: true },
+        sets: { docs: existing.sets.docs, complete: true },
+        painEvents: { docs: existing.painEvents.docs, complete: true },
+      };
+    },
+    commitChildUpsertBatches: async (batches: ChildDocWriteOp[][]) => {
+      for (const chunk of batches) {
+        const batch = writeBatch(db);
+        for (const op of chunk) {
+          batch.set(
+            doc(db, 'users', uid, 'workoutLogs', logId, op.subcollection, op.docId),
+            op.payload
+          );
+        }
+        await batch.commit();
+      }
+    },
+    commitChildDeleteBatches: async (batches: ChildDocDeleteOp[][]) => {
+      for (const chunk of batches) {
+        const batch = writeBatch(db);
+        for (const op of chunk) {
+          batch.delete(
+            doc(db, 'users', uid, 'workoutLogs', logId, op.subcollection, op.docId)
+          );
+        }
+        await batch.commit();
+      }
+    },
+    createServerTimestamp: () => serverTimestamp(),
+  };
+}
+
+async function deleteWorkoutLogDocAndChildrenByDocId(
+  uid: string,
+  logId: string
+): Promise<{ deletedChildCount: number; deletedParent: boolean }> {
+  const logRef = doc(db, 'users', uid, 'workoutLogs', logId);
+  // Child-first deletion: exhaustively read all 3 child subcollections, then delete children before parent
+  const children = await fetchAllWorkoutLogDetailSubcollections(uid, logId);
+  const childCount =
+    children.painEvents.docs.length +
+    children.sets.docs.length +
+    children.performedExercises.docs.length;
+  const batches = planWorkoutLogDeletionBatches({
+    logId,
+    painEventDocIds: children.painEvents.docs.map(d => d.id),
+    setDocIds: children.sets.docs.map(d => d.id),
+    performedExerciseDocIds: children.performedExercises.docs.map(d => d.id),
+  });
+
+  for (const planBatch of batches) {
+    const batch = writeBatch(db);
+    for (const target of planBatch) {
+      if (target.kind === 'painEvent') {
+        batch.delete(doc(db, 'users', uid, 'workoutLogs', logId, 'painEvents', target.docId));
+      } else if (target.kind === 'set') {
+        batch.delete(doc(db, 'users', uid, 'workoutLogs', logId, 'sets', target.docId));
+      } else if (target.kind === 'performedExercise') {
+        batch.delete(
+          doc(db, 'users', uid, 'workoutLogs', logId, 'performedExercises', target.docId)
+        );
+      } else {
+        batch.delete(logRef);
+      }
+    }
+    await batch.commit();
+  }
+
+  return { deletedChildCount: childCount, deletedParent: true };
+}
+
+async function fetchAllUserWorkoutLogParentSnaps(
+  uid: string
+): Promise<Array<{ id: string; data: Record<string, unknown> }>> {
+  const logsPath = `users/${uid}/workoutLogs`;
+  const logsCol = collection(db, 'users', uid, 'workoutLogs');
+  const allLogSnaps = await readAllPagesWithCursor<
+    { id: string; data: Record<string, unknown> },
+    QueryDocumentSnapshot
+  >(
+    async (cursor, pageSize) => {
+      const q = cursor
+        ? query(
+            logsCol,
+            where('ownerId', '==', uid),
+            orderBy(documentId(), 'asc'),
+            startAfter(cursor),
+            limit(pageSize)
+          )
+        : query(
+            logsCol,
+            where('ownerId', '==', uid),
+            orderBy(documentId(), 'asc'),
+            limit(pageSize)
+          );
+      const snap = await getDocs(q);
+      const docs = snap.docs.map(d => ({
+        id: d.id,
+        data: d.data() as Record<string, unknown>,
+      }));
+      const lastCursor = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
+      return { docs, lastCursor };
+    },
+    {
+      pageSize: DEFAULT_SESSION_READ_PAGE_SIZE,
+      maxPages: DEFAULT_SESSION_READ_MAX_PAGES,
+      collectionName: logsPath,
+    }
+  );
+  return allLogSnaps.docs;
+}
+
 export interface SaveWorkoutLogOptions {
   sourceProvenance?: WorkoutLogSourceProvenance;
+  preservedTimestamps?: PreservedMigrationTimestamps;
 }
 
 export async function saveWorkoutLogToCloud(
@@ -1071,7 +1292,6 @@ export async function saveWorkoutLogToCloud(
   const logId = makeSafeLogDocId(log);
   const logPath = `users/${user.uid}/workoutLogs/${logId}`;
   const userRef = doc(db, 'users', user.uid);
-  const logRef = doc(db, 'users', user.uid, 'workoutLogs', logId);
 
   try {
     // Master Gate: ensure parent profile document exists before writing subcollection
@@ -1085,67 +1305,8 @@ export async function saveWorkoutLogToCloud(
       ownerId: user.uid,
       logId,
       sourceProvenance: options?.sourceProvenance,
-      adapter: {
-        getExistingParent: async () => {
-          const snap = await getDoc(logRef);
-          return snap.exists() ? (snap.data() as Record<string, unknown>) : null;
-        },
-        createAtomicSingleBatch: async (parentPayload, childOps) => {
-          const batch = writeBatch(db);
-          batch.set(logRef, parentPayload);
-          for (const op of childOps) {
-            batch.set(
-              doc(db, 'users', user.uid, 'workoutLogs', logId, op.subcollection, op.docId),
-              op.payload
-            );
-          }
-          await batch.commit();
-        },
-        createParentDoc: async parentPayload => {
-          await setDoc(logRef, parentPayload);
-        },
-        finalizeParentComplete: async () => {
-          await updateDoc(logRef, {
-            detailsStatus: 'complete',
-            updatedAt: serverTimestamp(),
-          });
-        },
-        updateParentDoc: async parentPayload => {
-          await setDoc(logRef, parentPayload);
-        },
-        fetchAllExistingChildren: async () => {
-          const existing = await fetchAllWorkoutLogDetailSubcollections(user.uid, logId);
-          return {
-            performedExercises: { docs: existing.performedExercises.docs, complete: true },
-            sets: { docs: existing.sets.docs, complete: true },
-            painEvents: { docs: existing.painEvents.docs, complete: true },
-          };
-        },
-        commitChildUpsertBatches: async (batches: ChildDocWriteOp[][]) => {
-          for (const chunk of batches) {
-            const batch = writeBatch(db);
-            for (const op of chunk) {
-              batch.set(
-                doc(db, 'users', user.uid, 'workoutLogs', logId, op.subcollection, op.docId),
-                op.payload
-              );
-            }
-            await batch.commit();
-          }
-        },
-        commitChildDeleteBatches: async (batches: ChildDocDeleteOp[][]) => {
-          for (const chunk of batches) {
-            const batch = writeBatch(db);
-            for (const op of chunk) {
-              batch.delete(
-                doc(db, 'users', user.uid, 'workoutLogs', logId, op.subcollection, op.docId)
-              );
-            }
-            await batch.commit();
-          }
-        },
-        createServerTimestamp: () => serverTimestamp(),
-      },
+      preservedTimestamps: options?.preservedTimestamps,
+      adapter: createFirestorePersistenceAdapterForLog(user.uid, logId),
     });
 
     if (result.outcome === 'deferred_missing_trusted_source') {
@@ -1165,34 +1326,18 @@ export async function deleteWorkoutLogFromCloud(
   if (!user.emailVerified) return;
   const logId = makeSafeLogDocId(log);
   const logPath = `users/${user.uid}/workoutLogs/${logId}`;
-  const logRef = doc(db, 'users', user.uid, 'workoutLogs', logId);
   try {
-    // Child-first deletion: exhaustively read all 3 child subcollections, then delete children before parent
-    const children = await fetchAllWorkoutLogDetailSubcollections(user.uid, logId);
-    const batches = planWorkoutLogDeletionBatches({
-      logId,
-      painEventDocIds: children.painEvents.docs.map(d => d.id),
-      setDocIds: children.sets.docs.map(d => d.id),
-      performedExerciseDocIds: children.performedExercises.docs.map(d => d.id),
+    await deleteWorkoutLogWithAdapter({
+      log,
+      adapter: {
+        getParentDoc: async docId => {
+          const snap = await getDoc(doc(db, 'users', user.uid, 'workoutLogs', docId));
+          return snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+        },
+        listAllParentDocs: () => fetchAllUserWorkoutLogParentSnaps(user.uid),
+        deleteDocAndChildren: docId => deleteWorkoutLogDocAndChildrenByDocId(user.uid, docId),
+      },
     });
-
-    for (const planBatch of batches) {
-      const batch = writeBatch(db);
-      for (const target of planBatch) {
-        if (target.kind === 'painEvent') {
-          batch.delete(doc(db, 'users', user.uid, 'workoutLogs', logId, 'painEvents', target.docId));
-        } else if (target.kind === 'set') {
-          batch.delete(doc(db, 'users', user.uid, 'workoutLogs', logId, 'sets', target.docId));
-        } else if (target.kind === 'performedExercise') {
-          batch.delete(
-            doc(db, 'users', user.uid, 'workoutLogs', logId, 'performedExercises', target.docId)
-          );
-        } else {
-          batch.delete(logRef);
-        }
-      }
-      await batch.commit();
-    }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, logPath);
   }
@@ -1266,43 +1411,50 @@ export async function syncAllWithCloud(
   }
 
   try {
-    const logsCol = collection(db, 'users', user.uid, 'workoutLogs');
-    const allLogSnaps = await readAllPagesWithCursor<
-      { id: string; data: Record<string, unknown> },
-      QueryDocumentSnapshot
-    >(
-      async (cursor, pageSize) => {
-        const q = cursor
-          ? query(
-              logsCol,
-              where('ownerId', '==', user.uid),
-              orderBy(documentId(), 'asc'),
-              startAfter(cursor),
-              limit(pageSize)
-            )
-          : query(
-              logsCol,
-              where('ownerId', '==', user.uid),
-              orderBy(documentId(), 'asc'),
-              limit(pageSize)
-            );
-        const snap = await getDocs(q);
-        const docs = snap.docs.map(d => ({
-          id: d.id,
-          data: d.data() as Record<string, unknown>,
-        }));
-        const lastCursor = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
-        return { docs, lastCursor };
-      },
-      {
-        pageSize: DEFAULT_SESSION_READ_PAGE_SIZE,
-        maxPages: DEFAULT_SESSION_READ_MAX_PAGES,
-        collectionName: logsPath,
-      }
-    );
+    const rawCloudLogSnaps = await fetchAllUserWorkoutLogParentSnaps(user.uid);
 
-    allLogSnaps.docs.forEach(d => existingCloudLogIds.add(d.id));
-    const hydrated = await hydrateNormalizedWorkoutLogDocs(user.uid, allLogSnaps.docs);
+    // Benchmark 2.0: Safe, idempotent, resumable migration of previous-format sessionId docs
+    // (`${dateKey}__${cleanWorkout}__${sessionId}`) -> canonical (`${dateKey}__sid__${sessionId}`).
+    // Never deletes an old doc unless the new canonical doc is verified complete (`detailsStatus: 'complete'`).
+    const migrationReport = await migratePreviousSessionWorkoutLogsWithAdapter({
+      ownerId: user.uid,
+      allLogSnapshots: rawCloudLogSnaps,
+      localLogs,
+      adapter: {
+        getParentDoc: async docId => {
+          const snap = await getDoc(doc(db, 'users', user.uid, 'workoutLogs', docId));
+          return snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+        },
+        fetchAllChildren: async docId => {
+          const sub = await fetchAllWorkoutLogDetailSubcollections(user.uid, docId);
+          return {
+            performedExercises: { docs: sub.performedExercises.docs, complete: true },
+            sets: { docs: sub.sets.docs, complete: true },
+            painEvents: { docs: sub.painEvents.docs, complete: true },
+          };
+        },
+        persistToDocId: async ({ log, logId, sourceProvenance, preservedTimestamps }) =>
+          persistWorkoutLogWithAdapter({
+            log,
+            ownerId: user.uid,
+            logId,
+            sourceProvenance,
+            preservedTimestamps,
+            adapter: createFirestorePersistenceAdapterForLog(user.uid, logId),
+          }),
+        deleteDocAndChildren: docId => deleteWorkoutLogDocAndChildrenByDocId(user.uid, docId),
+      },
+    });
+
+    if (migrationReport.failedCount > 0 || migrationReport.deferredCount > 0) {
+      console.warn(
+        `Session docId migration summary: migrated=${migrationReport.migratedCount}, deduplicated=${migrationReport.deduplicatedCount}, deferred=${migrationReport.deferredCount}, failed=${migrationReport.failedCount}`
+      );
+    }
+
+    const activeCloudSnaps = migrationReport.finalLogSnapshots;
+    activeCloudSnaps.forEach(d => existingCloudLogIds.add(d.id));
+    const hydrated = await hydrateNormalizedWorkoutLogDocs(user.uid, activeCloudSnaps);
     cloudLogs = hydrated.completeLogs;
     incompleteWritingLogs = hydrated.incompleteWritingLogs;
     incompleteWritingLogKeys = hydrated.incompleteWritingLogKeys;
@@ -1323,13 +1475,28 @@ export async function syncAllWithCloud(
   // Ensure parent profile exists and active session subcollections are synced first (Master Gate!)
   await saveProfileToCloud(user, merged.progression, merged.todayState);
 
-  // Push any merged logs not yet stored in cloud
+  const cloudByKey = new Map<string, WorkoutLog>();
+  for (const cl of cloudLogs) {
+    cloudByKey.set(getWorkoutLogKey(cl), cl);
+  }
+
+  // Push any merged logs not yet stored in cloud, or strictly newer offline local updates
   for (const log of merged.workoutLogs) {
     const docId = makeSafeLogDocId(log);
-    if (!existingCloudLogIds.has(docId)) {
+    const existingCloudLog = cloudByKey.get(getWorkoutLogKey(log));
+    const localMs = getWorkoutLogEffectiveRecencyMs(log);
+    const cloudMs = existingCloudLog ? getWorkoutLogEffectiveRecencyMs(existingCloudLog) : null;
+    const isStrictlyNewerLocalUpdate =
+      existingCloudLog !== undefined &&
+      localMs !== null &&
+      cloudMs !== null &&
+      localMs > cloudMs;
+
+    if (!existingCloudLogIds.has(docId) || isStrictlyNewerLocalUpdate) {
       await saveWorkoutLogToCloud(user, log, merged.progression, merged.todayState, {
         sourceProvenance: 'local_authoritative',
       });
+      existingCloudLogIds.add(docId);
     }
   }
 

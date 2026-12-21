@@ -27,7 +27,11 @@ import {
   ALLOWED_PAIN_RATING_SOURCES,
   ALLOWED_SET_STATUSES,
   deserializeWorkoutLogFromFirestore,
+  isPreviousFormatSessionDocId,
+  makePreviousSessionLogDocId,
   makeSafeLogDocId,
+  parseHistoricalWorkoutSessionId,
+  resolveAnyStoredWorkoutSessionId,
   sanitizeExerciseFeedbackMap,
   sanitizeExercisePainEvent,
   sanitizeExerciseSetsMap,
@@ -1182,11 +1186,159 @@ export function isCloudWorkoutLogIncompleteWriting(
 export function getWorkoutLogKey(
   log: Pick<WorkoutLog, 'dateKey' | 'workoutId' | 'sessionId'>
 ): string {
-  const cleanSession = sanitizeWorkoutSessionId(log.sessionId);
-  if (cleanSession) {
-    return `${log.dateKey}__sid__${cleanSession}`;
+  const resolved = resolveAnyStoredWorkoutSessionId(log.sessionId);
+  if (resolved?.format === 'canonical') {
+    return `${log.dateKey}__sid__${resolved.sessionId}`;
+  }
+  if (resolved?.format === 'historical_extended') {
+    // Dedicated compatibility namespace for pre-cutoff 65..128 sessionIds:
+    // preserves original identity without truncation or colliding with legacy `${dateKey}_${workoutId}`.
+    return `${log.dateKey}__hsid__${resolved.sessionId}`;
   }
   return `${log.dateKey}_${log.workoutId}`;
+}
+
+export type WorkoutLogCandidateSource = 'canonical_cloud' | 'previous_cloud' | 'local';
+
+export interface WorkoutLogAuthoritativeCandidate {
+  log: WorkoutLog;
+  source: WorkoutLogCandidateSource;
+  isComplete: boolean;
+  rawParent?: Record<string, unknown> | null;
+  docId?: string;
+}
+
+/**
+ * Safely extracts epoch milliseconds from a Firestore Timestamp, Date, ISO string, or finite number.
+ * Returns `null` for sentinels (e.g. `serverTimestamp()` / `'SERVER_TS'`) or unparseable values.
+ */
+export function extractComparableTimestampMs(val: unknown): number | null {
+  if (val === null || val === undefined) return null;
+  if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+    return val;
+  }
+  if (val instanceof Date) {
+    const ms = val.getTime();
+    return Number.isFinite(ms) ? ms : null;
+  }
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (trimmed.length < 10 || trimmed === 'SERVER_TS') return null;
+    const ms = Date.parse(trimmed);
+    return Number.isFinite(ms) ? ms : null;
+  }
+  if (typeof val === 'object') {
+    const obj = val as Record<string, unknown>;
+    if (typeof obj.toMillis === 'function') {
+      try {
+        const ms = (obj.toMillis as () => number)();
+        return typeof ms === 'number' && Number.isFinite(ms) ? ms : null;
+      } catch {
+        return null;
+      }
+    }
+    if (typeof obj.seconds === 'number' && Number.isFinite(obj.seconds)) {
+      const nanos =
+        typeof obj.nanoseconds === 'number' && Number.isFinite(obj.nanoseconds)
+          ? obj.nanoseconds
+          : 0;
+      return Math.round(obj.seconds * 1000 + nanos / 1e6);
+    }
+  }
+  return null;
+}
+
+export function getWorkoutLogEffectiveRecencyMs(
+  log: WorkoutLog,
+  rawParent?: Record<string, unknown> | null
+): number | null {
+  let maxMs: number | null = null;
+  const consider = (candidate: unknown) => {
+    const ms = extractComparableTimestampMs(candidate);
+    if (ms !== null && (maxMs === null || ms > maxMs)) {
+      maxMs = ms;
+    }
+  };
+  consider(rawParent?.updatedAt);
+  consider(log.completedAt);
+  if (Array.isArray(log.performedExercises)) {
+    for (const pe of log.performedExercises) {
+      if (Array.isArray(pe.sets)) {
+        for (const s of pe.sets) {
+          consider(s.completedAt);
+        }
+      }
+    }
+  }
+  return maxMs;
+}
+
+export function computeWorkoutLogRichnessScore(log: WorkoutLog): number {
+  let score = 0;
+  if (log.status === 'completed') score += 50;
+  if (Array.isArray(log.performedExercises) && log.performedExercises.length > 0) {
+    score += 100 + log.performedExercises.length * 10;
+    for (const pe of log.performedExercises) {
+      if (Array.isArray(pe.sets)) score += pe.sets.length * 5;
+      if (Array.isArray(pe.painEvents)) score += pe.painEvents.length * 4;
+      if (pe.rpe !== undefined) score += 2;
+      if (pe.executionQuality !== undefined) score += 2;
+      if (pe.variantSignature) score += 2;
+      if (pe.actualCount !== undefined) score += 2;
+    }
+  }
+  score += (log.completedExerciseIds?.length || 0) * 3;
+  score += (log.skippedExerciseIds?.length || 0) * 2;
+  score += (log.replacedExercises?.length || 0) * 3;
+  if (log.userNotes && log.userNotes.trim().length > 0) score += 4;
+  if (log.metrics && Object.keys(log.metrics).length > 0) score += 5;
+  if (log.painRating !== undefined) score += 2;
+  if (log.difficultyFeedback !== undefined) score += 2;
+  if (log.rpe !== undefined) score += 2;
+  if (log.challengeRepsCompleted !== undefined) score += 2;
+  if (log.durationMinutes > 0) score += 1;
+  return score;
+}
+
+const SOURCE_PRIORITY: Record<WorkoutLogCandidateSource, number> = {
+  canonical_cloud: 3,
+  previous_cloud: 2,
+  local: 1,
+};
+
+/**
+ * Deterministic authoritativeness comparator for two representations of the SAME WorkoutLog identity:
+ * 1. Complete ALWAYS beats incomplete (`detailsStatus: 'writing'`).
+ * 2. Terminal `'completed'` beats `'skipped'`.
+ * 3. Strictly newer effective timestamp (`updatedAt` / `completedAt` / set `completedAt`) wins.
+ * 4. On equal/incomparable timestamps, strictly richer structured data wins.
+ * 5. On full tie, prefers `canonical_cloud` > `previous_cloud` > `local`.
+ */
+export function chooseAuthoritativeWorkoutLogCandidate<T extends WorkoutLogAuthoritativeCandidate>(
+  a: T,
+  b: T
+): T {
+  if (a.isComplete !== b.isComplete) {
+    return a.isComplete ? a : b;
+  }
+  if (a.log.status !== b.log.status) {
+    if (a.log.status === 'completed' && b.log.status === 'skipped') return a;
+    if (b.log.status === 'completed' && a.log.status === 'skipped') return b;
+  }
+
+  const recencyA = getWorkoutLogEffectiveRecencyMs(a.log, a.rawParent);
+  const recencyB = getWorkoutLogEffectiveRecencyMs(b.log, b.rawParent);
+  if (recencyA !== null && recencyB !== null && recencyA !== recencyB) {
+    return recencyA > recencyB ? a : b;
+  }
+
+  const richnessA = computeWorkoutLogRichnessScore(a.log);
+  const richnessB = computeWorkoutLogRichnessScore(b.log);
+  if (richnessA !== richnessB) {
+    return richnessA > richnessB ? a : b;
+  }
+
+  return SOURCE_PRIORITY[a.source] >= SOURCE_PRIORITY[b.source] ? a : b;
 }
 
 export const MAX_CLOUD_EXERCISE_ID_LIST_LENGTH = 60;
@@ -1266,6 +1418,7 @@ const ALLOWED_PERFORMED_EXERCISE_RECORD_KEYS: ReadonlySet<string> = new Set([
   'wasReplaced',
   'activityType',
   'primaryCategory',
+  'variantSignature',
 ]);
 
 const ALLOWED_PERFORMED_SET_RECORD_KEYS: ReadonlySet<string> = new Set([
@@ -1515,6 +1668,14 @@ function isValidPerformedExerciseRecordForRecovery(raw: unknown): raw is Perform
     obj.primaryCategory !== undefined &&
     (typeof obj.primaryCategory !== 'string' ||
       !VALID_BALANCE_CATEGORIES.has(obj.primaryCategory as BalanceCategory))
+  ) {
+    return false;
+  }
+  if (
+    obj.variantSignature !== undefined &&
+    (typeof obj.variantSignature !== 'string' ||
+      obj.variantSignature.trim().length === 0 ||
+      obj.variantSignature.length > 80)
   ) {
     return false;
   }
@@ -1944,9 +2105,12 @@ export async function hydrateWorkoutLogSnapshotsWithAdapter(
     painEvents: Array<{ id: string; data: Record<string, unknown> }>;
   }>
 ): Promise<HydratedWorkoutLogsResult> {
-  const completeLogs: WorkoutLog[] = [];
+  const completeByKey = new Map<
+    string,
+    WorkoutLogAuthoritativeCandidate & { docId: string; rawParent: Record<string, unknown> }
+  >();
   const incompleteWritingLogs: IncompleteWritingCloudLogInfo[] = [];
-  const incompleteWritingLogKeys = new Set<string>();
+  const rawIncompleteWritingKeys = new Set<string>();
 
   for (const snap of logSnapshots) {
     const raw = snap.data;
@@ -1955,7 +2119,7 @@ export async function hydrateWorkoutLogSnapshotsWithAdapter(
       const { performedExercises: _ignored, ...parentOnlyRaw } = raw;
       const stub = markIncompleteWritingCloudLog(deserializeWorkoutLogFromFirestore(parentOnlyRaw));
       const logKey = getWorkoutLogKey(stub);
-      incompleteWritingLogKeys.add(logKey);
+      rawIncompleteWritingKeys.add(logKey);
       incompleteWritingLogs.push({
         docId: snap.id,
         logKey,
@@ -1965,22 +2129,50 @@ export async function hydrateWorkoutLogSnapshotsWithAdapter(
       continue;
     }
 
+    let hydratedLog: WorkoutLog;
     if (raw.detailsMode === 'normalized') {
       const sub = await fetchChildrenForLog(snap.id);
-      completeLogs.push(
-        reassembleWorkoutLogFromSubcollections(raw, {
-          performedExercises: sub.performedExercises.map(d => d.data),
-          sets: sub.sets.map(d => d.data),
-          painEvents: sub.painEvents.map(d => d.data),
-        })
-      );
+      hydratedLog = reassembleWorkoutLogFromSubcollections(raw, {
+        performedExercises: sub.performedExercises.map(d => d.data),
+        sets: sub.sets.map(d => d.data),
+        painEvents: sub.painEvents.map(d => d.data),
+      });
     } else {
-      completeLogs.push(deserializeWorkoutLogFromFirestore(raw));
+      hydratedLog = deserializeWorkoutLogFromFirestore(raw);
+    }
+
+    const logKey = getWorkoutLogKey(hydratedLog);
+    const canonicalDocId = makeSafeLogDocId(hydratedLog);
+    const candidate: WorkoutLogAuthoritativeCandidate & {
+      docId: string;
+      rawParent: Record<string, unknown>;
+    } = {
+      log: hydratedLog,
+      source: snap.id === canonicalDocId ? 'canonical_cloud' : 'previous_cloud',
+      isComplete: true,
+      docId: snap.id,
+      rawParent: raw,
+    };
+
+    const existing = completeByKey.get(logKey);
+    if (!existing) {
+      completeByKey.set(logKey, candidate);
+    } else {
+      completeByKey.set(logKey, chooseAuthoritativeWorkoutLogCandidate(existing, candidate));
+    }
+  }
+
+  // Only keep a key in `incompleteWritingLogKeys` when NO complete cloud doc exists for that key
+  // (prevents an interrupted `writing` canonical doc from masking a still-intact complete old-format doc).
+  const incompleteWritingLogKeys = new Set<string>();
+  for (const key of rawIncompleteWritingKeys) {
+    if (!completeByKey.has(key)) {
+      incompleteWritingLogKeys.add(key);
     }
   }
 
   return {
-    completeLogs,
+    completeLogs: Array.from(completeByKey.values()).map(v => v.log),
     incompleteWritingLogs,
     incompleteWritingLogKeys,
   };
@@ -2099,18 +2291,55 @@ export interface PersistWorkoutLogResult {
   reason?: string;
 }
 
+export interface PreservedMigrationTimestamps {
+  createdAt?: unknown;
+  updatedAt?: unknown;
+  children?: {
+    performedExercises?: Record<string, { createdAt?: unknown; updatedAt?: unknown }>;
+    sets?: Record<string, { createdAt?: unknown; updatedAt?: unknown }>;
+    painEvents?: Record<string, { createdAt?: unknown; updatedAt?: unknown }>;
+  };
+}
+
+function resolveSafeMigrationCreateTimestamps(
+  preserved: { createdAt?: unknown; updatedAt?: unknown } | undefined,
+  createServerTimestamp: () => unknown
+): { createdAt: unknown; updatedAt: unknown } {
+  if (!preserved || preserved.createdAt === undefined) {
+    return {
+      createdAt: createServerTimestamp(),
+      updatedAt: createServerTimestamp(),
+    };
+  }
+  const createdMs = extractComparableTimestampMs(preserved.createdAt);
+  const updatedMs = extractComparableTimestampMs(preserved.updatedAt);
+  if (preserved.updatedAt !== undefined) {
+    if (createdMs === null || updatedMs === null || createdMs <= updatedMs) {
+      return {
+        createdAt: preserved.createdAt,
+        updatedAt: preserved.updatedAt,
+      };
+    }
+  }
+  return {
+    createdAt: preserved.createdAt,
+    updatedAt: createServerTimestamp(),
+  };
+}
+
 /**
- * Core WorkoutLog persistence state machine shared verbatim by `saveWorkoutLogToCloud`
- * and Phase 5.1.3.1 regression tests.
+ * Core WorkoutLog persistence state machine shared verbatim by `saveWorkoutLogToCloud`,
+ * `migratePreviousSessionWorkoutLogsWithAdapter`, and regression tests.
  */
 export async function persistWorkoutLogWithAdapter(params: {
   log: WorkoutLog;
   ownerId: string;
   logId?: string;
   sourceProvenance?: WorkoutLogSourceProvenance;
+  preservedTimestamps?: PreservedMigrationTimestamps;
   adapter: WorkoutLogPersistenceAdapter;
 }): Promise<PersistWorkoutLogResult> {
-  const { log, ownerId, sourceProvenance, adapter } = params;
+  const { log, ownerId, sourceProvenance, preservedTimestamps, adapter } = params;
   const logId = params.logId || makeSafeLogDocId(log);
   const bundle = buildNormalizedWorkoutLogBundle(log, ownerId, logId);
   const existingData = await adapter.getExistingParent();
@@ -2127,39 +2356,62 @@ export async function persistWorkoutLogWithAdapter(params: {
       };
     }
 
+    const parentTs = resolveSafeMigrationCreateTimestamps(
+      preservedTimestamps,
+      adapter.createServerTimestamp
+    );
+
     const buildAllChildCreates = (): ChildDocWriteOp[] => [
       ...bundle.performedExercises.map(
-        (item): ChildDocWriteOp => ({
-          subcollection: 'performedExercises',
-          docId: item.docId,
-          payload: {
-            ...item.data,
-            createdAt: adapter.createServerTimestamp(),
-            updatedAt: adapter.createServerTimestamp(),
-          },
-        })
+        (item): ChildDocWriteOp => {
+          const ts = resolveSafeMigrationCreateTimestamps(
+            preservedTimestamps?.children?.performedExercises?.[item.docId],
+            adapter.createServerTimestamp
+          );
+          return {
+            subcollection: 'performedExercises',
+            docId: item.docId,
+            payload: {
+              ...item.data,
+              createdAt: ts.createdAt,
+              updatedAt: ts.updatedAt,
+            },
+          };
+        }
       ),
       ...bundle.sets.map(
-        (item): ChildDocWriteOp => ({
-          subcollection: 'sets',
-          docId: item.docId,
-          payload: {
-            ...item.data,
-            createdAt: adapter.createServerTimestamp(),
-            updatedAt: adapter.createServerTimestamp(),
-          },
-        })
+        (item): ChildDocWriteOp => {
+          const ts = resolveSafeMigrationCreateTimestamps(
+            preservedTimestamps?.children?.sets?.[item.docId],
+            adapter.createServerTimestamp
+          );
+          return {
+            subcollection: 'sets',
+            docId: item.docId,
+            payload: {
+              ...item.data,
+              createdAt: ts.createdAt,
+              updatedAt: ts.updatedAt,
+            },
+          };
+        }
       ),
       ...bundle.painEvents.map(
-        (item): ChildDocWriteOp => ({
-          subcollection: 'painEvents',
-          docId: item.docId,
-          payload: {
-            ...item.data,
-            createdAt: adapter.createServerTimestamp(),
-            updatedAt: adapter.createServerTimestamp(),
-          },
-        })
+        (item): ChildDocWriteOp => {
+          const ts = resolveSafeMigrationCreateTimestamps(
+            preservedTimestamps?.children?.painEvents?.[item.docId],
+            adapter.createServerTimestamp
+          );
+          return {
+            subcollection: 'painEvents',
+            docId: item.docId,
+            payload: {
+              ...item.data,
+              createdAt: ts.createdAt,
+              updatedAt: ts.updatedAt,
+            },
+          };
+        }
       ),
     ];
 
@@ -2170,8 +2422,8 @@ export async function persistWorkoutLogWithAdapter(params: {
           ...bundle.parentDoc,
           detailsMode: 'normalized',
           detailsStatus: 'complete',
-          createdAt: adapter.createServerTimestamp(),
-          updatedAt: adapter.createServerTimestamp(),
+          createdAt: parentTs.createdAt,
+          updatedAt: parentTs.updatedAt,
         },
         childCreates
       );
@@ -2188,7 +2440,7 @@ export async function persistWorkoutLogWithAdapter(params: {
       ...bundle.parentDoc,
       detailsMode: 'normalized',
       detailsStatus: 'writing',
-      createdAt: adapter.createServerTimestamp(),
+      createdAt: parentTs.createdAt,
       updatedAt: adapter.createServerTimestamp(),
     });
 
@@ -2208,7 +2460,7 @@ export async function persistWorkoutLogWithAdapter(params: {
   const isExistingWriting = isCloudWorkoutLogIncompleteWriting(existingData);
 
   // Explicit Phase 5.1.3.1 Guard: never finalize or diff-delete an existing `writing` log
-  // unless given a verified complete local WorkoutLog.
+  // unless given a verified complete WorkoutLog.
   if (isExistingWriting) {
     const recoveryCheck = canSafelyRecoverWritingWorkoutLog(
       log,
@@ -2326,8 +2578,17 @@ export async function persistWorkoutLogWithAdapter(params: {
   // Step 4: Finalize/update parent document LAST (marks `detailsStatus: 'complete'` only after all children succeeded)
   if (canUpgradeSkipped) {
     const { ownerId: _o, dateKey: _d, ...updatableFields } = bundle.parentDoc;
+    const preservedExistingHistoricalSessionId =
+      !updatableFields.sessionId &&
+      parseHistoricalWorkoutSessionId(existingData.sessionId) &&
+      existingData.sessionId === log.sessionId
+        ? existingData.sessionId
+        : undefined;
     await adapter.updateParentDoc({
       ...updatableFields,
+      ...(preservedExistingHistoricalSessionId
+        ? { sessionId: preservedExistingHistoricalSessionId }
+        : {}),
       ownerId: existingData.ownerId,
       dateKey: existingData.dateKey,
       detailsMode: 'normalized',
@@ -2383,6 +2644,853 @@ export async function persistWorkoutLogWithAdapter(params: {
     upsertedChildCount: childUpserts.length,
     diffDeleteCount: childDeletes.length,
     finalizedComplete: true,
+  };
+}
+
+// ============================================================================
+// Benchmark 2.0 – Safe Previous-Format sessionId DocId Migration & Deletion
+// ============================================================================
+
+export type SessionDocIdMigrationStatus =
+  | 'migrated_created'
+  | 'migrated_recovered_writing'
+  | 'migrated_merged_into_canonical'
+  | 'deduplicated_kept_canonical'
+  | 'preserved_historical_extended'
+  | 'deferred_incomplete_source'
+  | 'deferred_incomplete_target'
+  | 'failed';
+
+export interface SessionDocIdMigrationEntry {
+  sessionId: string;
+  oldDocId: string;
+  canonicalDocId: string | null;
+  status: SessionDocIdMigrationStatus;
+  deletedOldDoc: boolean;
+  reason?: string;
+}
+
+export interface SessionDocIdMigrationReport {
+  migratedCount: number;
+  deduplicatedCount: number;
+  deferredCount: number;
+  preservedHistoricalExtendedCount: number;
+  failedCount: number;
+  entries: SessionDocIdMigrationEntry[];
+  /** Updated cloud snapshots reflecting completed migrations and deletions. */
+  finalLogSnapshots: Array<{ id: string; data: Record<string, unknown> }>;
+}
+
+export interface WorkoutLogChildCollectionsSnapshot {
+  performedExercises: {
+    docs: Array<{ id: string; data: Record<string, unknown> }>;
+    complete: true;
+  };
+  sets: {
+    docs: Array<{ id: string; data: Record<string, unknown> }>;
+    complete: true;
+  };
+  painEvents: {
+    docs: Array<{ id: string; data: Record<string, unknown> }>;
+    complete: true;
+  };
+}
+
+export interface WorkoutLogMigrationAdapter {
+  getParentDoc: (docId: string) => Promise<Record<string, unknown> | null>;
+  fetchAllChildren: (docId: string) => Promise<WorkoutLogChildCollectionsSnapshot>;
+  persistToDocId: (params: {
+    log: WorkoutLog;
+    logId: string;
+    sourceProvenance?: WorkoutLogSourceProvenance;
+    preservedTimestamps?: PreservedMigrationTimestamps;
+  }) => Promise<PersistWorkoutLogResult>;
+  deleteDocAndChildren: (docId: string) => Promise<{ deletedChildCount: number; deletedParent: boolean }>;
+}
+
+async function verifyCanonicalDocComplete(params: {
+  canonicalDocId: string;
+  expectedSessionId: string;
+  expectedLog: WorkoutLog;
+  ownerId: string;
+  adapter: WorkoutLogMigrationAdapter;
+}): Promise<{ verified: boolean; parentData: Record<string, unknown> | null; reason?: string }> {
+  const { canonicalDocId, expectedSessionId, expectedLog, ownerId, adapter } = params;
+  const parentData = await adapter.getParentDoc(canonicalDocId);
+  if (!parentData) {
+    return {
+      verified: false,
+      parentData: null,
+      reason: 'Canonical target document does not exist after write.',
+    };
+  }
+  if (parentData.sessionId !== expectedSessionId) {
+    return {
+      verified: false,
+      parentData,
+      reason: 'Canonical target document sessionId mismatch.',
+    };
+  }
+  if (parentData.detailsMode !== 'normalized' || parentData.detailsStatus !== 'complete') {
+    return {
+      verified: false,
+      parentData,
+      reason: `Canonical target document is not complete (detailsMode=${String(parentData.detailsMode)}, detailsStatus=${String(parentData.detailsStatus)}).`,
+    };
+  }
+  if (parentData.status !== expectedLog.status) {
+    return {
+      verified: false,
+      parentData,
+      reason: `Canonical target document status mismatch (${String(parentData.status)} !== ${expectedLog.status}).`,
+    };
+  }
+
+  const expectedBundle = buildNormalizedWorkoutLogBundle(expectedLog, ownerId, canonicalDocId);
+  const children = await adapter.fetchAllChildren(canonicalDocId);
+  if (
+    children.performedExercises.docs.length !== expectedBundle.performedExercises.length ||
+    children.sets.docs.length !== expectedBundle.sets.length ||
+    children.painEvents.docs.length !== expectedBundle.painEvents.length
+  ) {
+    return {
+      verified: false,
+      parentData,
+      reason: `Canonical child subcollection counts do not match expected bundle (pe=${children.performedExercises.docs.length}/${expectedBundle.performedExercises.length}, sets=${children.sets.docs.length}/${expectedBundle.sets.length}, pain=${children.painEvents.docs.length}/${expectedBundle.painEvents.length}).`,
+    };
+  }
+
+  for (const childDoc of [
+    ...children.performedExercises.docs,
+    ...children.sets.docs,
+    ...children.painEvents.docs,
+  ]) {
+    if (childDoc.data.logId !== canonicalDocId) {
+      return {
+        verified: false,
+        parentData,
+        reason: `Child document "${childDoc.id}" has wrong logId "${String(childDoc.data.logId)}" (expected "${canonicalDocId}").`,
+      };
+    }
+  }
+
+  return { verified: true, parentData };
+}
+
+function buildPreservedTimestampsFromOldDoc(
+  oldParentRaw: Record<string, unknown>,
+  oldChildren: WorkoutLogChildCollectionsSnapshot | null,
+  preserveUpdatedAt: boolean
+): PreservedMigrationTimestamps {
+  const clampPreservedPair = (
+    rawCreated: unknown,
+    rawUpdated: unknown
+  ): { createdAt?: unknown; updatedAt?: unknown } => {
+    if (rawCreated === undefined) return {};
+    if (!preserveUpdatedAt || rawUpdated === undefined) {
+      return { createdAt: rawCreated };
+    }
+    const createdMs = extractComparableTimestampMs(rawCreated);
+    const updatedMs = extractComparableTimestampMs(rawUpdated);
+    if (createdMs !== null && updatedMs !== null && updatedMs < createdMs) {
+      return { createdAt: rawCreated, updatedAt: rawCreated };
+    }
+    return { createdAt: rawCreated, updatedAt: rawUpdated };
+  };
+
+  const buildChildMap = (
+    docs: Array<{ id: string; data: Record<string, unknown> }> | undefined
+  ): Record<string, { createdAt?: unknown; updatedAt?: unknown }> | undefined => {
+    if (!docs || docs.length === 0) return undefined;
+    const out: Record<string, { createdAt?: unknown; updatedAt?: unknown }> = {};
+    for (const d of docs) {
+      const pair = clampPreservedPair(d.data.createdAt, d.data.updatedAt);
+      if (pair.createdAt !== undefined) {
+        out[d.id] = pair;
+      }
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
+  };
+
+  const parentPair = clampPreservedPair(oldParentRaw.createdAt, oldParentRaw.updatedAt);
+
+  return {
+    ...parentPair,
+    ...(oldChildren
+      ? {
+          children: {
+            performedExercises: buildChildMap(oldChildren.performedExercises.docs),
+            sets: buildChildMap(oldChildren.sets.docs),
+            painEvents: buildChildMap(oldChildren.painEvents.docs),
+          },
+        }
+      : {}),
+  };
+}
+
+/**
+ * Safely, idempotently, and resumably migrates previous-format Firestore WorkoutLog documents
+ * (`${dateKey}__${cleanWorkout}__${sessionId}`) to the canonical injective format
+ * (`${dateKey}__sid__${sessionId}`).
+ *
+ * Guarantees:
+ * - Legacy logs without `sessionId` are NEVER touched.
+ * - Historical extended `sessionId`s (65..128 chars) are explicitly preserved without truncation or deletion.
+ * - Old documents are NEVER deleted unless the canonical document is independently verified
+ *   `detailsMode === 'normalized' && detailsStatus === 'complete'` with all child subcollections intact.
+ * - Existing newer or more complete canonical documents are NEVER overwritten by older records.
+ * - Interrupted migrations (e.g. canonical doc in `detailsStatus: 'writing'`, or both docs complete)
+ *   resume cleanly on the next sync without duplicating sessions or losing data.
+ */
+export async function migratePreviousSessionWorkoutLogsWithAdapter(params: {
+  ownerId: string;
+  allLogSnapshots: Array<{ id: string; data: Record<string, unknown> }>;
+  localLogs: WorkoutLog[];
+  adapter: WorkoutLogMigrationAdapter;
+}): Promise<SessionDocIdMigrationReport> {
+  const { ownerId, allLogSnapshots, localLogs, adapter } = params;
+
+  const finalSnapMap = new Map<string, { id: string; data: Record<string, unknown> }>();
+  for (const snap of allLogSnapshots) {
+    finalSnapMap.set(snap.id, snap);
+  }
+
+  const localBySessionId = new Map<string, WorkoutLog>();
+  for (const localLog of localLogs) {
+    if (isIncompleteWritingCloudLog(localLog)) continue;
+    const resolved = resolveAnyStoredWorkoutSessionId(localLog.sessionId);
+    if (!resolved) continue;
+    const prev = localBySessionId.get(resolved.sessionId);
+    if (!prev) {
+      localBySessionId.set(resolved.sessionId, localLog);
+    } else {
+      const winner = chooseAuthoritativeWorkoutLogCandidate(
+        { log: prev, source: 'local', isComplete: true },
+        { log: localLog, source: 'local', isComplete: true }
+      );
+      localBySessionId.set(resolved.sessionId, winner.log);
+    }
+  }
+
+  const entries: SessionDocIdMigrationEntry[] = [];
+  let migratedCount = 0;
+  let deduplicatedCount = 0;
+  let deferredCount = 0;
+  let preservedHistoricalExtendedCount = 0;
+  let failedCount = 0;
+
+  interface GroupedSessionSnaps {
+    sessionId: string;
+    dateKey: string;
+    canonicalDocId: string;
+    canonicalSnap: { id: string; data: Record<string, unknown> } | null;
+    oldSnaps: Array<{ id: string; data: Record<string, unknown> }>;
+  }
+
+  const groupsBySessionId = new Map<string, GroupedSessionSnaps>();
+
+  for (const snap of allLogSnapshots) {
+    const rawSessionId = snap.data.sessionId;
+    if (rawSessionId === undefined || rawSessionId === null) {
+      // True legacy log without sessionId -> untouched
+      continue;
+    }
+
+    const resolved = resolveAnyStoredWorkoutSessionId(rawSessionId);
+    if (!resolved) {
+      // Invalid/corrupt sessionId -> leave untouched
+      continue;
+    }
+
+    if (resolved.format === 'historical_extended') {
+      preservedHistoricalExtendedCount += 1;
+      entries.push({
+        sessionId: resolved.sessionId,
+        oldDocId: snap.id,
+        canonicalDocId: null,
+        status: 'preserved_historical_extended',
+        deletedOldDoc: false,
+        reason:
+          'Historical 65..128 sessionId preserved at original docId without truncation or identity fabrication.',
+      });
+      continue;
+    }
+
+    const dateKey = typeof snap.data.dateKey === 'string' ? snap.data.dateKey : '';
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) {
+      continue;
+    }
+
+    const canonicalDocId = `${dateKey}__sid__${resolved.sessionId}`;
+    let group = groupsBySessionId.get(resolved.sessionId);
+    if (!group) {
+      group = {
+        sessionId: resolved.sessionId,
+        dateKey,
+        canonicalDocId,
+        canonicalSnap: null,
+        oldSnaps: [],
+      };
+      groupsBySessionId.set(resolved.sessionId, group);
+    }
+
+    if (snap.id === canonicalDocId) {
+      group.canonicalSnap = snap;
+    } else if (
+      isPreviousFormatSessionDocId(snap.id, {
+        dateKey,
+        workoutId: String(snap.data.workoutId || ''),
+        sessionId: resolved.sessionId,
+      })
+    ) {
+      group.oldSnaps.push(snap);
+    }
+  }
+
+  for (const group of groupsBySessionId.values()) {
+    if (group.oldSnaps.length === 0) {
+      // Already canonical only -> idempotent no-op
+      continue;
+    }
+
+    const { sessionId, canonicalDocId, oldSnaps } = group;
+
+    try {
+      // Re-read canonical parent directly to avoid acting on stale list state
+      const liveCanonicalParent =
+        (await adapter.getParentDoc(canonicalDocId)) ?? group.canonicalSnap?.data ?? null;
+
+      let canonicalCandidate: (WorkoutLogAuthoritativeCandidate & {
+        docId: string;
+        rawParent: Record<string, unknown>;
+      }) | null = null;
+      const canonicalExists = liveCanonicalParent !== null;
+      const canonicalIsWriting =
+        liveCanonicalParent !== null && isCloudWorkoutLogIncompleteWriting(liveCanonicalParent);
+
+      if (liveCanonicalParent && !canonicalIsWriting) {
+        let canonicalLog: WorkoutLog;
+        if (liveCanonicalParent.detailsMode === 'normalized') {
+          const sub = await adapter.fetchAllChildren(canonicalDocId);
+          canonicalLog = reassembleWorkoutLogFromSubcollections(liveCanonicalParent, {
+            performedExercises: sub.performedExercises.docs.map(d => d.data),
+            sets: sub.sets.docs.map(d => d.data),
+            painEvents: sub.painEvents.docs.map(d => d.data),
+          });
+        } else {
+          canonicalLog = deserializeWorkoutLogFromFirestore(liveCanonicalParent);
+        }
+        canonicalCandidate = {
+          log: canonicalLog,
+          source: 'canonical_cloud',
+          isComplete: true,
+          docId: canonicalDocId,
+          rawParent: liveCanonicalParent,
+        };
+      }
+
+      // Hydrate all complete old-format docs (never reconstruct partial children of `writing` old docs)
+      interface HydratedOldCandidate extends WorkoutLogAuthoritativeCandidate {
+        docId: string;
+        rawParent: Record<string, unknown>;
+        children: WorkoutLogChildCollectionsSnapshot | null;
+      }
+
+      const completeOldCandidates: HydratedOldCandidate[] = [];
+      const incompleteOldSnaps: Array<{ id: string; data: Record<string, unknown> }> = [];
+
+      for (const oldSnap of oldSnaps) {
+        if (isCloudWorkoutLogIncompleteWriting(oldSnap.data)) {
+          incompleteOldSnaps.push(oldSnap);
+          continue;
+        }
+        if (oldSnap.data.detailsMode === 'normalized') {
+          const sub = await adapter.fetchAllChildren(oldSnap.id);
+          const log = reassembleWorkoutLogFromSubcollections(oldSnap.data, {
+            performedExercises: sub.performedExercises.docs.map(d => d.data),
+            sets: sub.sets.docs.map(d => d.data),
+            painEvents: sub.painEvents.docs.map(d => d.data),
+          });
+          completeOldCandidates.push({
+            log,
+            source: 'previous_cloud',
+            isComplete: true,
+            docId: oldSnap.id,
+            rawParent: oldSnap.data,
+            children: sub,
+          });
+        } else {
+          const log = deserializeWorkoutLogFromFirestore(oldSnap.data);
+          completeOldCandidates.push({
+            log,
+            source: 'previous_cloud',
+            isComplete: true,
+            docId: oldSnap.id,
+            rawParent: oldSnap.data,
+            children: null,
+          });
+        }
+      }
+
+      let bestOldCandidate: HydratedOldCandidate | null = null;
+      for (const c of completeOldCandidates) {
+        bestOldCandidate = bestOldCandidate
+          ? chooseAuthoritativeWorkoutLogCandidate(bestOldCandidate, c)
+          : c;
+      }
+
+      const localLog = localBySessionId.get(sessionId) ?? null;
+      const localCandidate: WorkoutLogAuthoritativeCandidate | null = localLog
+        ? { log: localLog, source: 'local', isComplete: true }
+        : null;
+
+      // Subcase A: No complete canonical doc AND no complete old doc
+      if (!canonicalCandidate && !bestOldCandidate) {
+        // Can only recover if a trusted complete local log safely covers the incomplete old/target parent(s)
+        const referenceWritingParent = liveCanonicalParent ?? incompleteOldSnaps[0]?.data ?? null;
+        const canRecoverFromLocal =
+          localCandidate !== null &&
+          referenceWritingParent !== null &&
+          canSafelyRecoverWritingWorkoutLog(
+            localCandidate.log,
+            referenceWritingParent,
+            'local_authoritative'
+          ).allowed;
+
+        if (!canRecoverFromLocal || !localCandidate) {
+          for (const oldSnap of oldSnaps) {
+            deferredCount += 1;
+            entries.push({
+              sessionId,
+              oldDocId: oldSnap.id,
+              canonicalDocId,
+              status: 'deferred_incomplete_source',
+              deletedOldDoc: false,
+              reason:
+                'Old document is incomplete (detailsStatus: writing) and no trusted complete source exists; preserved untouched.',
+            });
+          }
+          continue;
+        }
+
+        const preservedTs = buildPreservedTimestampsFromOldDoc(
+          incompleteOldSnaps[0]?.data || {},
+          null,
+          false
+        );
+        const persistRes = await adapter.persistToDocId({
+          log: localCandidate.log,
+          logId: canonicalDocId,
+          sourceProvenance: 'local_authoritative',
+          preservedTimestamps: preservedTs,
+        });
+
+        if (!persistRes.finalizedComplete) {
+          for (const oldSnap of oldSnaps) {
+            deferredCount += 1;
+            entries.push({
+              sessionId,
+              oldDocId: oldSnap.id,
+              canonicalDocId,
+              status: 'deferred_incomplete_target',
+              deletedOldDoc: false,
+              reason: persistRes.reason || 'Canonical document did not finalize complete.',
+            });
+          }
+          continue;
+        }
+
+        const verification = await verifyCanonicalDocComplete({
+          canonicalDocId,
+          expectedSessionId: sessionId,
+          expectedLog: localCandidate.log,
+          ownerId,
+          adapter,
+        });
+
+        if (!verification.verified || !verification.parentData) {
+          for (const oldSnap of oldSnaps) {
+            deferredCount += 1;
+            entries.push({
+              sessionId,
+              oldDocId: oldSnap.id,
+              canonicalDocId,
+              status: 'deferred_incomplete_target',
+              deletedOldDoc: false,
+              reason: verification.reason,
+            });
+          }
+          continue;
+        }
+
+        finalSnapMap.set(canonicalDocId, { id: canonicalDocId, data: verification.parentData });
+        for (const oldSnap of oldSnaps) {
+          await adapter.deleteDocAndChildren(oldSnap.id);
+          finalSnapMap.delete(oldSnap.id);
+          migratedCount += 1;
+          entries.push({
+            sessionId,
+            oldDocId: oldSnap.id,
+            canonicalDocId,
+            status: canonicalIsWriting ? 'migrated_recovered_writing' : 'migrated_created',
+            deletedOldDoc: true,
+          });
+        }
+        continue;
+      }
+
+      // Subcase B: Canonical doc does NOT exist yet (clean migration from complete old doc, factoring in newer local log)
+      if (!canonicalExists && bestOldCandidate) {
+        let authoritativeLog = bestOldCandidate.log;
+        let sourceProvenance: WorkoutLogSourceProvenance = 'cloud_complete';
+        let preserveOldUpdatedAt = true;
+
+        if (localCandidate) {
+          const winner = chooseAuthoritativeWorkoutLogCandidate(bestOldCandidate, localCandidate);
+          if (winner.source === 'local') {
+            authoritativeLog = localCandidate.log;
+            sourceProvenance = 'local_authoritative';
+            preserveOldUpdatedAt = false;
+          }
+        }
+
+        const preservedTs = buildPreservedTimestampsFromOldDoc(
+          bestOldCandidate.rawParent,
+          preserveOldUpdatedAt ? bestOldCandidate.children : null,
+          preserveOldUpdatedAt
+        );
+
+        const persistRes = await adapter.persistToDocId({
+          log: authoritativeLog,
+          logId: canonicalDocId,
+          sourceProvenance,
+          preservedTimestamps: preservedTs,
+        });
+
+        if (!persistRes.finalizedComplete) {
+          for (const oldSnap of oldSnaps) {
+            deferredCount += 1;
+            entries.push({
+              sessionId,
+              oldDocId: oldSnap.id,
+              canonicalDocId,
+              status: 'deferred_incomplete_target',
+              deletedOldDoc: false,
+              reason: persistRes.reason || 'Migration write did not finalize complete.',
+            });
+          }
+          continue;
+        }
+
+        const verification = await verifyCanonicalDocComplete({
+          canonicalDocId,
+          expectedSessionId: sessionId,
+          expectedLog: authoritativeLog,
+          ownerId,
+          adapter,
+        });
+
+        if (!verification.verified || !verification.parentData) {
+          for (const oldSnap of oldSnaps) {
+            deferredCount += 1;
+            entries.push({
+              sessionId,
+              oldDocId: oldSnap.id,
+              canonicalDocId,
+              status: 'deferred_incomplete_target',
+              deletedOldDoc: false,
+              reason: verification.reason,
+            });
+          }
+          continue;
+        }
+
+        finalSnapMap.set(canonicalDocId, { id: canonicalDocId, data: verification.parentData });
+        for (const oldSnap of oldSnaps) {
+          await adapter.deleteDocAndChildren(oldSnap.id);
+          finalSnapMap.delete(oldSnap.id);
+          migratedCount += 1;
+          entries.push({
+            sessionId,
+            oldDocId: oldSnap.id,
+            canonicalDocId,
+            status: 'migrated_created',
+            deletedOldDoc: true,
+          });
+        }
+        continue;
+      }
+
+      // Subcase C: Canonical doc exists in `detailsStatus: 'writing'` (interrupted migration!)
+      if (canonicalExists && canonicalIsWriting && liveCanonicalParent && bestOldCandidate) {
+        let authoritativeCandidate: WorkoutLogAuthoritativeCandidate = bestOldCandidate;
+        let sourceProvenance: WorkoutLogSourceProvenance = 'cloud_complete';
+
+        if (localCandidate) {
+          const winner = chooseAuthoritativeWorkoutLogCandidate(bestOldCandidate, localCandidate);
+          if (winner.source === 'local') {
+            authoritativeCandidate = localCandidate;
+            sourceProvenance = 'local_authoritative';
+          }
+        }
+
+        // Never delete old doc if canonical `writing` doc cannot be safely recovered & verified complete
+        const persistRes = await adapter.persistToDocId({
+          log: authoritativeCandidate.log,
+          logId: canonicalDocId,
+          sourceProvenance,
+        });
+
+        if (!persistRes.finalizedComplete) {
+          for (const oldSnap of oldSnaps) {
+            deferredCount += 1;
+            entries.push({
+              sessionId,
+              oldDocId: oldSnap.id,
+              canonicalDocId,
+              status: 'deferred_incomplete_target',
+              deletedOldDoc: false,
+              reason:
+                persistRes.reason ||
+                'Canonical target document remained incomplete (detailsStatus: writing); old document preserved.',
+            });
+          }
+          continue;
+        }
+
+        const verification = await verifyCanonicalDocComplete({
+          canonicalDocId,
+          expectedSessionId: sessionId,
+          expectedLog: authoritativeCandidate.log,
+          ownerId,
+          adapter,
+        });
+
+        if (!verification.verified || !verification.parentData) {
+          for (const oldSnap of oldSnaps) {
+            deferredCount += 1;
+            entries.push({
+              sessionId,
+              oldDocId: oldSnap.id,
+              canonicalDocId,
+              status: 'deferred_incomplete_target',
+              deletedOldDoc: false,
+              reason: verification.reason,
+            });
+          }
+          continue;
+        }
+
+        finalSnapMap.set(canonicalDocId, { id: canonicalDocId, data: verification.parentData });
+        for (const oldSnap of oldSnaps) {
+          await adapter.deleteDocAndChildren(oldSnap.id);
+          finalSnapMap.delete(oldSnap.id);
+          migratedCount += 1;
+          entries.push({
+            sessionId,
+            oldDocId: oldSnap.id,
+            canonicalDocId,
+            status: 'migrated_recovered_writing',
+            deletedOldDoc: true,
+          });
+        }
+        continue;
+      }
+
+      // Subcase D: Canonical doc exists and is COMPLETE (both canonical and old doc coexist)
+      if (canonicalCandidate) {
+        let authoritativeCandidate: WorkoutLogAuthoritativeCandidate = canonicalCandidate;
+        if (bestOldCandidate) {
+          authoritativeCandidate = chooseAuthoritativeWorkoutLogCandidate(
+            authoritativeCandidate,
+            bestOldCandidate
+          );
+        }
+        if (localCandidate) {
+          authoritativeCandidate = chooseAuthoritativeWorkoutLogCandidate(
+            authoritativeCandidate,
+            localCandidate
+          );
+        }
+
+        const canonicalNeedsUpdate =
+          authoritativeCandidate.source !== 'canonical_cloud' ||
+          canonicalCandidate.rawParent.detailsMode !== 'normalized' ||
+          canonicalCandidate.rawParent.detailsStatus !== 'complete';
+
+        let finalExpectedLog = canonicalCandidate.log;
+        let migrationStatus: SessionDocIdMigrationStatus = 'deduplicated_kept_canonical';
+
+        if (canonicalNeedsUpdate) {
+          const persistRes = await adapter.persistToDocId({
+            log: authoritativeCandidate.log,
+            logId: canonicalDocId,
+            sourceProvenance:
+              authoritativeCandidate.source === 'local' ? 'local_authoritative' : 'cloud_complete',
+          });
+          if (!persistRes.finalizedComplete) {
+            for (const oldSnap of oldSnaps) {
+              deferredCount += 1;
+              entries.push({
+                sessionId,
+                oldDocId: oldSnap.id,
+                canonicalDocId,
+                status: 'deferred_incomplete_target',
+                deletedOldDoc: false,
+                reason: persistRes.reason || 'Failed to merge authoritative data into canonical doc.',
+              });
+            }
+            continue;
+          }
+          finalExpectedLog = authoritativeCandidate.log;
+          migrationStatus = 'migrated_merged_into_canonical';
+        }
+
+        const verification = await verifyCanonicalDocComplete({
+          canonicalDocId,
+          expectedSessionId: sessionId,
+          expectedLog: finalExpectedLog,
+          ownerId,
+          adapter,
+        });
+
+        if (!verification.verified || !verification.parentData) {
+          for (const oldSnap of oldSnaps) {
+            deferredCount += 1;
+            entries.push({
+              sessionId,
+              oldDocId: oldSnap.id,
+              canonicalDocId,
+              status: 'deferred_incomplete_target',
+              deletedOldDoc: false,
+              reason: verification.reason,
+            });
+          }
+          continue;
+        }
+
+        finalSnapMap.set(canonicalDocId, { id: canonicalDocId, data: verification.parentData });
+        for (const oldSnap of oldSnaps) {
+          await adapter.deleteDocAndChildren(oldSnap.id);
+          finalSnapMap.delete(oldSnap.id);
+          if (migrationStatus === 'deduplicated_kept_canonical') {
+            deduplicatedCount += 1;
+          } else {
+            migratedCount += 1;
+          }
+          entries.push({
+            sessionId,
+            oldDocId: oldSnap.id,
+            canonicalDocId,
+            status: migrationStatus,
+            deletedOldDoc: true,
+          });
+        }
+      }
+    } catch (err) {
+      // On ANY error, old docs MUST remain untouched (zero data loss)
+      const message = err instanceof Error ? err.message : String(err);
+      for (const oldSnap of oldSnaps) {
+        failedCount += 1;
+        entries.push({
+          sessionId,
+          oldDocId: oldSnap.id,
+          canonicalDocId,
+          status: 'failed',
+          deletedOldDoc: false,
+          reason: message,
+        });
+      }
+    }
+  }
+
+  return {
+    migratedCount,
+    deduplicatedCount,
+    deferredCount,
+    preservedHistoricalExtendedCount,
+    failedCount,
+    entries,
+    finalLogSnapshots: Array.from(finalSnapMap.values()),
+  };
+}
+
+export interface WorkoutLogDeletionAdapter {
+  getParentDoc: (docId: string) => Promise<Record<string, unknown> | null>;
+  listAllParentDocs: () => Promise<Array<{ id: string; data: Record<string, unknown> }>>;
+  deleteDocAndChildren: (docId: string) => Promise<{ deletedChildCount: number; deletedParent: boolean }>;
+}
+
+export interface DeleteWorkoutLogResult {
+  deletedDocIds: string[];
+  deletedChildCount: number;
+}
+
+/**
+ * Safely deletes a WorkoutLog (canonical, unmigrated previous-format, historical 65..128, or legacy)
+ * along with all of its child subcollections (child-first, parent-last).
+ *
+ * Isolation guarantee:
+ * - When `log` has a `sessionId` (canonical 1..64 or historical 65..128), ONLY cloud documents whose
+ *   stored `sessionId` strictly matches `log.sessionId` are deleted (never matches merely by
+ *   `dateKey + workoutId` when multiple sessions exist on the same day).
+ * - When `log` is a legacy log without `sessionId`, ONLY its exact legacy docId is targeted and
+ *   any document that carries a `sessionId` is refused.
+ */
+export async function deleteWorkoutLogWithAdapter(params: {
+  log: WorkoutLog;
+  adapter: WorkoutLogDeletionAdapter;
+}): Promise<DeleteWorkoutLogResult> {
+  const { log, adapter } = params;
+  const resolved = resolveAnyStoredWorkoutSessionId(log.sessionId);
+  const matchedDocIds = new Set<string>();
+
+  if (resolved) {
+    const candidateDocIds = new Set<string>();
+    candidateDocIds.add(makeSafeLogDocId(log));
+    const previousDocId = makePreviousSessionLogDocId(log);
+    if (previousDocId) {
+      candidateDocIds.add(previousDocId);
+    }
+
+    for (const candidateId of candidateDocIds) {
+      const parentData = await adapter.getParentDoc(candidateId);
+      if (parentData && parentData.sessionId === resolved.sessionId) {
+        matchedDocIds.add(candidateId);
+      }
+    }
+
+    // Fallback scan if unmigrated doc lives under a different workoutId-derived docId
+    if (matchedDocIds.size === 0) {
+      const allParents = await adapter.listAllParentDocs();
+      for (const snap of allParents) {
+        if (snap.data.sessionId === resolved.sessionId) {
+          matchedDocIds.add(snap.id);
+        }
+      }
+    }
+  } else {
+    // Legacy log without sessionId: target strictly `${dateKey}__${cleanWorkout}` and refuse
+    // to delete any document that belongs to a session-bound log.
+    const legacyDocId = makeSafeLogDocId(log);
+    const parentData = await adapter.getParentDoc(legacyDocId);
+    if (!parentData || !resolveAnyStoredWorkoutSessionId(parentData.sessionId)) {
+      matchedDocIds.add(legacyDocId);
+    }
+  }
+
+  const deletedDocIds: string[] = [];
+  let deletedChildCount = 0;
+
+  for (const docId of matchedDocIds) {
+    const res = await adapter.deleteDocAndChildren(docId);
+    deletedDocIds.push(docId);
+    deletedChildCount += res.deletedChildCount;
+  }
+
+  return {
+    deletedDocIds,
+    deletedChildCount,
   };
 }
 

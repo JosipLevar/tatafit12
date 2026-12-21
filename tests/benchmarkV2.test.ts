@@ -74,17 +74,27 @@ import {
   deserializeWorkoutLogFromFirestore,
   generateWorkoutSessionId,
   getCanonicalWorkoutLogIdentity,
+  isPreviousFormatSessionDocId,
+  makePreviousSessionLogDocId,
   makeSafeLogDocId,
+  MAX_HISTORICAL_WORKOUT_SESSION_ID_LENGTH,
   MAX_WORKOUT_SESSION_ID_LENGTH,
   MIN_WORKOUT_SESSION_ID_LENGTH,
+  parseHistoricalWorkoutSessionId,
+  resolveAnyStoredWorkoutSessionId,
   sanitizeWorkoutLogForFirestore,
   sanitizeWorkoutSessionId,
 } from '../src/utils/workoutLogSanitizer';
 import {
   buildNormalizedWorkoutLogBundle,
+  deleteWorkoutLogWithAdapter,
   getWorkoutLogKey,
+  hydrateWorkoutLogSnapshotsWithAdapter,
+  migratePreviousSessionWorkoutLogsWithAdapter,
   persistWorkoutLogWithAdapter,
   reassembleWorkoutLogFromSubcollections,
+  WorkoutLogDeletionAdapter,
+  WorkoutLogMigrationAdapter,
   WorkoutLogPersistenceAdapter,
 } from '../src/utils/normalizedFirestoreCodec';
 import {
@@ -97,6 +107,7 @@ import {
   loadWorkoutLogs,
   saveProgression,
   saveWorkoutLog,
+  syncUserDataWithServer,
   TodayState,
 } from '../src/utils/storage';
 import { shouldUsePerSetTracker } from '../src/utils/workoutExecution';
@@ -4339,6 +4350,1179 @@ describe('Benchmark 2.0 – O. sessionId duljina (1..64), injektivnost Firestore
     assert.equal(bpSessionId.pattern, '^[a-zA-Z0-9_\\-]+$');
   });
 });
+
+// ============================================================================
+// Block P: Migracija prethodnog Firestore sessionId formata (`__${workout}__${sid}` -> `__sid__${sid}`)
+// ============================================================================
+describe('Benchmark 2.0 – P. Migracija prethodnog Firestore sessionId formata, idempotentnost, brisanje i povijesni 65..128 ID-jevi', () => {
+  interface MockTimestamp {
+    seconds: number;
+    nanoseconds: number;
+    toMillis: () => number;
+  }
+
+  function makeMockTimestamp(iso: string): MockTimestamp {
+    const ms = Date.parse(iso);
+    return {
+      seconds: Math.floor(ms / 1000),
+      nanoseconds: (ms % 1000) * 1_000_000,
+      toMillis: () => ms,
+    };
+  }
+
+  interface StoredDocEntry {
+    parent: Record<string, unknown>;
+    performedExercises: Map<string, Record<string, unknown>>;
+    sets: Map<string, Record<string, unknown>>;
+    painEvents: Map<string, Record<string, unknown>>;
+  }
+
+  interface StoreOpRecord {
+    op:
+      | 'write_parent_atomic'
+      | 'write_parent_create'
+      | 'write_parent_update'
+      | 'finalize_complete'
+      | 'write_child_batch'
+      | 'delete_child_batch'
+      | 'verify_read_parent'
+      | 'verify_read_children'
+      | 'delete_child'
+      | 'delete_parent';
+    docId: string;
+    detail?: string;
+  }
+
+  function createInMemoryWorkoutLogsStore(ownerId = 'uid_mig') {
+    const docs = new Map<string, StoredDocEntry>();
+    const ops: StoreOpRecord[] = [];
+    let nowIso = '2026-12-20T12:00:00.000Z';
+
+    const faultHooks: {
+      failCanonicalWrite?: boolean;
+      leaveCanonicalWritingAfterCreate?: boolean;
+      failOnDeleteDocId?: string | null;
+      dropChildOnVerifyForDocId?: string | null;
+    } = {};
+
+    const seedFromLog = (
+      log: WorkoutLog,
+      docId: string,
+      opts?: {
+        createdAtIso?: string;
+        updatedAtIso?: string;
+        detailsStatus?: 'complete' | 'writing';
+        preserveHistoricalSessionId?: boolean;
+      }
+    ) => {
+      const createdAt = makeMockTimestamp(opts?.createdAtIso ?? '2026-12-10T09:00:00.000Z');
+      const updatedAt = makeMockTimestamp(opts?.updatedAtIso ?? opts?.createdAtIso ?? '2026-12-10T09:00:00.000Z');
+      const bundle = buildNormalizedWorkoutLogBundle(log, ownerId, docId);
+      const parent: Record<string, unknown> = {
+        ...bundle.parentDoc,
+        ...(opts?.preserveHistoricalSessionId && log.sessionId ? { sessionId: log.sessionId } : {}),
+        detailsStatus: opts?.detailsStatus ?? 'complete',
+        createdAt,
+        updatedAt,
+      };
+      const peMap = new Map<string, Record<string, unknown>>();
+      const setMap = new Map<string, Record<string, unknown>>();
+      const painMap = new Map<string, Record<string, unknown>>();
+
+      for (const pe of bundle.performedExercises) {
+        peMap.set(pe.docId, { ...pe.data, createdAt, updatedAt });
+      }
+      for (const s of bundle.sets) {
+        setMap.set(s.docId, { ...s.data, createdAt, updatedAt });
+      }
+      for (const p of bundle.painEvents) {
+        painMap.set(p.docId, { ...p.data, createdAt, updatedAt });
+      }
+      docs.set(docId, {
+        parent,
+        performedExercises: peMap,
+        sets: setMap,
+        painEvents: painMap,
+      });
+    };
+
+    const listParentSnapshots = () =>
+      Array.from(docs.entries())
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([id, entry]) => ({ id, data: { ...entry.parent } }));
+
+    const makePersistenceAdapter = (logId: string): WorkoutLogPersistenceAdapter => ({
+      getExistingParent: async () => {
+        const entry = docs.get(logId);
+        return entry ? { ...entry.parent } : null;
+      },
+      createAtomicSingleBatch: async (parentPayload, childOps) => {
+        if (faultHooks.failCanonicalWrite) {
+          throw new Error('INJECTED_CANONICAL_WRITE_FAILURE');
+        }
+        ops.push({ op: 'write_parent_atomic', docId: logId });
+        const peMap = new Map<string, Record<string, unknown>>();
+        const setMap = new Map<string, Record<string, unknown>>();
+        const painMap = new Map<string, Record<string, unknown>>();
+        for (const op of childOps) {
+          if (op.subcollection === 'performedExercises') peMap.set(op.docId, { ...op.payload });
+          if (op.subcollection === 'sets') setMap.set(op.docId, { ...op.payload });
+          if (op.subcollection === 'painEvents') painMap.set(op.docId, { ...op.payload });
+        }
+        const effectiveParent = faultHooks.leaveCanonicalWritingAfterCreate
+          ? { ...parentPayload, detailsStatus: 'writing' }
+          : { ...parentPayload };
+        docs.set(logId, {
+          parent: effectiveParent,
+          performedExercises: peMap,
+          sets: setMap,
+          painEvents: painMap,
+        });
+        if (faultHooks.leaveCanonicalWritingAfterCreate) {
+          throw new Error('INJECTED_INTERRUPTION_LEAVING_WRITING');
+        }
+      },
+      createParentDoc: async parentPayload => {
+        if (faultHooks.failCanonicalWrite) {
+          throw new Error('INJECTED_CANONICAL_WRITE_FAILURE');
+        }
+        ops.push({ op: 'write_parent_create', docId: logId });
+        docs.set(logId, {
+          parent: { ...parentPayload },
+          performedExercises: new Map(),
+          sets: new Map(),
+          painEvents: new Map(),
+        });
+      },
+      finalizeParentComplete: async () => {
+        ops.push({ op: 'finalize_complete', docId: logId });
+        const entry = docs.get(logId);
+        if (entry) {
+          entry.parent = { ...entry.parent, detailsStatus: 'complete', updatedAt: makeMockTimestamp(nowIso) };
+        }
+      },
+      updateParentDoc: async parentPayload => {
+        if (faultHooks.failCanonicalWrite) {
+          throw new Error('INJECTED_CANONICAL_UPDATE_FAILURE');
+        }
+        ops.push({ op: 'write_parent_update', docId: logId });
+        const existing = docs.get(logId);
+        const createdAt = existing?.parent.createdAt ?? makeMockTimestamp(nowIso);
+        if (existing) {
+          existing.parent = { ...parentPayload, createdAt };
+        } else {
+          docs.set(logId, {
+            parent: { ...parentPayload, createdAt },
+            performedExercises: new Map(),
+            sets: new Map(),
+            painEvents: new Map(),
+          });
+        }
+      },
+      fetchAllExistingChildren: async () => {
+        const entry = docs.get(logId);
+        return {
+          performedExercises: {
+            docs: entry ? Array.from(entry.performedExercises.entries()).map(([id, data]) => ({ id, data })) : [],
+            complete: true,
+          },
+          sets: {
+            docs: entry ? Array.from(entry.sets.entries()).map(([id, data]) => ({ id, data })) : [],
+            complete: true,
+          },
+          painEvents: {
+            docs: entry ? Array.from(entry.painEvents.entries()).map(([id, data]) => ({ id, data })) : [],
+            complete: true,
+          },
+        };
+      },
+      commitChildUpsertBatches: async batches => {
+        const total = batches.reduce((acc, b) => acc + b.length, 0);
+        ops.push({ op: 'write_child_batch', docId: logId, detail: `count=${total}` });
+        const entry = docs.get(logId);
+        if (!entry) return;
+        for (const batch of batches) {
+          for (const op of batch) {
+            if (op.subcollection === 'performedExercises') entry.performedExercises.set(op.docId, { ...op.payload });
+            if (op.subcollection === 'sets') entry.sets.set(op.docId, { ...op.payload });
+            if (op.subcollection === 'painEvents') entry.painEvents.set(op.docId, { ...op.payload });
+          }
+        }
+      },
+      commitChildDeleteBatches: async batches => {
+        const total = batches.reduce((acc, b) => acc + b.length, 0);
+        ops.push({ op: 'delete_child_batch', docId: logId, detail: `count=${total}` });
+        const entry = docs.get(logId);
+        if (!entry) return;
+        for (const batch of batches) {
+          for (const op of batch) {
+            if (op.subcollection === 'performedExercises') entry.performedExercises.delete(op.docId);
+            if (op.subcollection === 'sets') entry.sets.delete(op.docId);
+            if (op.subcollection === 'painEvents') entry.painEvents.delete(op.docId);
+          }
+        }
+      },
+      createServerTimestamp: () => makeMockTimestamp(nowIso),
+    });
+
+    const deleteDocAndChildren = async (docId: string) => {
+      if (faultHooks.failOnDeleteDocId === docId) {
+        throw new Error(`INJECTED_DELETE_FAILURE:${docId}`);
+      }
+      const entry = docs.get(docId);
+      if (!entry) {
+        return { deletedChildCount: 0, deletedParent: false };
+      }
+      let deletedChildCount = 0;
+      for (const peId of Array.from(entry.performedExercises.keys())) {
+        entry.performedExercises.delete(peId);
+        deletedChildCount += 1;
+        ops.push({ op: 'delete_child', docId, detail: `performedExercises/${peId}` });
+      }
+      for (const sId of Array.from(entry.sets.keys())) {
+        entry.sets.delete(sId);
+        deletedChildCount += 1;
+        ops.push({ op: 'delete_child', docId, detail: `sets/${sId}` });
+      }
+      for (const pId of Array.from(entry.painEvents.keys())) {
+        entry.painEvents.delete(pId);
+        deletedChildCount += 1;
+        ops.push({ op: 'delete_child', docId, detail: `painEvents/${pId}` });
+      }
+      docs.delete(docId);
+      ops.push({ op: 'delete_parent', docId });
+      return { deletedChildCount, deletedParent: true };
+    };
+
+    const migrationAdapter: WorkoutLogMigrationAdapter = {
+      getParentDoc: async docId => {
+        ops.push({ op: 'verify_read_parent', docId });
+        const entry = docs.get(docId);
+        return entry ? { ...entry.parent } : null;
+      },
+      fetchAllChildren: async docId => {
+        ops.push({ op: 'verify_read_children', docId });
+        const entry = docs.get(docId);
+        const setsList = entry ? Array.from(entry.sets.entries()).map(([id, data]) => ({ id, data })) : [];
+        const adjustedSets =
+          faultHooks.dropChildOnVerifyForDocId === docId ? setsList.slice(0, Math.max(0, setsList.length - 1)) : setsList;
+        return {
+          performedExercises: {
+            docs: entry ? Array.from(entry.performedExercises.entries()).map(([id, data]) => ({ id, data })) : [],
+            complete: true,
+          },
+          sets: {
+            docs: adjustedSets,
+            complete: true,
+          },
+          painEvents: {
+            docs: entry ? Array.from(entry.painEvents.entries()).map(([id, data]) => ({ id, data })) : [],
+            complete: true,
+          },
+        };
+      },
+      persistToDocId: async ({ log, logId, sourceProvenance, preservedTimestamps }) =>
+        persistWorkoutLogWithAdapter({
+          log,
+          ownerId,
+          logId,
+          adapter: makePersistenceAdapter(logId),
+          sourceProvenance,
+          preservedTimestamps,
+        }),
+      deleteDocAndChildren,
+    };
+
+    const deletionAdapter: WorkoutLogDeletionAdapter = {
+      getParentDoc: async docId => {
+        const entry = docs.get(docId);
+        return entry ? { ...entry.parent } : null;
+      },
+      listAllParentDocs: async () => listParentSnapshots(),
+      deleteDocAndChildren,
+    };
+
+    return {
+      docs,
+      ops,
+      faultHooks,
+      setNowIso: (iso: string) => {
+        nowIso = iso;
+      },
+      seedFromLog,
+      listParentSnapshots,
+      migrationAdapter,
+      deletionAdapter,
+    };
+  }
+
+  function makeRichChallengeLog(overrides: Partial<WorkoutLog> = {}): WorkoutLog {
+    return {
+      sessionId: 'sess_20261218_alpha01',
+      dateKey: '2026-12-18',
+      workoutId: 'workout_challenge',
+      title: 'Dnevni Izazov',
+      type: 'challenge',
+      status: 'completed',
+      completedAt: '2026-12-18T17:15:00.000Z',
+      durationMinutes: 14,
+      painRating: 1,
+      difficultyFeedback: 'just_right',
+      userNotes: 'Čiste serije kroz dan',
+      completedExerciseIds: ['chal_pushups', 'chal_wt'],
+      challengeRepsCompleted: 15,
+      modeUsed: 'standard',
+      rpe: 6,
+      metrics: {
+        volumeVsPlan: 'as_planned',
+        actualDurationSec: 840,
+      },
+      schemaVersion: 2,
+      performedExercises: [
+        {
+          exerciseId: 'chal_pushups',
+          name: 'Standardni sklekovi na podu kroz dan',
+          status: 'completed',
+          plannedSets: 5,
+          completedSets: 5,
+          actualCount: 15,
+          rpe: 6,
+          executionQuality: 'clean',
+          variantSignature: PUSHUP_VARIANT_SIGNATURE_STANDARD_FLOOR,
+          sets: [1, 2, 3, 4, 5].map(setNumber => ({
+            setNumber,
+            status: 'completed' as const,
+            reps: 3,
+            rir: 4,
+            load: { type: 'bodyweight' as const, label: STANDARD_FLOOR_LOAD_LABEL },
+          })),
+          painEvents: [
+            {
+              location: 'shoulder',
+              side: 'left',
+              intensity: 2,
+              onset: 'during_exercise',
+              setNumber: 3,
+              note: 'Blaga zategnutost ramena',
+            },
+          ],
+        },
+        {
+          exerciseId: 'chal_wt',
+          name: 'W-T aktivacija lopatica',
+          status: 'completed',
+          plannedSets: 5,
+          completedSets: 5,
+          actualCount: 50,
+          executionQuality: 'clean',
+          sets: [1, 2, 3, 4, 5].map(setNumber => ({
+            setNumber,
+            status: 'completed' as const,
+            reps: 10,
+            rir: 5,
+          })),
+        },
+      ],
+      ...overrides,
+    };
+  }
+
+  it('1–2. stari format (__workout__sessionId) migrira u kanonski __sid__ format, čuva parent polja, timestampove i sve 3 child podkolekcije, uz strogi redoslijed write -> verify -> delete_child -> delete_parent', async () => {
+    const store = createInMemoryWorkoutLogsStore('uid_p1');
+    const log = makeRichChallengeLog({ sessionId: 'sess_20261218_old_to_new' });
+    const oldDocId = makePreviousSessionLogDocId(log)!;
+    const canonicalDocId = makeSafeLogDocId(log);
+
+    assert.equal(oldDocId, '2026-12-18__workout_challenge__sess_20261218_old_to_new');
+    assert.equal(canonicalDocId, '2026-12-18__sid__sess_20261218_old_to_new');
+    assert.equal(isPreviousFormatSessionDocId(oldDocId, log), true);
+    assert.equal(isPreviousFormatSessionDocId(canonicalDocId, log), false);
+
+    store.seedFromLog(log, oldDocId, {
+      createdAtIso: '2026-12-18T17:15:10.000Z',
+      updatedAtIso: '2026-12-18T17:20:00.000Z',
+    });
+
+    const report = await migratePreviousSessionWorkoutLogsWithAdapter({
+      ownerId: 'uid_p1',
+      allLogSnapshots: store.listParentSnapshots(),
+      localLogs: [],
+      adapter: store.migrationAdapter,
+    });
+
+    assert.equal(report.migratedCount, 1);
+    assert.equal(report.failedCount, 0);
+    assert.equal(report.deferredCount, 0);
+    assert.equal(report.entries[0].status, 'migrated_created');
+    assert.equal(report.entries[0].deletedOldDoc, true);
+
+    // Stari dokument više ne postoji; postoji isključivo kanonski dokument
+    assert.equal(store.docs.has(oldDocId), false);
+    assert.equal(store.docs.has(canonicalDocId), true);
+    assert.equal(report.finalLogSnapshots.length, 1);
+    assert.equal(report.finalLogSnapshots[0].id, canonicalDocId);
+
+    const canonicalEntry = store.docs.get(canonicalDocId)!;
+    assert.equal(canonicalEntry.parent.sessionId, log.sessionId);
+    assert.equal(canonicalEntry.parent.completedAt, log.completedAt);
+    assert.equal(canonicalEntry.parent.durationMinutes, 14);
+    assert.equal(canonicalEntry.parent.userNotes, 'Čiste serije kroz dan');
+    assert.equal(canonicalEntry.parent.challengeRepsCompleted, 15);
+    assert.equal(canonicalEntry.parent.rpe, 6);
+    assert.equal(canonicalEntry.parent.detailsMode, 'normalized');
+    assert.equal(canonicalEntry.parent.detailsStatus, 'complete');
+    assert.equal(
+      (canonicalEntry.parent.createdAt as MockTimestamp).toMillis(),
+      Date.parse('2026-12-18T17:15:10.000Z')
+    );
+    assert.equal(
+      (canonicalEntry.parent.updatedAt as MockTimestamp).toMillis(),
+      Date.parse('2026-12-18T17:20:00.000Z')
+    );
+
+    // Sve 3 child podkolekcije očuvane i vezane uz canonicalDocId
+    assert.equal(canonicalEntry.performedExercises.size, 2);
+    assert.equal(canonicalEntry.sets.size, 10);
+    assert.equal(canonicalEntry.painEvents.size, 1);
+    for (const child of [
+      ...canonicalEntry.performedExercises.values(),
+      ...canonicalEntry.sets.values(),
+      ...canonicalEntry.painEvents.values(),
+    ]) {
+      assert.equal(child.logId, canonicalDocId);
+    }
+
+    // Reassembly vraća identične podatke uključujući variantSignature, RIR i painEvents
+    const reassembled = reassembleWorkoutLogFromSubcollections(canonicalEntry.parent, {
+      performedExercises: Array.from(canonicalEntry.performedExercises.values()),
+      sets: Array.from(canonicalEntry.sets.values()),
+      painEvents: Array.from(canonicalEntry.painEvents.values()),
+    });
+    assert.equal(reassembled.sessionId, log.sessionId);
+    assert.equal(reassembled.performedExercises?.length, 2);
+    assert.equal(
+      reassembled.performedExercises?.[0].variantSignature,
+      PUSHUP_VARIANT_SIGNATURE_STANDARD_FLOOR
+    );
+    assert.equal(reassembled.performedExercises?.[0].sets?.length, 5);
+    assert.equal(reassembled.performedExercises?.[0].sets?.[0].rir, 4);
+    assert.equal(reassembled.performedExercises?.[0].painEvents?.length, 1);
+    assert.equal(reassembled.performedExercises?.[0].painEvents?.[0].location, 'shoulder');
+
+    // Provjera strogog poretka operacija: write canonical -> verify canonical -> delete old children -> delete old parent
+    const writeIdx = store.ops.findIndex(
+      o => o.op === 'write_parent_atomic' && o.docId === canonicalDocId
+    );
+    const verifyParentIdx = store.ops.findIndex(
+      (o, i) => i > writeIdx && o.op === 'verify_read_parent' && o.docId === canonicalDocId
+    );
+    const verifyChildrenIdx = store.ops.findIndex(
+      (o, i) => i > verifyParentIdx && o.op === 'verify_read_children' && o.docId === canonicalDocId
+    );
+    const firstDeleteChildIdx = store.ops.findIndex(
+      o => o.op === 'delete_child' && o.docId === oldDocId
+    );
+    const lastDeleteChildIdx = store.ops.reduce(
+      (acc, o, i) => (o.op === 'delete_child' && o.docId === oldDocId ? i : acc),
+      -1
+    );
+    const deleteParentIdx = store.ops.findIndex(
+      o => o.op === 'delete_parent' && o.docId === oldDocId
+    );
+
+    assert.ok(writeIdx >= 0, 'Canonical write mora biti zabilježen');
+    assert.ok(verifyParentIdx > writeIdx, 'Verifikacija kanonskog parenta mora ići nakon upisa');
+    assert.ok(
+      verifyChildrenIdx > verifyParentIdx,
+      'Verifikacija child podkolekcija mora ići prije brisanja'
+    );
+    assert.ok(
+      firstDeleteChildIdx > verifyChildrenIdx,
+      'Brisanje starih child dokumenata smije krenuti tek nakon potpune verifikacije'
+    );
+    assert.ok(
+      deleteParentIdx > lastDeleteChildIdx,
+      'Brisanje starog parenta mora biti zadnje (nakon svih child dokumenata)'
+    );
+  });
+
+  it('3. prekinuta migracija (A: canonical ostane u writing; B: greška pri brisanju starog) čuva stari dokument i čisto se dovršava na sljedećem pokretanju', async () => {
+    // Scenarij 3A: Prekid usred upisa ostavlja canonical u detailsStatus='writing'
+    const storeA = createInMemoryWorkoutLogsStore('uid_p3a');
+    const logA = makeRichChallengeLog({ sessionId: 'sess_20261218_interrupt_a' });
+    const oldDocIdA = makePreviousSessionLogDocId(logA)!;
+    const canonicalDocIdA = makeSafeLogDocId(logA);
+    storeA.seedFromLog(logA, oldDocIdA);
+
+    storeA.faultHooks.leaveCanonicalWritingAfterCreate = true;
+    const runA1 = await migratePreviousSessionWorkoutLogsWithAdapter({
+      ownerId: 'uid_p3a',
+      allLogSnapshots: storeA.listParentSnapshots(),
+      localLogs: [],
+      adapter: storeA.migrationAdapter,
+    });
+
+    assert.equal(runA1.failedCount, 1);
+    assert.equal(runA1.entries[0].deletedOldDoc, false);
+    assert.equal(storeA.docs.has(oldDocIdA), true, 'Stari doc MORA ostati netaknut pri prekidu');
+    assert.equal(storeA.docs.get(canonicalDocIdA)?.parent.detailsStatus, 'writing');
+
+    // Drugo pokretanje nakon oporavka mreže: obnavlja canonical -> complete, verificira i briše stari
+    storeA.faultHooks.leaveCanonicalWritingAfterCreate = false;
+    const runA2 = await migratePreviousSessionWorkoutLogsWithAdapter({
+      ownerId: 'uid_p3a',
+      allLogSnapshots: storeA.listParentSnapshots(),
+      localLogs: [],
+      adapter: storeA.migrationAdapter,
+    });
+
+    assert.equal(runA2.migratedCount, 1);
+    assert.equal(runA2.failedCount, 0);
+    assert.equal(runA2.entries[0].status, 'migrated_recovered_writing');
+    assert.equal(runA2.entries[0].deletedOldDoc, true);
+    assert.equal(storeA.docs.has(oldDocIdA), false);
+    assert.equal(storeA.docs.get(canonicalDocIdA)?.parent.detailsStatus, 'complete');
+    assert.equal(storeA.docs.get(canonicalDocIdA)?.sets.size, 10);
+
+    // Scenarij 3B: Canonical je uspješno upisan i verificiran, ali brisanje starog doca padne
+    const storeB = createInMemoryWorkoutLogsStore('uid_p3b');
+    const logB = makeRichChallengeLog({ sessionId: 'sess_20261218_interrupt_b' });
+    const oldDocIdB = makePreviousSessionLogDocId(logB)!;
+    const canonicalDocIdB = makeSafeLogDocId(logB);
+    storeB.seedFromLog(logB, oldDocIdB);
+
+    storeB.faultHooks.failOnDeleteDocId = oldDocIdB;
+    const runB1 = await migratePreviousSessionWorkoutLogsWithAdapter({
+      ownerId: 'uid_p3b',
+      allLogSnapshots: storeB.listParentSnapshots(),
+      localLogs: [],
+      adapter: storeB.migrationAdapter,
+    });
+    assert.equal(runB1.failedCount, 1);
+    assert.equal(storeB.docs.has(canonicalDocIdB), true);
+    assert.equal(storeB.docs.get(canonicalDocIdB)?.parent.detailsStatus, 'complete');
+    assert.equal(storeB.docs.has(oldDocIdB), true);
+
+    // Drugo pokretanje dovršava deduplikaciju bez nepotrebnog ponovnog pisanja canonical doca
+    storeB.faultHooks.failOnDeleteDocId = null;
+    storeB.ops.length = 0;
+    const runB2 = await migratePreviousSessionWorkoutLogsWithAdapter({
+      ownerId: 'uid_p3b',
+      allLogSnapshots: storeB.listParentSnapshots(),
+      localLogs: [],
+      adapter: storeB.migrationAdapter,
+    });
+    assert.equal(runB2.deduplicatedCount, 1);
+    assert.equal(runB2.entries[0].status, 'deduplicated_kept_canonical');
+    assert.equal(runB2.entries[0].deletedOldDoc, true);
+    assert.equal(storeB.docs.has(oldDocIdB), false);
+    assert.equal(storeB.docs.has(canonicalDocIdB), true);
+    assert.equal(
+      storeB.ops.some(o => o.op === 'write_parent_update' || o.op === 'write_parent_atomic'),
+      false,
+      'Već kompletan kanonski doc ne smije se nepotrebno prepisivati'
+    );
+  });
+
+  it('4. idempotentnost: drugo pokretanje migracije nad već migriranim podacima ne radi nikakve upise ni brisanja', async () => {
+    const store = createInMemoryWorkoutLogsStore('uid_p4');
+    const log = makeRichChallengeLog({ sessionId: 'sess_20261218_idempotent' });
+    const oldDocId = makePreviousSessionLogDocId(log)!;
+    store.seedFromLog(log, oldDocId);
+
+    const first = await migratePreviousSessionWorkoutLogsWithAdapter({
+      ownerId: 'uid_p4',
+      allLogSnapshots: store.listParentSnapshots(),
+      localLogs: [],
+      adapter: store.migrationAdapter,
+    });
+    assert.equal(first.migratedCount, 1);
+
+    store.ops.length = 0;
+    const second = await migratePreviousSessionWorkoutLogsWithAdapter({
+      ownerId: 'uid_p4',
+      allLogSnapshots: store.listParentSnapshots(),
+      localLogs: [],
+      adapter: store.migrationAdapter,
+    });
+
+    assert.equal(second.migratedCount, 0);
+    assert.equal(second.deduplicatedCount, 0);
+    assert.equal(second.deferredCount, 0);
+    assert.equal(second.failedCount, 0);
+    assert.equal(second.entries.length, 0);
+    assert.equal(store.ops.length, 0, 'Drugi prolaz mora biti čisti no-op (0 upisa, 0 brisanja)');
+    assert.equal(store.docs.size, 1);
+  });
+
+  it('5. postojeći noviji/bogatiji kanonski zapis NE smije biti prebrisan starijim zapisom iz starog formata', async () => {
+    const store = createInMemoryWorkoutLogsStore('uid_p5');
+    const oldLog = makeRichChallengeLog({
+      sessionId: 'sess_20261218_keep_newer',
+      userNotes: 'Stara bilješka',
+      durationMinutes: 10,
+      completedAt: '2026-12-18T17:00:00.000Z',
+    });
+    const newerCanonicalLog = makeRichChallengeLog({
+      sessionId: 'sess_20261218_keep_newer',
+      userNotes: 'Novija kanonska bilješka nakon uređivanja',
+      durationMinutes: 18,
+      completedAt: '2026-12-18T17:00:00.000Z',
+    });
+
+    const oldDocId = makePreviousSessionLogDocId(oldLog)!;
+    const canonicalDocId = makeSafeLogDocId(newerCanonicalLog);
+
+    store.seedFromLog(oldLog, oldDocId, {
+      createdAtIso: '2026-12-18T17:00:00.000Z',
+      updatedAtIso: '2026-12-18T17:05:00.000Z',
+    });
+    store.seedFromLog(newerCanonicalLog, canonicalDocId, {
+      createdAtIso: '2026-12-18T17:00:00.000Z',
+      updatedAtIso: '2026-12-18T19:30:00.000Z',
+    });
+
+    const report = await migratePreviousSessionWorkoutLogsWithAdapter({
+      ownerId: 'uid_p5',
+      allLogSnapshots: store.listParentSnapshots(),
+      localLogs: [],
+      adapter: store.migrationAdapter,
+    });
+
+    assert.equal(report.deduplicatedCount, 1);
+    assert.equal(report.entries[0].status, 'deduplicated_kept_canonical');
+    assert.equal(store.docs.has(oldDocId), false);
+    assert.equal(store.docs.has(canonicalDocId), true);
+    assert.equal(
+      store.docs.get(canonicalDocId)?.parent.userNotes,
+      'Novija kanonska bilješka nakon uređivanja'
+    );
+    assert.equal(store.docs.get(canonicalDocId)?.parent.durationMinutes, 18);
+  });
+
+  it('6. nepotpun kanonski zapis (verifikacija faila / writing) i nepotpun stari zapis (writing bez pouzdanog izvora) NE smiju izazvati brisanje starog dokumenta', async () => {
+    // 6A: Verifikacija canonical child podkolekcije ne prolazi -> stari doc ostaje netaknut
+    const storeA = createInMemoryWorkoutLogsStore('uid_p6a');
+    const logA = makeRichChallengeLog({ sessionId: 'sess_20261218_verify_fail' });
+    const oldDocIdA = makePreviousSessionLogDocId(logA)!;
+    const canonicalDocIdA = makeSafeLogDocId(logA);
+    storeA.seedFromLog(logA, oldDocIdA);
+    storeA.faultHooks.dropChildOnVerifyForDocId = canonicalDocIdA;
+
+    const repA = await migratePreviousSessionWorkoutLogsWithAdapter({
+      ownerId: 'uid_p6a',
+      allLogSnapshots: storeA.listParentSnapshots(),
+      localLogs: [],
+      adapter: storeA.migrationAdapter,
+    });
+
+    assert.equal(repA.deferredCount, 1);
+    assert.equal(repA.entries[0].status, 'deferred_incomplete_target');
+    assert.equal(repA.entries[0].deletedOldDoc, false);
+    assert.equal(storeA.docs.has(oldDocIdA), true, 'Bez prošle verifikacije stari doc se NE smije obrisati');
+
+    // 6B: Stari doc je u detailsStatus: 'writing' bez pouzdanog lokalnog zapisa -> odgođeno, 0 upisa i 0 brisanja
+    const storeB = createInMemoryWorkoutLogsStore('uid_p6b');
+    const logB = makeRichChallengeLog({ sessionId: 'sess_20261218_old_writing' });
+    const oldDocIdB = makePreviousSessionLogDocId(logB)!;
+    storeB.seedFromLog(logB, oldDocIdB, { detailsStatus: 'writing' });
+
+    const repB = await migratePreviousSessionWorkoutLogsWithAdapter({
+      ownerId: 'uid_p6b',
+      allLogSnapshots: storeB.listParentSnapshots(),
+      localLogs: [],
+      adapter: storeB.migrationAdapter,
+    });
+
+    assert.equal(repB.deferredCount, 1);
+    assert.equal(repB.entries[0].status, 'deferred_incomplete_source');
+    assert.equal(repB.entries[0].deletedOldDoc, false);
+    assert.equal(storeB.docs.has(oldDocIdB), true);
+    assert.equal(storeB.docs.has(makeSafeLogDocId(logB)), false);
+
+    // 6C: Kanonski doc je u detailsStatus: 'writing' i oporavak zakaže -> stari doc ostaje netaknut
+    const storeC = createInMemoryWorkoutLogsStore('uid_p6c');
+    const logC = makeRichChallengeLog({ sessionId: 'sess_20261218_target_writing_fail' });
+    const oldDocIdC = makePreviousSessionLogDocId(logC)!;
+    const canonicalDocIdC = makeSafeLogDocId(logC);
+    storeC.seedFromLog(logC, oldDocIdC);
+    storeC.seedFromLog(logC, canonicalDocIdC, { detailsStatus: 'writing' });
+    storeC.faultHooks.failCanonicalWrite = true;
+
+    const repC = await migratePreviousSessionWorkoutLogsWithAdapter({
+      ownerId: 'uid_p6c',
+      allLogSnapshots: storeC.listParentSnapshots(),
+      localLogs: [],
+      adapter: storeC.migrationAdapter,
+    });
+
+    assert.equal(repC.failedCount, 1);
+    assert.equal(repC.entries[0].deletedOldDoc, false);
+    assert.equal(storeC.docs.has(oldDocIdC), true);
+  });
+
+  it('7. deleteWorkoutLogWithAdapter sigurno briše nemigrirani stari doc (child-first, parent-last) i NIKAD ne briše drugu sesiju istog dana ni session doc kad se briše legacy zapis', async () => {
+    const store = createInMemoryWorkoutLogsStore('uid_p7');
+    const sessionA = makeRichChallengeLog({
+      sessionId: 'sess_20261218_morning',
+      completedAt: '2026-12-18T08:00:00.000Z',
+    });
+    const sessionB = makeRichChallengeLog({
+      sessionId: 'sess_20261218_evening',
+      completedAt: '2026-12-18T19:00:00.000Z',
+    });
+    const oldDocA = makePreviousSessionLogDocId(sessionA)!;
+    const oldDocB = makePreviousSessionLogDocId(sessionB)!;
+    const canonicalDocB = makeSafeLogDocId(sessionB);
+
+    // Session A je nemigriran stari format; Session B je u stanju paralelne migracije (oba doca postoje)
+    store.seedFromLog(sessionA, oldDocA);
+    store.seedFromLog(sessionB, oldDocB);
+    store.seedFromLog(sessionB, canonicalDocB);
+
+    // Brišemo samo Session A -> smije obrisati ISKLJUČIVO oldDocA (child-first, parent-last), Session B netaknut!
+    const delA = await deleteWorkoutLogWithAdapter({
+      log: sessionA,
+      adapter: store.deletionAdapter,
+    });
+    assert.deepEqual(delA.deletedDocIds, [oldDocA]);
+    assert.equal(delA.deletedChildCount, 13); // 2 PE + 10 sets + 1 painEvent
+    assert.equal(store.docs.has(oldDocA), false);
+    assert.equal(store.docs.has(oldDocB), true);
+    assert.equal(store.docs.has(canonicalDocB), true);
+
+    const lastChildA = store.ops.reduce(
+      (acc, o, i) => (o.op === 'delete_child' && o.docId === oldDocA ? i : acc),
+      -1
+    );
+    const parentDelA = store.ops.findIndex(o => o.op === 'delete_parent' && o.docId === oldDocA);
+    assert.ok(parentDelA > lastChildA, 'Brisanje mora ići child-first, parent-last');
+
+    // Brišemo Session B -> čisti oba podudarna doca (canonical + old) jer oba imaju identičan sessionId
+    const delB = await deleteWorkoutLogWithAdapter({
+      log: sessionB,
+      adapter: store.deletionAdapter,
+    });
+    assert.equal(delB.deletedDocIds.length, 2);
+    assert.equal(store.docs.size, 0);
+
+    // Legacy delete odbija obrisati dokument koji ima sessionId
+    const rogueSessionAtLegacyId = makeRichChallengeLog({ sessionId: 'sess_guarded' });
+    const legacyDocId = '2026-12-18__workout_challenge';
+    store.seedFromLog(rogueSessionAtLegacyId, legacyDocId);
+    const legacyTarget = makeRichChallengeLog({ sessionId: undefined });
+    const delLegacy = await deleteWorkoutLogWithAdapter({
+      log: legacyTarget,
+      adapter: store.deletionAdapter,
+    });
+    assert.deepEqual(delLegacy.deletedDocIds, []);
+    assert.equal(store.docs.has(legacyDocId), true);
+  });
+
+  it('8. dvije sesije istog dana za isti workoutId s različitim sessionId-jevima migriraju odvojeno u dva kanonska dokumenta bez kolizije', async () => {
+    const store = createInMemoryWorkoutLogsStore('uid_p8');
+    const sess1 = makeRichChallengeLog({
+      sessionId: 'sess_20261218_run_one',
+      completedAt: '2026-12-18T08:30:00.000Z',
+      userNotes: 'Jutarnja sesija',
+    });
+    const sess2 = makeRichChallengeLog({
+      sessionId: 'sess_20261218_run_two',
+      completedAt: '2026-12-18T18:45:00.000Z',
+      userNotes: 'Večernja sesija',
+    });
+
+    store.seedFromLog(sess1, makePreviousSessionLogDocId(sess1)!);
+    store.seedFromLog(sess2, makePreviousSessionLogDocId(sess2)!);
+
+    const report = await migratePreviousSessionWorkoutLogsWithAdapter({
+      ownerId: 'uid_p8',
+      allLogSnapshots: store.listParentSnapshots(),
+      localLogs: [],
+      adapter: store.migrationAdapter,
+    });
+
+    assert.equal(report.migratedCount, 2);
+    assert.equal(store.docs.size, 2);
+    assert.equal(store.docs.get(makeSafeLogDocId(sess1))?.parent.userNotes, 'Jutarnja sesija');
+    assert.equal(store.docs.get(makeSafeLogDocId(sess2))?.parent.userNotes, 'Večernja sesija');
+  });
+
+  it('9. legacy zapis bez sessionId-ja nikada se ne dira u migraciji', async () => {
+    const store = createInMemoryWorkoutLogsStore('uid_p9');
+    const legacyLog = makeRichChallengeLog({
+      sessionId: undefined,
+      dateKey: '2026-11-10',
+      workoutId: 'workout_strength_a',
+      title: 'Snaga A',
+      type: 'strength_a',
+    });
+    const legacyDocId = makeSafeLogDocId(legacyLog);
+    assert.equal(legacyDocId, '2026-11-10__workout_strength_a');
+    store.seedFromLog(legacyLog, legacyDocId);
+
+    const report = await migratePreviousSessionWorkoutLogsWithAdapter({
+      ownerId: 'uid_p9',
+      allLogSnapshots: store.listParentSnapshots(),
+      localLogs: [],
+      adapter: store.migrationAdapter,
+    });
+
+    assert.equal(report.migratedCount, 0);
+    assert.equal(report.entries.length, 0);
+    assert.equal(store.ops.length, 0);
+    assert.equal(store.docs.has(legacyDocId), true);
+    assert.equal('sessionId' in store.docs.get(legacyDocId)!.parent, false);
+  });
+
+  it('10. povijesni sessionId duljine 65..128 znakova sigurno se čuva bez skraćivanja i bez izmišljanja novog ID-a, dok novi zapisi >64 ostaju strogo odbijeni', async () => {
+    const histSid = `hist_${'z'.repeat(85)}`; // 90 znakova (unutar 65..128)
+    assert.equal(histSid.length, 90);
+    assert.ok(histSid.length > MAX_WORKOUT_SESSION_ID_LENGTH);
+    assert.ok(histSid.length <= MAX_HISTORICAL_WORKOUT_SESSION_ID_LENGTH);
+
+    // Novi upisi STROGO odbijaju 65..128 (granica za nove ID-jeve NIJE proširena!)
+    assert.equal(sanitizeWorkoutSessionId(histSid), undefined);
+    assert.equal(parseHistoricalWorkoutSessionId(histSid), histSid);
+    assert.equal(parseHistoricalWorkoutSessionId('short_ok'), undefined);
+    assert.equal(parseHistoricalWorkoutSessionId('x'.repeat(129)), undefined);
+    assert.deepEqual(resolveAnyStoredWorkoutSessionId(histSid), {
+      sessionId: histSid,
+      format: 'historical_extended',
+    });
+
+    const histLog = makeRichChallengeLog({
+      sessionId: histSid,
+      userNotes: 'Povijesni 90-znakovni sessionId',
+    });
+
+    // Default sanitizeWorkoutLogForFirestore (novi zapisi) i dalje odbija >64
+    const defaultSanitized = sanitizeWorkoutLogForFirestore(histLog, 'uid_p10');
+    assert.equal('sessionId' in defaultSanitized, false);
+
+    // Opt-in preserveHistoricalSessionId čuva povijesni ID samo za postojeće dokumente
+    const preservedSanitized = sanitizeWorkoutLogForFirestore(histLog, 'uid_p10', {
+      preserveHistoricalSessionId: true,
+    });
+    assert.equal(preservedSanitized.sessionId, histSid);
+
+    // Deserializacija, identitet, logKey i docId čuvaju puni 90-znakovni sessionId
+    const deserialized = deserializeWorkoutLogFromFirestore(preservedSanitized);
+    assert.equal(deserialized.sessionId, histSid);
+    assert.equal(getCanonicalWorkoutLogIdentity(deserialized), `session::${histSid}`);
+    assert.equal(getWorkoutLogKey(deserialized), `2026-12-18__hsid__${histSid}`);
+    const expectedHistDocId = makePreviousSessionLogDocId(histLog)!;
+    assert.equal(makeSafeLogDocId(deserialized), expectedHistDocId);
+    assert.ok(expectedHistDocId.length <= 128);
+
+    // Migracija eksplicitno čuva povijesni 65..128 zapis bez brisanja i bez izmišljanja novog ID-a
+    const store = createInMemoryWorkoutLogsStore('uid_p10');
+    store.seedFromLog(histLog, expectedHistDocId, { preserveHistoricalSessionId: true });
+
+    const report = await migratePreviousSessionWorkoutLogsWithAdapter({
+      ownerId: 'uid_p10',
+      allLogSnapshots: store.listParentSnapshots(),
+      localLogs: [histLog],
+      adapter: store.migrationAdapter,
+    });
+
+    assert.equal(report.preservedHistoricalExtendedCount, 1);
+    assert.equal(report.migratedCount, 0);
+    assert.equal(report.entries[0].status, 'preserved_historical_extended');
+    assert.equal(report.entries[0].deletedOldDoc, false);
+    assert.equal(store.docs.has(expectedHistDocId), true);
+    assert.equal(store.docs.get(expectedHistDocId)?.parent.sessionId, histSid);
+
+    // Sigurno brisanje povijesnog 65..128 zapisa ga pronalazi i briše po točnom sessionId-ju
+    const delHist = await deleteWorkoutLogWithAdapter({
+      log: histLog,
+      adapter: store.deletionAdapter,
+    });
+    assert.deepEqual(delHist.deletedDocIds, [expectedHistDocId]);
+    assert.equal(store.docs.has(expectedHistDocId), false);
+  });
+
+  it('11. local/cloud merge nakon migracije (i lokalni noviji i cloud noviji) vraća točno jedan kanonski zapis te hidratacija pravilno rješava privremenu koegzistenciju', async () => {
+    const baseProg = makeBaseProgression();
+    const dummyToday: TodayState = {
+      dateKey: '2026-12-18',
+      completedExerciseIds: [],
+      exerciseReps: {},
+    };
+
+    // 11A: Lokalni zapis je noviji od starog cloud zapisa -> migracija upisuje noviji lokalni sadržaj u canonical
+    const storeLocalNewer = createInMemoryWorkoutLogsStore('uid_p11a');
+    const oldCloudLog = makeRichChallengeLog({
+      sessionId: 'sess_20261218_local_newer',
+      userNotes: 'Stari cloud tekst',
+      completedAt: '2026-12-18T17:00:00.000Z',
+    });
+    const newerLocalLog = makeRichChallengeLog({
+      sessionId: 'sess_20261218_local_newer',
+      userNotes: 'Noviji offline lokalni tekst',
+      completedAt: '2026-12-18T18:30:00.000Z',
+      durationMinutes: 19,
+    });
+    storeLocalNewer.seedFromLog(oldCloudLog, makePreviousSessionLogDocId(oldCloudLog)!, {
+      createdAtIso: '2026-12-18T17:00:00.000Z',
+      updatedAtIso: '2026-12-18T17:05:00.000Z',
+    });
+
+    const migA = await migratePreviousSessionWorkoutLogsWithAdapter({
+      ownerId: 'uid_p11a',
+      allLogSnapshots: storeLocalNewer.listParentSnapshots(),
+      localLogs: [newerLocalLog],
+      adapter: storeLocalNewer.migrationAdapter,
+    });
+    assert.equal(migA.migratedCount, 1);
+    const hydratedA = await hydrateWorkoutLogSnapshotsWithAdapter(migA.finalLogSnapshots, async docId => {
+      const sub = await storeLocalNewer.migrationAdapter.fetchAllChildren(docId);
+      return {
+        performedExercises: sub.performedExercises.docs,
+        sets: sub.sets.docs,
+        painEvents: sub.painEvents.docs,
+      };
+    });
+    const mergedA = mergeCloudAndLocalData(
+      baseProg,
+      [newerLocalLog],
+      dummyToday,
+      baseProg,
+      hydratedA.completeLogs,
+      null,
+      { asOfDateKey: '2026-12-18' }
+    );
+    assert.equal(mergedA.workoutLogs.length, 1);
+    assert.equal(mergedA.workoutLogs[0].userNotes, 'Noviji offline lokalni tekst');
+    assert.equal(mergedA.workoutLogs[0].durationMinutes, 19);
+
+    // 11B: Cloud zapis je noviji od lokalnog zapisa -> migracija i merge čuvaju noviji cloud zapis
+    const storeCloudNewer = createInMemoryWorkoutLogsStore('uid_p11b');
+    const olderLocalLog = makeRichChallengeLog({
+      sessionId: 'sess_20261218_cloud_newer',
+      userNotes: 'Stariji lokalni tekst',
+      completedAt: '2026-12-18T16:00:00.000Z',
+    });
+    const newerCloudLog = makeRichChallengeLog({
+      sessionId: 'sess_20261218_cloud_newer',
+      userNotes: 'Noviji cloud tekst s drugog uređaja',
+      completedAt: '2026-12-18T20:00:00.000Z',
+      durationMinutes: 22,
+    });
+    storeCloudNewer.seedFromLog(newerCloudLog, makePreviousSessionLogDocId(newerCloudLog)!, {
+      createdAtIso: '2026-12-18T16:00:00.000Z',
+      updatedAtIso: '2026-12-18T20:05:00.000Z',
+    });
+
+    const migB = await migratePreviousSessionWorkoutLogsWithAdapter({
+      ownerId: 'uid_p11b',
+      allLogSnapshots: storeCloudNewer.listParentSnapshots(),
+      localLogs: [olderLocalLog],
+      adapter: storeCloudNewer.migrationAdapter,
+    });
+    assert.equal(migB.migratedCount, 1);
+    const hydratedB = await hydrateWorkoutLogSnapshotsWithAdapter(migB.finalLogSnapshots, async docId => {
+      const sub = await storeCloudNewer.migrationAdapter.fetchAllChildren(docId);
+      return {
+        performedExercises: sub.performedExercises.docs,
+        sets: sub.sets.docs,
+        painEvents: sub.painEvents.docs,
+      };
+    });
+    const mergedB = mergeCloudAndLocalData(
+      baseProg,
+      [olderLocalLog],
+      dummyToday,
+      baseProg,
+      hydratedB.completeLogs,
+      null,
+      { asOfDateKey: '2026-12-18' }
+    );
+    assert.equal(mergedB.workoutLogs.length, 1);
+    assert.equal(mergedB.workoutLogs[0].userNotes, 'Noviji cloud tekst s drugog uređaja');
+    assert.equal(mergedB.workoutLogs[0].durationMinutes, 22);
+
+    // 11C: Privremena koegzistencija (stari kompletan + kanonski u `writing` ili noviji kompletan)
+    // ne smije dopustiti da abecedni poredak prebriše noviji canonical niti da `writing` sakrije stari kompletan zapis
+    const storeCoexist = createInMemoryWorkoutLogsStore('uid_p11c');
+    const sidCo = 'sess_20261218_coexist';
+    const oldCo = makeRichChallengeLog({
+      sessionId: sidCo,
+      userNotes: 'Stari kompletan',
+      completedAt: '2026-12-18T15:00:00.000Z',
+    });
+    const newCo = makeRichChallengeLog({
+      sessionId: sidCo,
+      userNotes: 'Noviji kanonski kompletan',
+      completedAt: '2026-12-18T19:00:00.000Z',
+    });
+    const oldCoId = makePreviousSessionLogDocId(oldCo)!;
+    const newCoId = makeSafeLogDocId(newCo);
+    // Abecedno: '2026-12-18__sid__...' < '2026-12-18__workout_challenge__...'
+    assert.ok(newCoId < oldCoId);
+
+    storeCoexist.seedFromLog(newCo, newCoId, {
+      createdAtIso: '2026-12-18T15:00:00.000Z',
+      updatedAtIso: '2026-12-18T19:00:00.000Z',
+    });
+    storeCoexist.seedFromLog(oldCo, oldCoId, {
+      createdAtIso: '2026-12-18T15:00:00.000Z',
+      updatedAtIso: '2026-12-18T15:05:00.000Z',
+    });
+    const hydratedCo = await hydrateWorkoutLogSnapshotsWithAdapter(
+      storeCoexist.listParentSnapshots(),
+      async docId => {
+        const sub = await storeCoexist.migrationAdapter.fetchAllChildren(docId);
+        return {
+          performedExercises: sub.performedExercises.docs,
+          sets: sub.sets.docs,
+          painEvents: sub.painEvents.docs,
+        };
+      }
+    );
+    assert.equal(hydratedCo.completeLogs.length, 1);
+    assert.equal(hydratedCo.completeLogs[0].userNotes, 'Noviji kanonski kompletan');
+
+    // A ako je canonical u `writing` dok je stari kompletan, `incompleteWritingLogKeys` NE smije sakriti stari kompletan zapis
+    storeCoexist.docs.get(newCoId)!.parent.detailsStatus = 'writing';
+    const hydratedWritingCo = await hydrateWorkoutLogSnapshotsWithAdapter(
+      storeCoexist.listParentSnapshots(),
+      async docId => {
+        const sub = await storeCoexist.migrationAdapter.fetchAllChildren(docId);
+        return {
+          performedExercises: sub.performedExercises.docs,
+          sets: sub.sets.docs,
+          painEvents: sub.painEvents.docs,
+        };
+      }
+    );
+    assert.equal(hydratedWritingCo.completeLogs.length, 1);
+    assert.equal(hydratedWritingCo.completeLogs[0].userNotes, 'Stari kompletan');
+    assert.equal(hydratedWritingCo.incompleteWritingLogKeys.size, 0);
+
+    // 11D: Provjera syncUserDataWithServer (server noviji od lokalnog -> čuva noviji server zapis bez duplikata)
+    const origLocalStorage = (globalThis as Record<string, unknown>).localStorage;
+    const origSessionStorage = (globalThis as Record<string, unknown>).sessionStorage;
+    const origFetch = globalThis.fetch;
+    const memStore = new Map<string, string>();
+    const makeMemStorage = (): Storage => ({
+      get length() {
+        return memStore.size;
+      },
+      clear: () => memStore.clear(),
+      getItem: (k: string) => memStore.get(k) ?? null,
+      key: (i: number) => Array.from(memStore.keys())[i] ?? null,
+      removeItem: (k: string) => {
+        memStore.delete(k);
+      },
+      setItem: (k: string, v: string) => {
+        memStore.set(k, v);
+      },
+    });
+    try {
+      (globalThis as Record<string, unknown>).localStorage = makeMemStorage();
+      (globalThis as Record<string, unknown>).sessionStorage = makeMemStorage();
+      saveProgression(baseProg, 'joza');
+      saveWorkoutLog(olderLocalLog, 'joza');
+
+      globalThis.fetch = (async () =>
+        ({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            data: {
+              progression: baseProg,
+              workoutLogs: [newerCloudLog],
+              todayState: dummyToday,
+            },
+          }),
+        }) as unknown as Response) as typeof fetch;
+
+      const serverSynced = await syncUserDataWithServer('joza');
+      assert.equal(serverSynced.synced, true);
+      const matched = serverSynced.workoutLogs.filter(
+        l => l.sessionId === 'sess_20261218_cloud_newer'
+      );
+      assert.equal(matched.length, 1);
+      assert.equal(matched[0].userNotes, 'Noviji cloud tekst s drugog uređaja');
+    } finally {
+      (globalThis as Record<string, unknown>).localStorage = origLocalStorage;
+      (globalThis as Record<string, unknown>).sessionStorage = origSessionStorage;
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('12. ponovljeni sync (višestruka migracija + hidratacija + merge) ne stvara nikakve duplikate ni u cloudu ni lokalno', async () => {
+    const store = createInMemoryWorkoutLogsStore('uid_p12');
+    const s1 = makeRichChallengeLog({
+      sessionId: 'sess_20261218_repeat_1',
+      completedAt: '2026-12-18T09:00:00.000Z',
+    });
+    const s2 = makeRichChallengeLog({
+      sessionId: 'sess_20261218_repeat_2',
+      completedAt: '2026-12-18T18:00:00.000Z',
+    });
+    const legacy = makeRichChallengeLog({
+      sessionId: undefined,
+      dateKey: '2026-11-05',
+      workoutId: 'workout_strength_a',
+      type: 'strength_a',
+    });
+
+    store.seedFromLog(s1, makePreviousSessionLogDocId(s1)!);
+    store.seedFromLog(s2, makePreviousSessionLogDocId(s2)!);
+    store.seedFromLog(legacy, makeSafeLogDocId(legacy));
+
+    const baseProg = makeBaseProgression();
+    const dummyToday: TodayState = {
+      dateKey: '2026-12-18',
+      completedExerciseIds: [],
+      exerciseReps: {},
+    };
+    let localLogs: WorkoutLog[] = [s1, s2, legacy];
+
+    for (let cycle = 0; cycle < 4; cycle++) {
+      const mig = await migratePreviousSessionWorkoutLogsWithAdapter({
+        ownerId: 'uid_p12',
+        allLogSnapshots: store.listParentSnapshots(),
+        localLogs,
+        adapter: store.migrationAdapter,
+      });
+      if (cycle === 0) {
+        assert.equal(mig.migratedCount, 2);
+      } else {
+        assert.equal(mig.migratedCount, 0);
+        assert.equal(mig.deduplicatedCount, 0);
+      }
+
+      const hydrated = await hydrateWorkoutLogSnapshotsWithAdapter(mig.finalLogSnapshots, async docId => {
+        const sub = await store.migrationAdapter.fetchAllChildren(docId);
+        return {
+          performedExercises: sub.performedExercises.docs,
+          sets: sub.sets.docs,
+          painEvents: sub.painEvents.docs,
+        };
+      });
+      const merged = mergeCloudAndLocalData(
+        baseProg,
+        localLogs,
+        dummyToday,
+        baseProg,
+        hydrated.completeLogs,
+        null,
+        { asOfDateKey: '2026-12-18' }
+      );
+      localLogs = merged.workoutLogs;
+      assert.equal(localLogs.length, 3, `Ciklus ${cycle + 1} mora imati točno 3 zapisa bez duplikata`);
+      assert.equal(store.docs.size, 3, `Cloud u ciklusu ${cycle + 1} mora imati točno 3 dokumenta`);
+    }
+
+    assert.equal(store.docs.has(makeSafeLogDocId(s1)), true);
+    assert.equal(store.docs.has(makeSafeLogDocId(s2)), true);
+    assert.equal(store.docs.has(makeSafeLogDocId(legacy)), true);
+  });
+});
+
 
 
 

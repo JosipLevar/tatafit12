@@ -1280,6 +1280,187 @@ describe('Benchmark 2.0 Emulator – Eksplicitna potvrda hadExercisePain === fal
       )
     );
   });
+
+  it('7. dopušta očuvanje prošlih createdAt/updatedAt timestampova pri migraciji u kanonski __sid__ format, odbija buduće/ne-kanonske, te dopušta ne-destruktivni update postojećeg 65..128 sessionId dokumenta', async () => {
+    await seedOwnerProfile();
+    const db = ownerDb();
+
+    const migratedSessionId = 'sess_migrated_20261218_001';
+    const canonicalLogId = `${DATE_KEY}__sid__${migratedSessionId}`;
+    const oldCreatedAt = Timestamp.fromDate(new Date('2026-12-10T08:30:00.000Z'));
+    const oldUpdatedAt = Timestamp.fromDate(new Date('2026-12-10T09:15:00.000Z'));
+
+    // 7a. Canonical __sid__ migration atomic batch preserving past createdAt/updatedAt on parent + all 3 child subcollections -> ALLOWED
+    const migBatch = writeBatch(db);
+    migBatch.set(doc(db, 'users', OWNER_UID, 'workoutLogs', canonicalLogId), {
+      ownerId: OWNER_UID,
+      sessionId: migratedSessionId,
+      dateKey: DATE_KEY,
+      workoutId: 'workout_challenge',
+      title: 'Dnevni Izazov',
+      type: 'challenge',
+      status: 'completed',
+      completedAt: '2026-12-18T17:00:00.000Z',
+      durationMinutes: 12,
+      userNotes: 'Migrirani zapis',
+      completedExerciseIds: ['chal_pushups'],
+      schemaVersion: 2,
+      detailsMode: 'normalized',
+      detailsStatus: 'complete',
+      createdAt: oldCreatedAt,
+      updatedAt: oldUpdatedAt,
+    });
+    migBatch.set(
+      doc(db, 'users', OWNER_UID, 'workoutLogs', canonicalLogId, 'performedExercises', makeWorkoutPerformedExerciseDocId(0)),
+      {
+        ownerId: OWNER_UID,
+        logId: canonicalLogId,
+        dateKey: DATE_KEY,
+        orderIndex: 0,
+        exerciseId: 'chal_pushups',
+        name: 'Standardni sklekovi na podu kroz dan',
+        status: 'completed',
+        plannedSets: 5,
+        completedSets: 5,
+        actualCount: 15,
+        executionQuality: 'clean',
+        variantSignature: 'standard:floor_low',
+        createdAt: oldCreatedAt,
+        updatedAt: oldUpdatedAt,
+      }
+    );
+    migBatch.set(
+      doc(db, 'users', OWNER_UID, 'workoutLogs', canonicalLogId, 'sets', makeWorkoutSetDocId(0, 1)),
+      {
+        ownerId: OWNER_UID,
+        logId: canonicalLogId,
+        dateKey: DATE_KEY,
+        orderIndex: 0,
+        exerciseId: 'chal_pushups',
+        setNumber: 1,
+        status: 'completed',
+        reps: 3,
+        rir: 4,
+        createdAt: oldCreatedAt,
+        updatedAt: oldUpdatedAt,
+      }
+    );
+    migBatch.set(
+      doc(db, 'users', OWNER_UID, 'workoutLogs', canonicalLogId, 'painEvents', makeWorkoutPainEventDocId(0, 0)),
+      {
+        ownerId: OWNER_UID,
+        logId: canonicalLogId,
+        dateKey: DATE_KEY,
+        orderIndex: 0,
+        exerciseId: 'chal_pushups',
+        eventIndex: 0,
+        location: 'shoulder',
+        side: 'left',
+        intensity: 2,
+        onset: 'during_exercise',
+        createdAt: oldCreatedAt,
+        updatedAt: oldUpdatedAt,
+      }
+    );
+    await assertSucceeds(migBatch.commit());
+
+    // 7b. Updating performedExercises.variantSignature on canonical doc -> ALLOWED
+    await assertSucceeds(
+      updateDoc(
+        doc(db, 'users', OWNER_UID, 'workoutLogs', canonicalLogId, 'performedExercises', makeWorkoutPerformedExerciseDocId(0)),
+        {
+          variantSignature: 'incline:counter_table:90cm',
+          updatedAt: serverTimestamp(),
+        }
+      )
+    );
+
+    // 7c. Non-canonical docId attempting to spoof past timestamps -> DENIED
+    await assertFails(
+      setDoc(doc(db, 'users', OWNER_UID, 'workoutLogs', `${DATE_KEY}__workout_challenge__${migratedSessionId}`), {
+        ownerId: OWNER_UID,
+        sessionId: migratedSessionId,
+        dateKey: DATE_KEY,
+        workoutId: 'workout_challenge',
+        title: 'Dnevni Izazov',
+        type: 'challenge',
+        status: 'completed',
+        completedAt: '2026-12-18T17:00:00.000Z',
+        durationMinutes: 12,
+        userNotes: '',
+        completedExerciseIds: ['chal_pushups'],
+        schemaVersion: 2,
+        detailsMode: 'normalized',
+        detailsStatus: 'complete',
+        createdAt: oldCreatedAt,
+        updatedAt: oldUpdatedAt,
+      })
+    );
+
+    // 7d. Future timestamp on canonical migration create -> DENIED
+    const futureTs = Timestamp.fromDate(new Date(Date.now() + 24 * 60 * 60 * 1000));
+    await assertFails(
+      setDoc(doc(db, 'users', OWNER_UID, 'workoutLogs', `${DATE_KEY}__sid__sess_future_ts`), {
+        ownerId: OWNER_UID,
+        sessionId: 'sess_future_ts',
+        dateKey: DATE_KEY,
+        workoutId: 'workout_challenge',
+        title: 'Dnevni Izazov',
+        type: 'challenge',
+        status: 'completed',
+        completedAt: '2026-12-18T17:00:00.000Z',
+        durationMinutes: 12,
+        userNotes: '',
+        completedExerciseIds: ['chal_pushups'],
+        schemaVersion: 2,
+        detailsMode: 'normalized',
+        detailsStatus: 'complete',
+        createdAt: oldCreatedAt,
+        updatedAt: futureTs,
+      })
+    );
+
+    // 7e. Historical 65..128 sessionId: pre-seeded historical doc allows untouched update, forbids mutation & new create
+    const historicalSessionId = `hist_${'a'.repeat(80)}`; // 85 chars (65..128)
+    const historicalDocId = `${DATE_KEY}__workout_challenge__${historicalSessionId}`.slice(0, 128);
+    await testEnv.withSecurityRulesDisabled(async ctx => {
+      await setDoc(doc(ctx.firestore(), 'users', OWNER_UID, 'workoutLogs', historicalDocId), {
+        ownerId: OWNER_UID,
+        sessionId: historicalSessionId,
+        dateKey: DATE_KEY,
+        workoutId: 'workout_challenge',
+        title: 'Povijesni izazov',
+        type: 'challenge',
+        status: 'completed',
+        completedAt: '2026-12-18T12:00:00.000Z',
+        durationMinutes: 10,
+        userNotes: 'Original',
+        completedExerciseIds: ['chal_pushups'],
+        schemaVersion: 2,
+        detailsMode: 'normalized',
+        detailsStatus: 'complete',
+        createdAt: oldCreatedAt,
+        updatedAt: oldUpdatedAt,
+      });
+    });
+
+    // Untouched historical 65..128 update (notes only) -> ALLOWED
+    await assertSucceeds(
+      updateDoc(doc(db, 'users', OWNER_UID, 'workoutLogs', historicalDocId), {
+        userNotes: 'Ažurirana bilješka na povijesnom zapisu',
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Mutating sessionId on historical doc -> DENIED
+    await assertFails(
+      updateDoc(doc(db, 'users', OWNER_UID, 'workoutLogs', historicalDocId), {
+        sessionId: 'sess_short_replacement',
+        updatedAt: serverTimestamp(),
+      })
+    );
+  });
 });
+
 
 
