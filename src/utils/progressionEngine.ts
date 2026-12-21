@@ -239,7 +239,7 @@ export function processWorkoutCompletion(
     workoutType === 'challenge' && updated.challengePushups >= 100
   );
   checkAndUnlock('badge_pyramid_master', workoutType === 'pyramid');
-  checkAndUnlock('badge_first_run', workoutType === 'running' && painRating <= 2);
+  checkAndUnlock('badge_first_run', workoutType === 'running' && typeof painRating === 'number' && painRating <= 2);
   checkAndUnlock('badge_streak_3', updated.currentStreak >= 3);
   checkAndUnlock('badge_streak_5', updated.currentStreak >= 5);
   checkAndUnlock('badge_streak_7', updated.currentStreak >= 7);
