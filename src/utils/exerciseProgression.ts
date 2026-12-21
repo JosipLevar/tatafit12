@@ -6,6 +6,7 @@ import {
   WorkoutLog,
 } from '../types/workout';
 import { getExerciseMetadata } from '../data/exerciseCatalog';
+import { compareWorkoutLogsNewestFirst } from './workoutLogSanitizer';
 
 export interface VerifiedExerciseExposure {
   dateKey: string;
@@ -99,7 +100,7 @@ export function extractVerifiedExerciseExposures(
 
   const sortedLogs = [...logs]
     .filter(l => l.status === 'completed' && (!asOfDate || l.dateKey <= asOfDate))
-    .sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+    .sort(compareWorkoutLogsNewestFirst);
 
   for (const log of sortedLogs) {
     // Explicit session confirmation without exercise tracking provides zero per-exercise evidence
