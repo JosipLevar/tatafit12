@@ -122,6 +122,7 @@ const RPE_OPTIONS: Array<{ value: number; hint: string }> = [
   { value: 3, hint: 'Umjereno lagano' },
   { value: 4, hint: 'Umjereno' },
   { value: 5, hint: 'Ugodno' },
+  { value: 6, hint: 'Taman (RIR 4)' },
   { value: 7, hint: 'Taman (RIR 3)' },
   { value: 8, hint: 'Čvrsto (RIR 2)' },
   { value: 9, hint: 'Vrlo teško' },
