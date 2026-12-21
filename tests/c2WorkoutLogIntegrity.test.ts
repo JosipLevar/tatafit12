@@ -64,7 +64,7 @@ describe('C2 WorkoutLog integrity', () => {
     });
 
     assert.notEqual(getWorkoutLogKey(first), getWorkoutLogKey(second));
-    assert.notEqual(getActivityXpEventId(first), getActivityXpEventId(second));
+    assert.notEqual(getActivityXpEventId(first), getActivityXpEventId(second, true));
 
     const reconciliation = computeXpReconciliation(makeMigratedProgression(), [first, second]);
     const activityEvents = reconciliation.breakdown.filter(event => event.kind === 'activity');
