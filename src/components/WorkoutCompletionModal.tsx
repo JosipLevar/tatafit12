@@ -580,9 +580,6 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
                   <span>Volumen u odnosu na plan</span>
                 </label>
               </div>
-              <div className="flex justify-end mb-1">
-                <button type="button" onClick={() => setVolumeVsPlan(undefined)} className="text-[11px] text-slate-500 hover:text-white">Poništi odabir</button>
-              </div>
               <div className="grid grid-cols-3 gap-2">
                 {(
                   [
@@ -638,9 +635,6 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
             <label className="text-xs font-bold uppercase tracking-wider text-slate-400 block mb-2">
               Kako ti je legao trening?
             </label>
-            <div className="flex justify-end mb-1">
-              <button type="button" onClick={() => setDifficulty(undefined)} className="text-[11px] text-slate-500 hover:text-white">Poništi odabir</button>
-            </div>
             <div className="grid grid-cols-3 gap-2">
               {[
                 { id: 'too_easy', label: 'Pre-lagano' },
@@ -687,7 +681,7 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
                   type="button"
                   data-testid={`session-rpe-${opt.value}`}
                   aria-pressed={rpe === opt.value}
-                  onClick={() => setRpe(rpe === opt.value ? undefined : opt.value)}
+                  onClick={() => setRpe(opt.value)}
                   className={`h-9 rounded-xl font-mono font-bold text-xs border transition-all cursor-pointer ${
                     rpe === opt.value
                       ? opt.value >= 9
@@ -712,19 +706,7 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
               </label>
               <div className="flex items-center gap-2">
                 {painRating !== undefined ? (
-                  <>
-                    <span className={`text-xs font-bold ${painLabels[painRating].color}`}>{painRating}/5</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPainRating(undefined);
-                        setSoreAreas([]);
-                      }}
-                      className="text-[10px] text-slate-500 hover:text-white"
-                    >
-                      Poništi
-                    </button>
-                  </>
+                  <span className={`text-xs font-bold ${painLabels[painRating].color}`}>{painRating}/5</span>
                 ) : (
                   <span className="text-[11px] text-slate-500">Nije odabrano</span>
                 )}
