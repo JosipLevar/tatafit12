@@ -308,6 +308,39 @@ describe('Phase 3 — 3, 4 & 5: Rolling Queue Order, Rest Days, Cardio & Mobilit
     assert.equal(reversed.nextNaturalSlot, 'C');
   });
 
+  it('resumes the oldest A/B/C slot by timestamp when multiple core sessions share a date', () => {
+    const earlierB = {
+      ...makeVerifiedCompletedLog('strength_b', '2026-12-15'),
+      sessionId: 'c3_resume_b_earlier',
+      completedAt: '2026-12-15T08:00:00.000Z',
+    };
+    const laterA = {
+      ...makeVerifiedCompletedLog('strength_a', '2026-12-15'),
+      sessionId: 'c3_resume_a_later',
+      completedAt: '2026-12-15T18:00:00.000Z',
+    };
+    const logC = {
+      ...makeVerifiedCompletedLog('strength_c', '2026-12-16'),
+      sessionId: 'c3_resume_c',
+      completedAt: '2026-12-16T10:00:00.000Z',
+    };
+    const logD = {
+      ...makeVerifiedCompletedLog('strength_d', '2026-12-17'),
+      sessionId: 'c3_resume_d',
+      completedAt: '2026-12-17T10:00:00.000Z',
+    };
+
+    const queue = computeStrengthQueueState([laterA, logD, earlierB, logC], '2026-12-18');
+
+    assert.equal(queue.lastCompletedSlot, 'D');
+    assert.equal(queue.strengthCompletedCount7d, 3);
+    assert.equal(
+      queue.nextNaturalSlot,
+      'B',
+      'The earlier B session must be resumed before the later A session'
+    );
+  });
+
   it('counts duplicate copies of one canonical session only once toward the strength queue', () => {
     const log = {
       ...makeVerifiedCompletedLog('strength_a', '2026-12-19'),
