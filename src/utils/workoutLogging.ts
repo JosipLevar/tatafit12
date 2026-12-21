@@ -270,10 +270,10 @@ export interface BuildReliableWorkoutLogParams {
   isRetroactiveDate: boolean;
   todayState: TodayState;
   exerciseReplacements?: Record<string, ExerciseItem>;
-  difficulty: 'too_easy' | 'just_right' | 'too_hard';
-  painRating: number;
+  difficulty?: 'too_easy' | 'just_right' | 'too_hard';
+  painRating?: number;
   userNotes: string;
-  durationMinutes: number;
+  durationMinutes?: number;
   extras?: ReliableLogExtras;
   existingCompletedLog?: WorkoutLog;
   /**
@@ -530,9 +530,14 @@ export function buildReliableWorkoutLog(params: BuildReliableWorkoutLogParams): 
 
     return {
       ...existingCompletedLog,
-      durationMinutes,
-      painRating,
-      difficultyFeedback: difficulty,
+      durationMinutes:
+        typeof durationMinutes === 'number' && Number.isFinite(durationMinutes) && durationMinutes > 0
+          ? Math.round(durationMinutes * 100) / 100
+          : existingCompletedLog.durationMinutes,
+      ...(typeof painRating === 'number' && Number.isFinite(painRating) && painRating >= 1 && painRating <= 5
+        ? { painRating }
+        : {}),
+      ...(difficulty ? { difficultyFeedback: difficulty } : {}),
       userNotes,
       ...(mergedPerformedExercises ? { performedExercises: mergedPerformedExercises } : {}),
       ...(extras?.rpe !== undefined ? { rpe: extras.rpe } : {}),
@@ -765,9 +770,14 @@ export function buildReliableWorkoutLog(params: BuildReliableWorkoutLogParams): 
     type: activeWorkout.type,
     status: 'completed',
     completedAt: new Date().toISOString(),
-    durationMinutes,
-    painRating,
-    difficultyFeedback: difficulty,
+    durationMinutes:
+      typeof durationMinutes === 'number' && Number.isFinite(durationMinutes) && durationMinutes > 0
+        ? Math.round(durationMinutes * 100) / 100
+        : existingCompletedLog?.durationMinutes || 0,
+    ...(typeof painRating === 'number' && Number.isFinite(painRating) && painRating >= 1 && painRating <= 5
+      ? { painRating }
+      : {}),
+    ...(difficulty ? { difficultyFeedback: difficulty } : {}),
     userNotes,
     completedExerciseIds: completedIds,
     modeUsed,

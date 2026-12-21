@@ -76,8 +76,8 @@ function createAppSubmitHandler(params: {
   onLogBuilt: (log: WorkoutLog, receivedExtras?: WorkoutCompletionExtras) => void;
 }) {
   return (
-    difficulty: 'too_easy' | 'just_right' | 'too_hard',
-    painRating: number,
+    difficulty: 'too_easy' | 'just_right' | 'too_hard' | undefined,
+    painRating: number | undefined,
     userNotes: string,
     extras?: WorkoutCompletionExtras
   ) => {
@@ -93,7 +93,7 @@ function createAppSubmitHandler(params: {
       difficulty,
       painRating,
       userNotes,
-      durationMinutes: extras?.actualDurationMinutes ?? params.durationMinutes,
+      durationMinutes: extras?.actualDurationMinutes,
       extras,
       sessionConfirmedWithoutExerciseTracking:
         extras?.sessionConfirmedWithoutExerciseTracking === true,

@@ -11,6 +11,7 @@ import {
   parseTataModeCategoryFromWorkoutId,
 } from './tataModeEngine';
 import { analyzeCompletedLogExecution } from './trainingBalanceEngine';
+import { getCanonicalWorkoutLogIdentity } from './workoutLogSanitizer';
 
 // ============================================================================
 // TATAFIT 2.0 – XP ENGINE LITE (Phase 4, Step 3B.1)
@@ -159,14 +160,35 @@ export function getLevelInfo(totalXp: number): XpLevelInfo {
 // ----------------------------------------------------------------------------
 
 /**
- * Stable unique event key for a WorkoutLog (aligned with Firestore doc ID key).
+ * Historical XP key. Intentionally remains dateKey + workoutId so existing
+ * xpLegacyLogKeys and persisted activity event IDs remain compatible.
  */
-export function getWorkoutLogKey(log: Pick<WorkoutLog, 'dateKey' | 'workoutId'>): string {
+export function getWorkoutLogKey(
+  log: Pick<WorkoutLog, 'dateKey' | 'workoutId'>
+): string {
   return `${log.dateKey}__${log.workoutId}`;
 }
 
-export function getActivityXpEventId(log: Pick<WorkoutLog, 'dateKey' | 'workoutId'>): string {
-  return `act:${getWorkoutLogKey(log)}`;
+/** Canonical record identity, distinct from the backward-compatible XP key. */
+export function getWorkoutLogIdentityKey(
+  log: Pick<WorkoutLog, 'dateKey' | 'workoutId' | 'sessionId'>
+): string {
+  return getCanonicalWorkoutLogIdentity(log);
+}
+
+/**
+ * Existing sessions retain their historical activity event ID. When multiple
+ * sessions share the same date/workoutId, only additional sessions receive a
+ * sessionId suffix so they cannot collide.
+ */
+export function getActivityXpEventId(
+  log: Pick<WorkoutLog, 'dateKey' | 'workoutId' | 'sessionId'>,
+  includeSessionDisambiguator = false
+): string {
+  const base = `act:${getWorkoutLogKey(log)}`;
+  return includeSessionDisambiguator && log.sessionId
+    ? `${base}::sid:${log.sessionId}`
+    : base;
 }
 
 export function getWeeklyConsistencyEventId(weekId: string): string {
@@ -829,7 +851,7 @@ function getIsoWeekEndDateKey(weekId: string): string {
 /**
  * Deterministic, idempotent XP Engine Lite reconciliation.
  *
- * - Deduplicates logs by stable event key (`dateKey__workoutId`).
+ * - Deduplicates records by canonical session identity; XP event IDs retain legacy keys and suffix additional same-day sessions.
  * - Never awards retroactive XP to pre-migration legacy logs (via `xpLegacyCutoffDate` + `xpLegacyLogKeys`).
  * - Enforces daily caps: max 1 main strength workout/day, max 220 XP/day main, max 90 XP/day Tata Mode.
  * - Enforces Tata Mode same-category diminishing returns (100% / 50% / 0%) & max 1 partial/category/day.
@@ -849,7 +871,11 @@ export function computeXpReconciliation(
   const uniqueLogsMap = new Map<string, WorkoutLog>();
   for (const log of workoutLogs) {
     if (!log || !log.dateKey || !log.workoutId) continue;
-    uniqueLogsMap.set(getWorkoutLogKey(log), log);
+    const key = getWorkoutLogIdentityKey(log);
+    const existing = uniqueLogsMap.get(key);
+    if (!existing || (log.completedAt || '').localeCompare(existing.completedAt || '') >= 0) {
+      uniqueLogsMap.set(key, log);
+    }
   }
   const uniqueLogs = Array.from(uniqueLogsMap.values());
 
@@ -871,7 +897,7 @@ export function computeXpReconciliation(
     const dayLogs = (logsByDate.get(dateKey) || []).slice().sort((a, b) => {
       const timeCmp = (a.completedAt || '').localeCompare(b.completedAt || '');
       if (timeCmp !== 0) return timeCmp;
-      return getWorkoutLogKey(a).localeCompare(getWorkoutLogKey(b));
+      return getWorkoutLogIdentityKey(a).localeCompare(getWorkoutLogIdentityKey(b));
     });
 
     let remainingMainCap = DAILY_MAIN_XP_CAP;
@@ -879,9 +905,23 @@ export function computeXpReconciliation(
     let remainingTataCap = DAILY_TATA_MODE_XP_CAP;
     const tataCategoryCount = new Map<string, number>();
     const tataCategoryPartialUsed = new Set<string>();
+    const sessionCountByLegacyKey = new Map<string, number>();
+    const firstIdentityByLegacyKey = new Map<string, string>();
 
     for (const log of dayLogs) {
-      const eventId = getActivityXpEventId(log);
+      const legacyKey = getWorkoutLogKey(log);
+      sessionCountByLegacyKey.set(legacyKey, (sessionCountByLegacyKey.get(legacyKey) || 0) + 1);
+      if (!firstIdentityByLegacyKey.has(legacyKey)) {
+        firstIdentityByLegacyKey.set(legacyKey, getWorkoutLogIdentityKey(log));
+      }
+    }
+
+    for (const log of dayLogs) {
+      const legacyKey = getWorkoutLogKey(log);
+      const isAdditionalSameDaySession =
+        (sessionCountByLegacyKey.get(legacyKey) || 0) > 1 &&
+        firstIdentityByLegacyKey.get(legacyKey) !== getWorkoutLogIdentityKey(log);
+      const eventId = getActivityXpEventId(log, isAdditionalSameDaySession);
       const { bucket, rawXp, isVerified, isPartialTata } = computeRawWorkoutXp(log);
 
       if (!isVerified || rawXp <= 0) {

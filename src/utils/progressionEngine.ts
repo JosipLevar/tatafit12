@@ -6,7 +6,7 @@ import {
   sortBenchmarkHistory,
 } from './benchmarkProgression';
 import { getZagrebDateString } from './dateUtils';
-import { applyXpReconciliation, getActivityXpEventId, getWorkoutLogKey } from './xpEngine';
+import { applyXpReconciliation, getActivityXpEventId, getWorkoutLogIdentityKey, getWorkoutLogKey } from './xpEngine';
 
 export interface CompletionResult {
   updatedProgression: UserProgression;
@@ -53,8 +53,8 @@ export function computeConsecutiveStreak(logs: WorkoutLog[], endDateKey: string 
 export function processWorkoutCompletion(
   workoutType: WorkoutType,
   workoutId: string,
-  difficultyFeedback: 'too_easy' | 'just_right' | 'too_hard',
-  painRating: number,
+  difficultyFeedback: 'too_easy' | 'just_right' | 'too_hard' | undefined,
+  painRating: number | undefined,
   currentProgression: UserProgression,
   allLogs: WorkoutLog[],
   modeUsed: TataWorkoutMode = 'standard',
@@ -109,7 +109,7 @@ export function processWorkoutCompletion(
   }
 
   // PAMETNA PROGRESIJA (Samo ako trening nije uzrokovao jaču bol <=3)
-  if (painRating <= 3) {
+  if (typeof painRating === 'number' && painRating >= 1 && painRating <= 3) {
     if (workoutType === 'shadow_boxing') {
       updated.shadowBoxingLevel = Math.min(5, (updated.shadowBoxingLevel || 1) + 1);
       updated.cardioEngineLevel = Math.min(10, (updated.cardioEngineLevel || 1) + 1);
@@ -239,7 +239,7 @@ export function processWorkoutCompletion(
     workoutType === 'challenge' && updated.challengePushups >= 100
   );
   checkAndUnlock('badge_pyramid_master', workoutType === 'pyramid');
-  checkAndUnlock('badge_first_run', workoutType === 'running' && painRating <= 2);
+  checkAndUnlock('badge_first_run', workoutType === 'running' && typeof painRating === 'number' && painRating <= 2);
   checkAndUnlock('badge_streak_3', updated.currentStreak >= 3);
   checkAndUnlock('badge_streak_5', updated.currentStreak >= 5);
   checkAndUnlock('badge_streak_7', updated.currentStreak >= 7);
@@ -461,14 +461,25 @@ export function processBenchmarkCompletion(
   const newlyUnlockedBadges: string[] = [];
   const updatedBase: UserProgression = JSON.parse(JSON.stringify(currentProgression));
 
-  const benchmarkLogKey = getWorkoutLogKey({
+  const benchmarkIdentity = {
     dateKey: effectiveDateStr,
     workoutId: benchmarkLog.workoutId,
-  });
-  const benchmarkEventId = getActivityXpEventId({
-    dateKey: effectiveDateStr,
-    workoutId: benchmarkLog.workoutId,
-  });
+    sessionId: benchmarkLog.sessionId,
+  };
+  const benchmarkLogKey = getWorkoutLogKey(benchmarkIdentity);
+  const sameWorkoutSessions = allLogs
+    .filter(log => getWorkoutLogKey(log) === benchmarkLogKey)
+    .slice()
+    .sort((a, b) => {
+      const byTime = (a.completedAt || '').localeCompare(b.completedAt || '');
+      return byTime !== 0
+        ? byTime
+        : getWorkoutLogIdentityKey(a).localeCompare(getWorkoutLogIdentityKey(b));
+    });
+  const isAdditionalSameDaySession =
+    sameWorkoutSessions.length > 1 &&
+    getWorkoutLogIdentityKey(sameWorkoutSessions[0]) !== getWorkoutLogIdentityKey(benchmarkLog);
+  const benchmarkEventId = getActivityXpEventId(benchmarkIdentity, isAdditionalSameDaySession);
   const wasAlreadyCountedInLedger = Boolean(
     currentProgression.xpLedger?.[benchmarkEventId] !== undefined ||
       currentProgression.xpLegacyLogKeys?.includes(benchmarkLogKey)

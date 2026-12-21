@@ -770,7 +770,13 @@ export function sanitizeWorkoutLogForFirestore(
     type,
     status,
     completedAt: (log.completedAt || new Date().toISOString()).slice(0, 40),
-    durationMinutes: clampNum(log.durationMinutes, 0, 600, 0),
+    durationMinutes:
+      typeof log.durationMinutes === 'number' &&
+      Number.isFinite(log.durationMinutes) &&
+      log.durationMinutes >= 0 &&
+      log.durationMinutes <= 600
+        ? log.durationMinutes
+        : 0,
     userNotes: (log.userNotes || '').slice(0, 1000),
     completedExerciseIds,
   };
@@ -785,8 +791,15 @@ export function sanitizeWorkoutLogForFirestore(
     }
   }
 
-  if (typeof log.painRating === 'number' && Number.isFinite(log.painRating)) {
-    docData.painRating = clampNum(log.painRating, 0, 10, 1);
+  // Session-level legacy pain scale is strictly 1–5. Structured painEvents remain 0–10.
+  if (
+    typeof log.painRating === 'number' &&
+    Number.isFinite(log.painRating) &&
+    Number.isInteger(log.painRating) &&
+    log.painRating >= 1 &&
+    log.painRating <= 5
+  ) {
+    docData.painRating = log.painRating;
   }
   if (difficultyFeedback) {
     docData.difficultyFeedback = difficultyFeedback;
@@ -798,22 +811,40 @@ export function sanitizeWorkoutLogForFirestore(
   if (log.modeUsed && ALLOWED_MODES.has(log.modeUsed)) {
     docData.modeUsed = log.modeUsed;
   }
-  if (typeof log.rpe === 'number' && !Number.isNaN(log.rpe)) {
-    docData.rpe = clampNum(log.rpe, 1, 10, 6);
+  if (
+    typeof log.rpe === 'number' &&
+    Number.isFinite(log.rpe) &&
+    log.rpe >= 1 &&
+    log.rpe <= 10
+  ) {
+    docData.rpe = log.rpe;
   }
   if (log.metrics && typeof log.metrics === 'object') {
     const m = log.metrics;
     const cleanMetrics: Record<string, unknown> = {};
-    if (typeof m.plannedDistanceKm === 'number' && !Number.isNaN(m.plannedDistanceKm)) {
-      cleanMetrics.plannedDistanceKm =
-        Math.round(clampNum(m.plannedDistanceKm, 0, 100, 0) * 100) / 100;
+    if (
+      typeof m.plannedDistanceKm === 'number' &&
+      Number.isFinite(m.plannedDistanceKm) &&
+      m.plannedDistanceKm > 0 &&
+      m.plannedDistanceKm <= 100
+    ) {
+      cleanMetrics.plannedDistanceKm = Math.round(m.plannedDistanceKm * 100) / 100;
     }
-    if (typeof m.actualDistanceKm === 'number' && !Number.isNaN(m.actualDistanceKm)) {
-      cleanMetrics.actualDistanceKm =
-        Math.round(clampNum(m.actualDistanceKm, 0, 100, 0) * 100) / 100;
+    if (
+      typeof m.actualDistanceKm === 'number' &&
+      Number.isFinite(m.actualDistanceKm) &&
+      m.actualDistanceKm > 0 &&
+      m.actualDistanceKm <= 100
+    ) {
+      cleanMetrics.actualDistanceKm = Math.round(m.actualDistanceKm * 100) / 100;
     }
-    if (typeof m.actualDurationSec === 'number' && !Number.isNaN(m.actualDurationSec)) {
-      cleanMetrics.actualDurationSec = Math.round(clampNum(m.actualDurationSec, 0, 86400, 0));
+    if (
+      typeof m.actualDurationSec === 'number' &&
+      Number.isFinite(m.actualDurationSec) &&
+      m.actualDurationSec > 0 &&
+      m.actualDurationSec <= 86400
+    ) {
+      cleanMetrics.actualDurationSec = Math.round(m.actualDurationSec);
     }
     if (
       typeof m.paceSecPerKm === 'number' &&
@@ -831,11 +862,23 @@ export function sanitizeWorkoutLogForFirestore(
     ) {
       cleanMetrics.avgHeartRate = Math.round(m.avgHeartRate);
     }
-    if (typeof m.plannedSteps === 'number' && !Number.isNaN(m.plannedSteps)) {
-      cleanMetrics.plannedSteps = Math.round(clampNum(m.plannedSteps, 0, 100000, 0));
+    if (
+      typeof m.plannedSteps === 'number' &&
+      Number.isFinite(m.plannedSteps) &&
+      Number.isInteger(m.plannedSteps) &&
+      m.plannedSteps > 0 &&
+      m.plannedSteps <= 100000
+    ) {
+      cleanMetrics.plannedSteps = m.plannedSteps;
     }
-    if (typeof m.actualSteps === 'number' && !Number.isNaN(m.actualSteps)) {
-      cleanMetrics.actualSteps = Math.round(clampNum(m.actualSteps, 0, 100000, 0));
+    if (
+      typeof m.actualSteps === 'number' &&
+      Number.isFinite(m.actualSteps) &&
+      Number.isInteger(m.actualSteps) &&
+      m.actualSteps > 0 &&
+      m.actualSteps <= 100000
+    ) {
+      cleanMetrics.actualSteps = m.actualSteps;
     }
     if (
       m.volumeVsPlan === 'less' ||
@@ -844,8 +887,13 @@ export function sanitizeWorkoutLogForFirestore(
     ) {
       cleanMetrics.volumeVsPlan = m.volumeVsPlan;
     }
-    if (typeof m.volumeDeltaPct === 'number' && !Number.isNaN(m.volumeDeltaPct)) {
-      cleanMetrics.volumeDeltaPct = Math.round(clampNum(m.volumeDeltaPct, -100, 500, 0));
+    if (
+      typeof m.volumeDeltaPct === 'number' &&
+      Number.isFinite(m.volumeDeltaPct) &&
+      m.volumeDeltaPct >= -100 &&
+      m.volumeDeltaPct <= 500
+    ) {
+      cleanMetrics.volumeDeltaPct = Math.round(m.volumeDeltaPct);
     }
     if (Array.isArray(m.soreAreas) && m.soreAreas.length > 0) {
       const cleanAreas = Array.from(
@@ -944,13 +992,17 @@ export function sanitizeWorkoutLogForFirestore(
             ? clampNum(item.actualCount, 0, 100000, 0)
             : undefined,
         rpe:
-          typeof item.rpe === 'number' && !Number.isNaN(item.rpe)
-            ? clampNum(item.rpe, 1, 10, 7)
+          typeof item.rpe === 'number' && Number.isFinite(item.rpe) && item.rpe >= 1 && item.rpe <= 10
+            ? item.rpe
             : undefined,
         executionQuality: safeQuality,
         painRating:
-          typeof item.painRating === 'number' && !Number.isNaN(item.painRating)
-            ? clampNum(item.painRating, 1, 5, 1)
+          typeof item.painRating === 'number' &&
+          Number.isFinite(item.painRating) &&
+          Number.isInteger(item.painRating) &&
+          item.painRating >= 1 &&
+          item.painRating <= 5
+            ? item.painRating
             : undefined,
         painRatingSource: safePainRatingSource,
         laterality: safeLaterality,
@@ -984,6 +1036,50 @@ export function sanitizeWorkoutLogForFirestore(
   }
 
   return docData;
+}
+
+/**
+ * Strictly validates known WorkoutMetrics fields for cloud and backup ingress.
+ * Invalid measurements are omitted; they are never clamped into a plausible result.
+ */
+export function sanitizeWorkoutMetrics(raw: unknown): WorkoutMetrics | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const m = raw as Record<string, unknown>;
+  const clean: WorkoutMetrics = {};
+
+  if (typeof m.plannedDistanceKm === 'number' && Number.isFinite(m.plannedDistanceKm) && m.plannedDistanceKm > 0 && m.plannedDistanceKm <= 100) {
+    clean.plannedDistanceKm = Math.round(m.plannedDistanceKm * 100) / 100;
+  }
+  if (typeof m.actualDistanceKm === 'number' && Number.isFinite(m.actualDistanceKm) && m.actualDistanceKm > 0 && m.actualDistanceKm <= 100) {
+    clean.actualDistanceKm = Math.round(m.actualDistanceKm * 100) / 100;
+  }
+  if (typeof m.actualDurationSec === 'number' && Number.isFinite(m.actualDurationSec) && m.actualDurationSec > 0 && m.actualDurationSec <= 86400) {
+    clean.actualDurationSec = Math.round(m.actualDurationSec);
+  }
+  if (typeof m.paceSecPerKm === 'number' && Number.isFinite(m.paceSecPerKm) && m.paceSecPerKm >= 120 && m.paceSecPerKm <= 2000) {
+    clean.paceSecPerKm = Math.round(m.paceSecPerKm);
+  }
+  if (typeof m.avgHeartRate === 'number' && Number.isFinite(m.avgHeartRate) && m.avgHeartRate >= 40 && m.avgHeartRate <= 230) {
+    clean.avgHeartRate = Math.round(m.avgHeartRate);
+  }
+  if (typeof m.plannedSteps === 'number' && Number.isInteger(m.plannedSteps) && m.plannedSteps > 0 && m.plannedSteps <= 100000) {
+    clean.plannedSteps = m.plannedSteps;
+  }
+  if (typeof m.actualSteps === 'number' && Number.isInteger(m.actualSteps) && m.actualSteps > 0 && m.actualSteps <= 100000) {
+    clean.actualSteps = m.actualSteps;
+  }
+  if (m.volumeVsPlan === 'less' || m.volumeVsPlan === 'as_planned' || m.volumeVsPlan === 'exceeded') {
+    clean.volumeVsPlan = m.volumeVsPlan;
+  }
+  if (typeof m.volumeDeltaPct === 'number' && Number.isFinite(m.volumeDeltaPct) && m.volumeDeltaPct >= -100 && m.volumeDeltaPct <= 500) {
+    clean.volumeDeltaPct = Math.round(m.volumeDeltaPct);
+  }
+  if (Array.isArray(m.soreAreas)) {
+    const areas = Array.from(new Set(m.soreAreas.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map(v => v.trim().slice(0, 40)))).slice(0, 8);
+    if (areas.length > 0) clean.soreAreas = areas;
+  }
+
+  return Object.keys(clean).length > 0 ? clean : undefined;
 }
 
 /**
@@ -1035,9 +1131,15 @@ export function deserializeWorkoutLogFromFirestore(d: Record<string, unknown>): 
           ...(typeof raw.actualCount === 'number' && !Number.isNaN(raw.actualCount)
             ? { actualCount: raw.actualCount }
             : {}),
-          ...(typeof raw.rpe === 'number' && !Number.isNaN(raw.rpe) ? { rpe: raw.rpe } : {}),
+          ...(typeof raw.rpe === 'number' && Number.isFinite(raw.rpe) && raw.rpe >= 1 && raw.rpe <= 10
+            ? { rpe: raw.rpe }
+            : {}),
           ...(safeQuality ? { executionQuality: safeQuality } : {}),
-          ...(typeof raw.painRating === 'number' && !Number.isNaN(raw.painRating)
+          ...(typeof raw.painRating === 'number' &&
+          Number.isFinite(raw.painRating) &&
+          Number.isInteger(raw.painRating) &&
+          raw.painRating >= 1 &&
+          raw.painRating <= 5
             ? { painRating: raw.painRating }
             : {}),
           ...(safePainRatingSource ? { painRatingSource: safePainRatingSource } : {}),
@@ -1070,8 +1172,15 @@ export function deserializeWorkoutLogFromFirestore(d: Record<string, unknown>): 
     type: d.type as WorkoutType,
     status: d.status as WorkoutLog['status'],
     completedAt: String(d.completedAt || ''),
-    durationMinutes: typeof d.durationMinutes === 'number' ? d.durationMinutes : 0,
-    ...(typeof d.painRating === 'number' && Number.isFinite(d.painRating)
+    durationMinutes:
+      typeof d.durationMinutes === 'number' && Number.isFinite(d.durationMinutes) && d.durationMinutes >= 0 && d.durationMinutes <= 600
+        ? d.durationMinutes
+        : 0,
+    ...(typeof d.painRating === 'number' &&
+    Number.isFinite(d.painRating) &&
+    Number.isInteger(d.painRating) &&
+    d.painRating >= 1 &&
+    d.painRating <= 5
       ? { painRating: d.painRating }
       : {}),
     ...(typeof d.difficultyFeedback === 'string' && ALLOWED_DIFFICULTIES.has(d.difficultyFeedback)
@@ -1087,8 +1196,8 @@ export function deserializeWorkoutLogFromFirestore(d: Record<string, unknown>): 
     ...(typeof d.modeUsed === 'string' && ALLOWED_MODES.has(d.modeUsed)
       ? { modeUsed: d.modeUsed as TataWorkoutMode }
       : {}),
-    ...(typeof d.rpe === 'number' && !Number.isNaN(d.rpe) ? { rpe: d.rpe } : {}),
-    ...(d.metrics && typeof d.metrics === 'object' ? { metrics: d.metrics as WorkoutMetrics } : {}),
+    ...(typeof d.rpe === 'number' && Number.isFinite(d.rpe) && d.rpe >= 1 && d.rpe <= 10 ? { rpe: d.rpe } : {}),
+    ...(sanitizeWorkoutMetrics(d.metrics) ? { metrics: sanitizeWorkoutMetrics(d.metrics)! } : {}),
     ...(d.schemaVersion === 2 ? { schemaVersion: 2 as const } : {}),
     ...(typeof d.plannedWorkoutId === 'string' ? { plannedWorkoutId: d.plannedWorkoutId } : {}),
     ...(typeof d.plannedTitle === 'string' ? { plannedTitle: d.plannedTitle } : {}),
@@ -1109,4 +1218,37 @@ export function deserializeWorkoutLogFromFirestore(d: Record<string, unknown>): 
       ? { sessionConfirmedWithoutExerciseTracking: d.sessionConfirmedWithoutExerciseTracking }
       : {}),
   };
+}
+
+/**
+ * Strict backup/cloud-ingress validator for a complete WorkoutLog.
+ * Invalid identity/status/date records are rejected; invalid optional metrics
+ * are omitted rather than clamped into plausible-looking measurements.
+ */
+export function sanitizeWorkoutLogForImport(raw: unknown): WorkoutLog | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const source = raw as Record<string, unknown>;
+  if (
+    typeof source.dateKey !== 'string' ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(source.dateKey) ||
+    typeof source.workoutId !== 'string' ||
+    source.workoutId.trim().length === 0 ||
+    source.workoutId.length > 128 ||
+    typeof source.type !== 'string' ||
+    !ALLOWED_WORKOUT_TYPES.has(source.type) ||
+    typeof source.status !== 'string' ||
+    !ALLOWED_STATUSES.has(source.status) ||
+    typeof source.completedAt !== 'string' ||
+    !Number.isFinite(Date.parse(source.completedAt))
+  ) {
+    return undefined;
+  }
+
+  const deserialized = deserializeWorkoutLogFromFirestore(source);
+  const sanitizedDoc = sanitizeWorkoutLogForFirestore(
+    deserialized,
+    'backup-import',
+    { preserveHistoricalSessionId: true }
+  );
+  return deserializeWorkoutLogFromFirestore(sanitizedDoc);
 }

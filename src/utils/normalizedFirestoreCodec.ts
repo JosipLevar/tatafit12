@@ -1192,8 +1192,7 @@ export function getWorkoutLogKey(
     return `${log.dateKey}__sid__${resolved.sessionId}`;
   }
   if (resolved?.format === 'historical_extended') {
-    // Dedicated compatibility namespace for pre-cutoff 65..128 sessionIds:
-    // preserves original identity without truncation or colliding with legacy `${dateKey}_${workoutId}`.
+    // Dedicated compatibility namespace for pre-cutoff 65..128 sessionIds.
     return `${log.dateKey}__hsid__${resolved.sessionId}`;
   }
   return `${log.dateKey}_${log.workoutId}`;

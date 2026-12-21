@@ -28,8 +28,8 @@ export interface WorkoutCompletionExtras {
 }
 
 export interface WorkoutCompletionSubmitInput {
-  difficulty: 'too_easy' | 'just_right' | 'too_hard';
-  painRating: number;
+  difficulty?: 'too_easy' | 'just_right' | 'too_hard';
+  painRating?: number;
   notes: string;
   rpe?: number;
   actualDurationMinutes?: number;
@@ -46,8 +46,8 @@ export interface WorkoutCompletionSubmitInput {
 export function dispatchWorkoutCompletionSubmit(
   input: WorkoutCompletionSubmitInput,
   onSubmitLog: (
-    difficulty: 'too_easy' | 'just_right' | 'too_hard',
-    painRating: number,
+    difficulty: 'too_easy' | 'just_right' | 'too_hard' | undefined,
+    painRating: number | undefined,
     notes: string,
     extras?: WorkoutCompletionExtras
   ) => void
@@ -101,8 +101,8 @@ export interface WorkoutCompletionModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSubmitLog: (
-    difficulty: 'too_easy' | 'just_right' | 'too_hard',
-    painRating: number,
+    difficulty: 'too_easy' | 'just_right' | 'too_hard' | undefined,
+    painRating: number | undefined,
     notes: string,
     extras?: WorkoutCompletionExtras
   ) => void;
@@ -117,8 +117,12 @@ const SORE_AREA_OPTIONS = [
 ];
 
 const RPE_OPTIONS: Array<{ value: number; hint: string }> = [
-  { value: 5, hint: 'Lagano' },
-  { value: 6, hint: 'Ugodno' },
+  { value: 1, hint: 'Vrlo lagano' },
+  { value: 2, hint: 'Lagano' },
+  { value: 3, hint: 'Umjereno lagano' },
+  { value: 4, hint: 'Umjereno' },
+  { value: 5, hint: 'Ugodno' },
+  { value: 6, hint: 'Taman (RIR 4)' },
   { value: 7, hint: 'Taman (RIR 3)' },
   { value: 8, hint: 'Čvrsto (RIR 2)' },
   { value: 9, hint: 'Vrlo teško' },
@@ -132,7 +136,6 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
   existingLog,
   plannedDistanceKm,
   plannedSteps,
-  initialChallengeReps,
   confirmedExercisesCount,
   skippedExercisesCount,
   unconfirmedExercisesCount,
@@ -142,8 +145,8 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
   onClose,
   onSubmitLog,
 }) => {
-  const [difficulty, setDifficulty] = useState<'too_easy' | 'just_right' | 'too_hard'>('just_right');
-  const [painRating, setPainRating] = useState<number>(1);
+  const [difficulty, setDifficulty] = useState<'too_easy' | 'just_right' | 'too_hard' | undefined>(undefined);
+  const [painRating, setPainRating] = useState<number | undefined>(undefined);
   const [notes, setNotes] = useState<string>('');
   // Phase 3.1: Session RPE is NEVER pre-selected as a measured value; starts undefined unless user picks it.
   const [rpe, setRpe] = useState<number | undefined>(() => getInitialCompletionModalRpe(existingLog));
@@ -161,7 +164,7 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
   // Walking / Challenge / Strength metrics
   const [stepsStr, setStepsStr] = useState<string>('');
   const [challengeRepsStr, setChallengeRepsStr] = useState<string>('');
-  const [volumeVsPlan, setVolumeVsPlan] = useState<'less' | 'as_planned' | 'exceeded'>('as_planned');
+  const [volumeVsPlan, setVolumeVsPlan] = useState<'less' | 'as_planned' | 'exceeded' | undefined>(undefined);
   const [soreAreas, setSoreAreas] = useState<string[]>([]);
   const isSubmittingRef = useRef<boolean>(false);
 
@@ -203,20 +206,18 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
     isSubmittingRef.current = false;
 
     if (existingLog && existingLog.status === 'completed') {
-      setDifficulty(existingLog.difficultyFeedback || 'just_right');
-      setPainRating(existingLog.painRating || 1);
+      setDifficulty(existingLog.difficultyFeedback);
+      setPainRating(existingLog.painRating);
       setNotes(existingLog.userNotes || '');
       setRpe(getInitialCompletionModalRpe(existingLog));
       setSoreAreas(existingLog.metrics?.soreAreas || []);
-      setVolumeVsPlan(existingLog.metrics?.volumeVsPlan || 'as_planned');
+      setVolumeVsPlan(existingLog.metrics?.volumeVsPlan);
       setSessionConfirmedWithoutExerciseTracking(
         existingLog.sessionConfirmedWithoutExerciseTracking === true
       );
 
       if (existingLog.metrics?.actualDistanceKm !== undefined) {
         setDistanceStr(String(existingLog.metrics.actualDistanceKm));
-      } else if (isRunning && plannedDistanceKm) {
-        setDistanceStr(plannedDistanceKm.toFixed(1));
       } else {
         setDistanceStr('');
       }
@@ -233,41 +234,29 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
 
       setAvgHrStr(existingLog.metrics?.avgHeartRate ? String(existingLog.metrics.avgHeartRate) : '');
       setStepsStr(
-        existingLog.metrics?.actualSteps
+        typeof existingLog.metrics?.actualSteps === 'number'
           ? String(existingLog.metrics.actualSteps)
-          : isWalking && plannedSteps
-          ? String(plannedSteps)
           : ''
       );
       setChallengeRepsStr(
-        existingLog.challengeRepsCompleted
+        typeof existingLog.challengeRepsCompleted === 'number'
           ? String(existingLog.challengeRepsCompleted)
-          : initialChallengeReps && initialChallengeReps > 0
-          ? String(initialChallengeReps)
           : ''
       );
     } else {
-      setDifficulty('just_right');
-      setPainRating(1);
+      setDifficulty(undefined);
+      setPainRating(undefined);
       setNotes('');
       setRpe(undefined);
       setSoreAreas([]);
-      setVolumeVsPlan('as_planned');
+      setVolumeVsPlan(undefined);
       setSessionConfirmedWithoutExerciseTracking(false);
-      setDistanceStr(isRunning && plannedDistanceKm ? plannedDistanceKm.toFixed(1) : '');
+      setDistanceStr('');
       setRunMinutesStr('');
       setRunSecondsStr('');
       setAvgHrStr('');
-      setStepsStr(
-        isWalking
-          ? String(initialChallengeReps && initialChallengeReps > 0 ? initialChallengeReps : plannedSteps || 8000)
-          : ''
-      );
-      setChallengeRepsStr(
-        isRepChallenge && initialChallengeReps && initialChallengeReps > 0
-          ? String(initialChallengeReps)
-          : ''
-      );
+      setStepsStr('');
+      setChallengeRepsStr('');
     }
   }, [
     isOpen,
@@ -279,7 +268,6 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
     isRepChallenge,
     plannedDistanceKm,
     plannedSteps,
-    initialChallengeReps,
   ]);
 
   if (!isOpen) return null;
@@ -382,7 +370,7 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
         metrics.volumeVsPlan =
           stepsDeltaPct >= 20 ? 'exceeded' : stepsDeltaPct <= -20 ? 'less' : 'as_planned';
       }
-    } else if (showVolumeToggle) {
+    } else if (showVolumeToggle && volumeVsPlan) {
       metrics.volumeVsPlan = volumeVsPlan;
     }
 
@@ -393,7 +381,7 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
       }
     }
 
-    if (painRating >= 2 && soreAreas.length > 0) {
+    if (painRating !== undefined && painRating >= 2 && soreAreas.length > 0) {
       metrics.soreAreas = soreAreas;
     }
 
@@ -669,7 +657,7 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
             </div>
           </div>
 
-          {/* Compact Session RPE Scale (5-10, strictly optional — never pre-selected) */}
+          {/* Compact Session RPE Scale (1-10, strictly optional — never pre-selected) */}
           <div>
             <div className="flex items-center justify-between mb-1.5">
               <label className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
@@ -686,14 +674,14 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
                 </span>
               )}
             </div>
-            <div className="grid grid-cols-6 gap-1.5">
+            <div className="grid grid-cols-10 gap-1">
               {RPE_OPTIONS.map(opt => (
                 <button
                   key={opt.value}
                   type="button"
                   data-testid={`session-rpe-${opt.value}`}
                   aria-pressed={rpe === opt.value}
-                  onClick={() => setRpe(rpe === opt.value ? undefined : opt.value)}
+                  onClick={() => setRpe(opt.value)}
                   className={`h-9 rounded-xl font-mono font-bold text-xs border transition-all cursor-pointer ${
                     rpe === opt.value
                       ? opt.value >= 9
@@ -716,9 +704,13 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
                 <HeartPulse className="w-4 h-4 text-emerald-400" />
                 <span>Status leđa & zglobova (1-5)</span>
               </label>
-              <span className={`text-xs font-bold ${painLabels[painRating].color}`}>
-                {painRating}/5
-              </span>
+              <div className="flex items-center gap-2">
+                {painRating !== undefined ? (
+                  <span className={`text-xs font-bold ${painLabels[painRating].color}`}>{painRating}/5</span>
+                ) : (
+                  <span className="text-[11px] text-slate-500">Nije odabrano</span>
+                )}
+              </div>
             </div>
 
             <div className="flex items-center gap-2 mb-1.5">
@@ -742,11 +734,11 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
               ))}
             </div>
             <p className="text-[11px] text-slate-400 italic">
-              {painLabels[painRating].title}
+              {painRating !== undefined ? painLabels[painRating].title : 'Opcionalno — odaberi samo ako želiš zabilježiti stanje.'}
             </p>
 
             {/* Optional Sore Area Quick Chips when discomfort >= 2 */}
-            {painRating >= 2 && (
+            {painRating !== undefined && painRating >= 2 && (
               <div className="mt-2.5 pt-2 border-t border-slate-800/80">
                 <span className="text-[11px] font-semibold text-slate-400 block mb-1.5">
                   Gdje si osjetio zatezanje ili nelagodu? (opcionalno)

@@ -17,6 +17,7 @@ import {
   resolveAnyStoredWorkoutSessionId,
   sanitizeExerciseFeedbackMap,
   sanitizeExerciseSetsMap,
+  sanitizeWorkoutLogForImport,
 } from './workoutLogSanitizer';
 import { getWorkoutLogEffectiveRecencyMs, getWorkoutLogKey } from './normalizedFirestoreCodec';
 import {
@@ -858,14 +859,29 @@ export function importBackupJSON(
 ): { success: boolean; message: string } {
   try {
     const data = JSON.parse(jsonStr);
-    if (!data.progression || !data.workoutLogs) {
+    if (
+      !data ||
+      typeof data !== 'object' ||
+      !data.progression ||
+      typeof data.progression !== 'object' ||
+      Array.isArray(data.progression) ||
+      !Array.isArray(data.workoutLogs)
+    ) {
       return { success: false, message: 'Neispravan format sigurnosne kopije.' };
+    }
+
+    const sanitizedLogs = data.workoutLogs.map((raw: unknown) => sanitizeWorkoutLogForImport(raw));
+    if (sanitizedLogs.some((log: WorkoutLog | undefined) => !log)) {
+      return {
+        success: false,
+        message: 'Sigurnosna kopija sadrži neispravan zapis treninga. Nijedan podatak nije promijenjen.',
+      };
     }
 
     const keys = getProfileKeys(profileId);
     localStorage.setItem(keys.PROGRESSION, JSON.stringify(data.progression));
-    localStorage.setItem(keys.LOGS, JSON.stringify(data.workoutLogs));
-    if (data.todayState) {
+    localStorage.setItem(keys.LOGS, JSON.stringify(sanitizedLogs));
+    if (data.todayState && typeof data.todayState === 'object' && !Array.isArray(data.todayState)) {
       localStorage.setItem(keys.DAY_EXERCISES_STATE, JSON.stringify(data.todayState));
     }
 
