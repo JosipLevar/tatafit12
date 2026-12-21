@@ -899,30 +899,27 @@ function sanitizeBackupProgression(raw: unknown): UserProgression | null {
     const value = raw[key];
     if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) return null;
   }
-  if (
-    !isStringArray(raw.unlockedBadges, 1000) ||
-    !isPlainBackupRecord(raw.preferences) ||
-    typeof raw.preferences.dadMode !== 'boolean' ||
-    typeof raw.preferences.soundEnabled !== 'boolean' ||
-    typeof raw.preferences.backInjuryAwareness !== 'boolean' ||
-    (raw.preferences.voiceCuesEnabled !== undefined && typeof raw.preferences.voiceCuesEnabled !== 'boolean') ||
-    (raw.preferences.activeTataMode !== undefined &&
-      !['standard', 'micro', 'full'].includes(String(raw.preferences.activeTataMode)))
-  ) return null;
+  if (!isStringArray(raw.unlockedBadges, 1000) || !isPlainBackupRecord(raw.preferences)) return null;
+  if (typeof raw.preferences.dadMode !== 'boolean' ||
+      typeof raw.preferences.soundEnabled !== 'boolean' ||
+      typeof raw.preferences.backInjuryAwareness !== 'boolean') return null;
+  if (raw.preferences.voiceCuesEnabled !== undefined &&
+      typeof raw.preferences.voiceCuesEnabled !== 'boolean') return null;
+  if (raw.preferences.activeTataMode !== undefined &&
+      !['standard', 'micro', 'full'].includes(String(raw.preferences.activeTataMode))) return null;
 
-  const nullableDates = ['lastCompletedDate', 'lastSkippedDate'] as const;
-  for (const key of nullableDates) {
-    if (raw[key] !== null && !isValidBackupDateKey(raw[key])) return null;
+  for (const key of ['lastCompletedDate', 'lastSkippedDate'] as const) {
+    if (raw[key] !== undefined && raw[key] !== null && !isValidBackupDateKey(raw[key])) return null;
   }
-  const optionalNonNegative = ['restDaysCount', 'xpBaseline'] as const;
-  for (const key of optionalNonNegative) {
+  for (const key of ['restDaysCount', 'xpBaseline'] as const) {
     const value = raw[key];
     if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) || value < 0)) return null;
   }
   if (raw.completionEventIds !== undefined && !isStringArray(raw.completionEventIds)) return null;
   if (raw.xpLegacyLogKeys !== undefined && !isStringArray(raw.xpLegacyLogKeys)) return null;
   if (raw.redeemedRewardIds !== undefined && !isStringArray(raw.redeemedRewardIds, 5000)) return null;
-  if (raw.xpLegacyCutoffDate !== undefined && !isValidBackupDateKey(raw.xpLegacyCutoffDate)) return null;
+  if (raw.xpLegacyCutoffDate !== undefined && raw.xpLegacyCutoffDate !== null &&
+      !isValidBackupDateKey(raw.xpLegacyCutoffDate)) return null;
   if (raw.xpMigratedAt !== undefined &&
       (typeof raw.xpMigratedAt !== 'string' || !Number.isFinite(Date.parse(raw.xpMigratedAt)))) return null;
   if (raw.xpLedger !== undefined) {
@@ -936,21 +933,16 @@ function sanitizeBackupProgression(raw: unknown): UserProgression | null {
   if (raw.benchmarkHistory !== undefined && !Array.isArray(raw.benchmarkHistory)) return null;
   if (raw.equipmentInventory !== undefined && !isStringArray(raw.equipmentInventory, 100)) return null;
 
+  const defaults = getDefaultProgression();
   return {
+    ...defaults,
     ...(raw as unknown as UserProgression),
     equipmentInventory: normalizeUserEquipmentInventory(
       raw.equipmentInventory as UserProgression['equipmentInventory']
     ),
     preferences: {
-      dadMode: raw.preferences.dadMode,
-      soundEnabled: raw.preferences.soundEnabled,
-      backInjuryAwareness: raw.preferences.backInjuryAwareness,
-      ...(raw.preferences.voiceCuesEnabled !== undefined
-        ? { voiceCuesEnabled: raw.preferences.voiceCuesEnabled }
-        : {}),
-      ...(raw.preferences.activeTataMode !== undefined
-        ? { activeTataMode: raw.preferences.activeTataMode as UserProgression['preferences']['activeTataMode'] }
-        : {}),
+      ...defaults.preferences,
+      ...(raw.preferences as UserProgression['preferences']),
     },
   };
 }
@@ -1057,7 +1049,12 @@ export function importBackupJSON(
 
   const keys = getProfileKeys(profileId);
   const targetKeys = [keys.PROGRESSION, keys.LOGS, keys.DAY_EXERCISES_STATE];
-  const previousValues = targetKeys.map(key => storage.getItem(key));
+  let previousValues: Array<string | null>;
+  try {
+    previousValues = targetKeys.map(key => storage.getItem(key));
+  } catch {
+    return { success: false, message: 'Trenutno nije moguće sigurno pročitati postojeće podatke. Uvoz nije pokrenut.' };
+  }
   const nextValues = [
     JSON.stringify(sanitizedProgression),
     JSON.stringify(sanitizedLogs),
