@@ -11,6 +11,7 @@ import {
   parseTataModeCategoryFromWorkoutId,
 } from './tataModeEngine';
 import { analyzeCompletedLogExecution } from './trainingBalanceEngine';
+import { getWorkoutLogIdentityKey, deduplicateWorkoutLogs } from './workoutLogIdentity';
 
 // ============================================================================
 // TATAFIT 2.0 – XP ENGINE LITE (Phase 4, Step 3B.1)
@@ -161,11 +162,15 @@ export function getLevelInfo(totalXp: number): XpLevelInfo {
 /**
  * Stable unique event key for a WorkoutLog (aligned with Firestore doc ID key).
  */
-export function getWorkoutLogKey(log: Pick<WorkoutLog, 'dateKey' | 'workoutId'>): string {
-  return `${log.dateKey}__${log.workoutId}`;
+export function getWorkoutLogKey(
+  log: Pick<WorkoutLog, 'dateKey' | 'workoutId' | 'sessionId'>
+): string {
+  return getWorkoutLogIdentityKey(log);
 }
 
-export function getActivityXpEventId(log: Pick<WorkoutLog, 'dateKey' | 'workoutId'>): string {
+export function getActivityXpEventId(
+  log: Pick<WorkoutLog, 'dateKey' | 'workoutId' | 'sessionId'>
+): string {
   return `act:${getWorkoutLogKey(log)}`;
 }
 
@@ -846,12 +851,7 @@ export function computeXpReconciliation(
   const legacyKeySet = new Set(xpLegacyLogKeys);
 
   // Deduplicate logs by unique log key (prevents duplicate saves/syncs from double-counting)
-  const uniqueLogsMap = new Map<string, WorkoutLog>();
-  for (const log of workoutLogs) {
-    if (!log || !log.dateKey || !log.workoutId) continue;
-    uniqueLogsMap.set(getWorkoutLogKey(log), log);
-  }
-  const uniqueLogs = Array.from(uniqueLogsMap.values());
+  const uniqueLogs = deduplicateWorkoutLogs(workoutLogs);
 
   // Group non-legacy logs by dateKey for daily caps
   const logsByDate = new Map<string, WorkoutLog[]>();
