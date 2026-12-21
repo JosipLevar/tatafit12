@@ -875,25 +875,26 @@ function isStringArray(value: unknown, maxItems = 10000): value is string[] {
 function sanitizeBackupProgression(raw: unknown): UserProgression | null {
   if (!isPlainBackupRecord(raw)) return null;
   const defaults = getDefaultProgression();
-  const requiredNumericKeys = [
-    'calisthenicsLevel', 'runningLevel', 'runningDistanceKm', 'cardioEngineLevel',
-    'challengePushups', 'walkingStepsTarget', 'coreChallengeReps', 'squatsChallengeReps',
-    'shadowBoxingLevel', 'bjjFlowLevel', 'animalFlowLevel', 'backRehabCount',
-    'totalWorkoutsCompleted', 'skippedWorkoutsCount', 'currentStreak', 'bestStreak',
-    'xp', 'spentXp', 'streakFreezes',
-  ];
+  const requiredNumericKeys = ['calisthenicsLevel', 'runningLevel', 'runningDistanceKm',
+    'cardioEngineLevel', 'challengePushups', 'walkingStepsTarget', 'coreChallengeReps',
+    'squatsChallengeReps', 'shadowBoxingLevel', 'bjjFlowLevel', 'animalFlowLevel',
+    'backRehabCount', 'totalWorkoutsCompleted', 'skippedWorkoutsCount', 'currentStreak',
+    'bestStreak', 'xp', 'spentXp', 'streakFreezes'];
   for (const key of requiredNumericKeys) {
     const value = raw[key];
-    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1000000000) return null;
+    if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) ||
+        value < 0 || value > 1000000000)) return null;
   }
-  if (!isStringArray(raw.unlockedBadges, 1000) || !isPlainBackupRecord(raw.preferences)) return null;
-  if (typeof raw.preferences.dadMode !== 'boolean' ||
-      typeof raw.preferences.soundEnabled !== 'boolean' ||
-      typeof raw.preferences.backInjuryAwareness !== 'boolean') return null;
-  if (raw.preferences.voiceCuesEnabled !== undefined &&
-      typeof raw.preferences.voiceCuesEnabled !== 'boolean') return null;
-  if (raw.preferences.activeTataMode !== undefined &&
-      !['standard', 'micro', 'full'].includes(String(raw.preferences.activeTataMode))) return null;
+  if (typeof raw.xp !== 'number' || typeof raw.totalWorkoutsCompleted !== 'number') return null;
+
+  if (raw.unlockedBadges !== undefined && !isStringArray(raw.unlockedBadges, 1000)) return null;
+  if (raw.preferences !== undefined && !isPlainBackupRecord(raw.preferences)) return null;
+  const preferences = isPlainBackupRecord(raw.preferences) ? raw.preferences : {};
+  for (const key of ['dadMode', 'soundEnabled', 'backInjuryAwareness', 'voiceCuesEnabled'] as const) {
+    if (preferences[key] !== undefined && typeof preferences[key] !== 'boolean') return null;
+  }
+  if (preferences.activeTataMode !== undefined &&
+      !['standard', 'micro', 'full'].includes(String(preferences.activeTataMode))) return null;
 
   for (const key of ['lastCompletedDate', 'lastSkippedDate'] as const) {
     if (raw[key] !== undefined && raw[key] !== null && !isValidBackupDateKey(raw[key])) return null;
@@ -928,7 +929,7 @@ function sanitizeBackupProgression(raw: unknown): UserProgression | null {
     ),
     preferences: {
       ...defaults.preferences,
-      ...(raw.preferences as UserProgression['preferences']),
+      ...(preferences as UserProgression['preferences']),
     },
   };
 }
