@@ -1429,8 +1429,8 @@ function TataFitDashboard({
   };
 
   const handleSubmitLog = (
-    difficulty: 'too_easy' | 'just_right' | 'too_hard',
-    painRating: number,
+    difficulty: 'too_easy' | 'just_right' | 'too_hard' | undefined,
+    painRating: number | undefined,
     userNotes: string,
     extras?: WorkoutCompletionExtras
   ) => {
@@ -1440,11 +1440,7 @@ function TataFitDashboard({
     const targetPlannedWorkout = calendarCompletionTarget?.workout || plannedBaseWorkout;
     const targetMode = calendarCompletionTarget?.mode || tataWorkoutMode;
     const targetVolumeReduced = !isRetroactiveDate && !!todayReadiness?.isVolumeReduced;
-    const targetDuration =
-      extras?.actualDurationMinutes ??
-      (calendarCompletionTarget
-        ? getWorkoutDurationInfo(targetWorkout, targetMode, false).minutes
-        : adjustedDurationMin);
+    const actualDurationMinutes = extras?.actualDurationMinutes;
 
     const mainGuard = evaluateMainWorkoutSaveGuard(workoutLogsRef.current, effectiveDate, {
       editTarget: completionModalEditTargetRef.current,
@@ -1467,10 +1463,10 @@ function TataFitDashboard({
       isRetroactiveDate,
       todayState: todayStateRef.current,
       exerciseReplacements: isRetroactiveDate ? {} : exerciseReplacements,
-      difficulty,
-      painRating,
+      ...(difficulty ? { difficulty } : {}),
+      ...(painRating !== undefined ? { painRating } : {}),
       userNotes,
-      durationMinutes: targetDuration,
+      durationMinutes: actualDurationMinutes,
       extras,
       existingCompletedLog: existingLogForDate,
       exerciseFeedback: isRetroactiveDate ? undefined : todayStateRef.current.exerciseFeedback,
