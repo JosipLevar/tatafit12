@@ -16,6 +16,7 @@ import {
 import { generateWorkoutForDate } from '../utils/dailyWorkoutGenerator';
 import { getWorkoutDurationInfo, transformExerciseForMode } from '../utils/exerciseTarget';
 import { formatLogMetricsLine } from '../utils/loadMonitor';
+import { getCanonicalWorkoutLogIdentity } from '../utils/workoutLogSanitizer';
 import {
   ArrowLeftRight,
   Calendar as CalendarIcon,
@@ -111,7 +112,15 @@ export const WorkoutCalendar: React.FC<WorkoutCalendarProps> = ({
     const priority = (s: WorkoutLog['status']) =>
       s === 'completed' ? 3 : s === 'rest_day' ? 2 : 1;
 
+    const uniqueByIdentity = new Map<string, WorkoutLog>();
     logs.forEach(log => {
+      const identity = getCanonicalWorkoutLogIdentity(log);
+      const previous = uniqueByIdentity.get(identity);
+      if (!previous || (log.completedAt || '').localeCompare(previous.completedAt || '') >= 0) {
+        uniqueByIdentity.set(identity, log);
+      }
+    });
+    uniqueByIdentity.forEach(log => {
       const list = map.get(log.dateKey) || [];
       list.push(log);
       map.set(log.dateKey, list);
@@ -127,10 +136,13 @@ export const WorkoutCalendar: React.FC<WorkoutCalendarProps> = ({
     return map;
   }, [logs]);
 
-  const logByDate = useMemo(
-    () => new Map(Array.from(logsByDate.entries()).map(([dateKey, dayLogs]) => [dateKey, dayLogs[0]])),
-    [logsByDate]
-  );
+  const logByDate = useMemo(() => {
+    const primaryByDate = new Map<string, WorkoutLog>();
+    logsByDate.forEach((dayLogs, dateKey) => {
+      if (dayLogs[0]) primaryByDate.set(dateKey, dayLogs[0]);
+    });
+    return primaryByDate;
+  }, [logsByDate]);
 
   const monthCells = useMemo(() => buildMonthGrid(viewYear, viewMonth0), [viewYear, viewMonth0]);
 
