@@ -41,6 +41,30 @@ function isValidProfileId(val: unknown): val is ProfileId {
   return val === 'joza';
 }
 
+/**
+ * Mirrors src/utils/workoutLogSanitizer.ts getCanonicalWorkoutLogIdentity.
+ * Session-backed logs are keyed by immutable sessionId; legacy logs retain
+ * dateKey + workoutId so old records remain addressable without fabricated IDs.
+ */
+function getServerWorkoutLogIdentity(log: any): string {
+  const dateKey = typeof log?.dateKey === 'string' ? log.dateKey.trim() : '';
+  const workoutId =
+    typeof log?.workoutId === 'string' && log.workoutId.trim()
+      ? log.workoutId.trim()
+      : 'session';
+  const sessionId =
+    typeof log?.sessionId === 'string' &&
+    log.sessionId.length >= 1 &&
+    log.sessionId.length <= 128 &&
+    /^[a-zA-Z0-9_\\-]+$/.test(log.sessionId)
+      ? log.sessionId
+      : undefined;
+
+  return sessionId
+    ? `session::${dateKey}::${sessionId}`
+    : `legacy::${dateKey}__${workoutId}`;
+}
+
 const DEFAULT_EQUIPMENT_INVENTORY = [
   'yoga_mat',
   'yoga_blocks',
@@ -753,16 +777,22 @@ export function createApp(options: CreateAppOptions = {}) {
       );
 
       const logMap = new Map<string, any>();
+      const isRemoved = (log: any, identity: string) => {
+        if (removedSet.has(identity)) return true;
+        // Backward compatibility for existing callers deleting a legacy log by date_workout.
+        if (!log?.sessionId && removedSet.has(`${log.dateKey}_${log.workoutId}`)) return true;
+        return false;
+      };
       existingLogs.forEach((l: any) => {
         if (l && l.dateKey && l.workoutId) {
-          const key = `${l.dateKey}_${l.workoutId}`;
-          if (!removedSet.has(key)) logMap.set(key, l);
+          const key = getServerWorkoutLogIdentity(l);
+          if (!isRemoved(l, key)) logMap.set(key, l);
         }
       });
       incomingLogs.forEach((l: any) => {
         if (l && l.dateKey && l.workoutId) {
-          const key = `${l.dateKey}_${l.workoutId}`;
-          if (!removedSet.has(key)) logMap.set(key, l);
+          const key = getServerWorkoutLogIdentity(l);
+          if (!isRemoved(l, key)) logMap.set(key, l);
         }
       });
       const mergedLogs = Array.from(logMap.values()).sort((a, b) =>
