@@ -688,6 +688,10 @@ export function computeTrainingBalance(
   };
 
   const analyzedCompleted: AnalyzedLogExecution[] = [];
+  const completedDates = new Set(
+    relevantLogs.filter(log => log.status === 'completed').map(log => log.dateKey)
+  );
+  const countedRestDates = new Set<string>();
 
   for (const log of relevantLogs) {
     const daysAgo = diffDaysBetweenDateKeys(asOfDate, log.dateKey);
@@ -695,7 +699,10 @@ export function computeTrainingBalance(
 
     if (daysAgo <= 6) {
       if (log.status === 'rest_day') {
-        sessionBreakdown7d.restDays += 1;
+        if (!completedDates.has(log.dateKey) && !countedRestDates.has(log.dateKey)) {
+          sessionBreakdown7d.restDays += 1;
+          countedRestDates.add(log.dateKey);
+        }
         continue;
       }
       if (log.status === 'skipped') {
