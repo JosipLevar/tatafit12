@@ -26,6 +26,7 @@ import {
   getExerciseAlternatives,
   getWorkoutDatabase,
 } from '../data/workouts';
+import { compareWorkoutLogsNewestFirst } from './workoutLogSanitizer';
 import {
   BenchmarkScaling,
   enforceBenchmarkPushupConstraintsOnWorkout,
@@ -396,7 +397,7 @@ export function computeStrengthQueueState(
   // Strictly prior logs for recommending what comes next on asOfDate
   const priorLogs = workoutLogs
     .filter(l => l.dateKey < asOfDate)
-    .sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+    .sort(compareWorkoutLogsNewestFirst);
 
   const slotLastDates: Record<StrengthQueueSlot, string | null> = {
     A: null,
@@ -439,19 +440,18 @@ export function computeStrengthQueueState(
 
   // Count consecutive recent rest days leading up to asOfDate (purely informational — zero penalty/debt)
   let consecutiveRestDays = 0;
-  const byDate = new Map<string, WorkoutLog>();
-  for (const l of priorLogs) {
-    if (!byDate.has(l.dateKey)) {
-      byDate.set(l.dateKey, l);
-    }
-  }
+  const completedDates = new Set(
+    priorLogs.filter(log => log.status === 'completed').map(log => log.dateKey)
+  );
+  const restDates = new Set(
+    priorLogs.filter(log => log.status === 'rest_day').map(log => log.dateKey)
+  );
   const [y, m, d] = asOfDate.split('-').map(Number);
   const cursor = new Date(Date.UTC(y, m - 1, d));
   for (let i = 1; i <= 14; i++) {
     cursor.setUTCDate(cursor.getUTCDate() - 1);
     const key = cursor.toISOString().slice(0, 10);
-    const entry = byDate.get(key);
-    if (entry && entry.status === 'rest_day') {
+    if (restDates.has(key) && !completedDates.has(key)) {
       consecutiveRestDays += 1;
     } else {
       break;
@@ -836,9 +836,9 @@ export function computeAdaptiveRecommendation(
       balanceReport.categories.horizontal_push.daysSinceLastTrained <= 2) ||
     queueState.lastCompletedSlot === 'B';
 
-  const yesterdayLog = priorLogs
-    .filter(l => l.status === 'completed')
-    .find(l => diffDaysBetweenDateKeys(dateKey, l.dateKey) === 1);
+  const yesterdayLog = priorLogs.find(
+    l => l.status === 'completed' && diffDaysBetweenDateKeys(dateKey, l.dateKey) === 1
+  );
 
   for (const wType of candidateTypes) {
     const template = database.find(w => w.type === wType);
