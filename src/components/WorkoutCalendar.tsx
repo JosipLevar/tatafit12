@@ -104,20 +104,33 @@ export const WorkoutCalendar: React.FC<WorkoutCalendarProps> = ({
   const [selectedDateKey, setSelectedDateKey] = useState<string>(todayStr);
   const [selectedMode, setSelectedMode] = useState<TataWorkoutMode>(defaultMode);
 
-  // Map dateKey -> highest-priority log (completed > rest_day > skipped)
-  const logByDate = useMemo(() => {
-    const map = new Map<string, WorkoutLog>();
+  // Keep every session for a date. The primary log is only a display choice;
+  // distinct sessionIds must never disappear from the calendar's day summary.
+  const logsByDate = useMemo(() => {
+    const map = new Map<string, WorkoutLog[]>();
     const priority = (s: WorkoutLog['status']) =>
       s === 'completed' ? 3 : s === 'rest_day' ? 2 : 1;
 
     logs.forEach(log => {
-      const existing = map.get(log.dateKey);
-      if (!existing || priority(log.status) >= priority(existing.status)) {
-        map.set(log.dateKey, log);
-      }
+      const list = map.get(log.dateKey) || [];
+      list.push(log);
+      map.set(log.dateKey, list);
     });
+
+    for (const list of map.values()) {
+      list.sort((a, b) => {
+        const byStatus = priority(b.status) - priority(a.status);
+        if (byStatus !== 0) return byStatus;
+        return (b.completedAt || '').localeCompare(a.completedAt || '');
+      });
+    }
     return map;
   }, [logs]);
+
+  const logByDate = useMemo(
+    () => new Map(Array.from(logsByDate.entries()).map(([dateKey, dayLogs]) => [dateKey, dayLogs[0]])),
+    [logsByDate]
+  );
 
   const monthCells = useMemo(() => buildMonthGrid(viewYear, viewMonth0), [viewYear, viewMonth0]);
 
@@ -149,7 +162,8 @@ export const WorkoutCalendar: React.FC<WorkoutCalendarProps> = ({
     setSelectedDateKey(todayStr);
   };
 
-  const selectedLog = logByDate.get(selectedDateKey);
+  const selectedLogs = logsByDate.get(selectedDateKey) || [];
+  const selectedLog = selectedLogs[0];
   const isFutureDate = selectedDateKey > todayStr;
   const isTodaySelected = selectedDateKey === todayStr;
   const isYesterdaySelected = selectedDateKey === yesterdayStr;
@@ -518,7 +532,7 @@ export const WorkoutCalendar: React.FC<WorkoutCalendarProps> = ({
               <div>
                 <span className="text-[10px] uppercase font-bold text-slate-500 block">Trajanje</span>
                 <span className="text-sm font-bold text-white font-mono">
-                  {selectedLog.durationMinutes} min
+                  {selectedLog.durationMinutes > 0 ? `${selectedLog.durationMinutes} min` : 'Nije zabilježeno'}
                 </span>
               </div>
               <div>
@@ -544,6 +558,28 @@ export const WorkoutCalendar: React.FC<WorkoutCalendarProps> = ({
                 "{selectedLog.userNotes}"
               </p>
             )}
+          </div>
+        )}
+
+        {selectedLogs.length > 1 && (
+          <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/60 p-3">
+            <div className="text-[10px] uppercase tracking-wider font-bold text-slate-500">
+              Sve aktivnosti ovog dana ({selectedLogs.length})
+            </div>
+            {selectedLogs.slice(1).map(log => (
+              <div key={log.sessionId || `${log.dateKey}_${log.workoutId}`} className="flex items-start justify-between gap-3 border-t border-slate-800 pt-2">
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-slate-200">{log.title}</div>
+                  <div className="text-[10px] text-slate-500">
+                    {log.status === 'completed' ? 'Odrađeno' : log.status === 'rest_day' ? 'Dan odmora' : 'Preskočeno'}
+                    {log.durationMinutes > 0 ? ` · ${log.durationMinutes} min` : ''}
+                  </div>
+                </div>
+                <div className="text-[10px] text-slate-400 shrink-0">
+                  {typeof log.painRating === 'number' ? `Bol ${log.painRating}/5` : 'Bol —'}
+                </div>
+              </div>
+            ))}
           </div>
         )}
 
