@@ -448,6 +448,26 @@ describe('Phase 3.1 — Korekcija A: Exercise Progression Integrity & Real Data 
     );
   });
 
+  it('C3: duplicate copies of one canonical session count as one progression exposure', () => {
+    const log = makeVerifiedLog('strength_a', '2026-12-19', {
+      sessionPainRating: 1,
+      allExerciseFeedback: {
+        rpe: 6,
+        executionQuality: 'clean',
+        painRating: 1,
+      },
+    });
+    const duplicate = { ...log };
+
+    const exposures = extractVerifiedExerciseExposures(
+      'legs_tempo_box_squat',
+      [log, duplicate],
+      '2026-12-20'
+    );
+
+    assert.equal(exposures.length, 1);
+  });
+
   it('C3: Training Balance uses per-exercise pain when session pain is absent', () => {
     const makePainLog = (painRating: number): WorkoutLog => {
       const log = makeVerifiedLog('strength_a', '2026-12-19', {
@@ -478,7 +498,18 @@ describe('Phase 3.1 — Korekcija A: Exercise Progression Integrity & Real Data 
       '2026-12-20',
       DEFAULT_USER_EQUIPMENT
     );
+    const duplicatedSession = makePainLog(1);
+    const duplicatedBalance = computeTrainingBalance(
+      [duplicatedSession, { ...duplicatedSession }],
+      '2026-12-20',
+      DEFAULT_USER_EQUIPMENT
+    );
 
+    assert.equal(
+      duplicatedBalance.categories.knee_dominant.workUnits7d,
+      painFree.categories.knee_dominant.workUnits7d,
+      'Duplicate copies of the same session must not double category volume'
+    );
     assert.equal(painful.categories.knee_dominant.avgPainRating7d, 4);
     assert.ok(
       painful.categories.knee_dominant.workUnits7d <
