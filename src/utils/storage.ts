@@ -874,30 +874,17 @@ function isStringArray(value: unknown, maxItems = 10000): value is string[] {
 
 function sanitizeBackupProgression(raw: unknown): UserProgression | null {
   if (!isPlainBackupRecord(raw)) return null;
-  const requiredNumericRanges: Record<string, [number, number]> = {
-    calisthenicsLevel: [1, 10],
-    runningLevel: [1, 10],
-    runningDistanceKm: [0.1, 100],
-    cardioEngineLevel: [1, 10],
-    challengePushups: [0, 100000],
-    walkingStepsTarget: [0, 1000000],
-    coreChallengeReps: [0, 100000],
-    squatsChallengeReps: [0, 100000],
-    shadowBoxingLevel: [1, 5],
-    bjjFlowLevel: [1, 5],
-    animalFlowLevel: [1, 5],
-    backRehabCount: [0, 1000000],
-    totalWorkoutsCompleted: [0, 10000000],
-    skippedWorkoutsCount: [0, 10000000],
-    currentStreak: [0, 1000000],
-    bestStreak: [0, 1000000],
-    xp: [0, 1000000000],
-    spentXp: [0, 1000000000],
-    streakFreezes: [0, 100000],
-  };
-  for (const [key, [min, max]] of Object.entries(requiredNumericRanges)) {
+  const defaults = getDefaultProgression();
+  const requiredNumericKeys = [
+    'calisthenicsLevel', 'runningLevel', 'runningDistanceKm', 'cardioEngineLevel',
+    'challengePushups', 'walkingStepsTarget', 'coreChallengeReps', 'squatsChallengeReps',
+    'shadowBoxingLevel', 'bjjFlowLevel', 'animalFlowLevel', 'backRehabCount',
+    'totalWorkoutsCompleted', 'skippedWorkoutsCount', 'currentStreak', 'bestStreak',
+    'xp', 'spentXp', 'streakFreezes',
+  ];
+  for (const key of requiredNumericKeys) {
     const value = raw[key];
-    if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) return null;
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1000000000) return null;
   }
   if (!isStringArray(raw.unlockedBadges, 1000) || !isPlainBackupRecord(raw.preferences)) return null;
   if (typeof raw.preferences.dadMode !== 'boolean' ||
@@ -933,7 +920,6 @@ function sanitizeBackupProgression(raw: unknown): UserProgression | null {
   if (raw.benchmarkHistory !== undefined && !Array.isArray(raw.benchmarkHistory)) return null;
   if (raw.equipmentInventory !== undefined && !isStringArray(raw.equipmentInventory, 100)) return null;
 
-  const defaults = getDefaultProgression();
   return {
     ...defaults,
     ...(raw as unknown as UserProgression),
