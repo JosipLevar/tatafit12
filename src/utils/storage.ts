@@ -938,7 +938,9 @@ function sanitizeBackupProgression(raw: unknown): UserProgression | null {
 
   return {
     ...(raw as unknown as UserProgression),
-    equipmentInventory: normalizeUserEquipmentInventory(raw.equipmentInventory),
+    equipmentInventory: normalizeUserEquipmentInventory(
+      raw.equipmentInventory as UserProgression['equipmentInventory']
+    ),
     preferences: {
       dadMode: raw.preferences.dadMode,
       soundEnabled: raw.preferences.soundEnabled,
