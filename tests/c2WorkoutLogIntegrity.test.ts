@@ -207,6 +207,7 @@ describe('C2 WorkoutLog integrity', () => {
       makeRunningLog('session_invalid_values', {
         painRating: 9,
         rpe: 11,
+        durationMinutes: 9999,
         metrics: {
           plannedDistanceKm: 2.8,
           actualDistanceKm: 999,
@@ -218,6 +219,7 @@ describe('C2 WorkoutLog integrity', () => {
     assert.ok(imported);
     assert.equal(imported.painRating, undefined);
     assert.equal(imported.rpe, undefined);
+    assert.equal(imported.durationMinutes, 0);
     assert.equal(imported.metrics?.actualDistanceKm, undefined);
     assert.equal(imported.metrics?.actualDurationSec, undefined);
     assert.equal(imported.metrics?.plannedDistanceKm, 2.8);
