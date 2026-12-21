@@ -144,7 +144,7 @@ describe('C2 WorkoutLog integrity', () => {
       makeMigratedProgression(),
       [second],
       todayState,
-      { authoritativeCloudLogs: true, asOfDateKey: DATE }
+      { asOfDateKey: DATE }
     );
 
     assert.equal(merged.workoutLogs.length, 2);
