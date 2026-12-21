@@ -256,6 +256,15 @@ export function sanitizeProgressionForFirestore(
     .slice(0, 1000);
   const xpLedger = Object.fromEntries(xpLedgerEntries);
 
+  const completionEventIds = Array.from(
+    new Set(
+      (Array.isArray(prog.completionEventIds) ? prog.completionEventIds : []).filter(
+        (id): id is string =>
+          typeof id === 'string' && id.length > 0 && id.length <= 256
+      )
+    )
+  ).slice(-500);
+
   const sanitized: Record<string, unknown> = {
     calisthenicsLevel: clampNum(prog.calisthenicsLevel, 1, 100, 1),
     runningLevel: clampNum(prog.runningLevel, 1, 100, 1),
@@ -299,6 +308,10 @@ export function sanitizeProgressionForFirestore(
     if (untouchedLegacy) {
       sanitized.pushupRegressionCalibration = stripUndefinedDeep(untouchedLegacy);
     }
+  }
+
+  if (Array.isArray(prog.completionEventIds)) {
+    sanitized.completionEventIds = completionEventIds;
   }
 
   if (typeof prog.xpBaseline === 'number' && Number.isFinite(prog.xpBaseline)) {
@@ -787,6 +800,18 @@ export function mergeCloudAndLocalData(
 
   const rawMergedProg: UserProgression = {
     ...baseMerged,
+    completionEventIds: Array.from(
+      new Set(
+        [
+          ...(cloudIsNewer
+            ? (localProgression.completionEventIds || [])
+            : (cp.completionEventIds || [])),
+          ...(cloudIsNewer
+            ? (cp.completionEventIds || [])
+            : (localProgression.completionEventIds || [])),
+        ].filter((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 256)
+      )
+    ).slice(-500),
     lastCompletedDate: mergedLastCompletedDate,
     totalWorkoutsCompleted: Math.max(
       localProgression.totalWorkoutsCompleted || 0,
