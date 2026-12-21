@@ -60,7 +60,8 @@ export function processWorkoutCompletion(
   modeUsed: TataWorkoutMode = 'standard',
   completedExerciseIds: string[] = [],
   targetDateKey?: string,
-  metrics?: WorkoutMetrics
+  metrics?: WorkoutMetrics,
+  sessionId?: string
 ): CompletionResult {
   const effectiveDateStr = targetDateKey || getZagrebDateString();
   const newlyUnlockedBadges: string[] = [];
@@ -72,7 +73,7 @@ export function processWorkoutCompletion(
     allLogs,
     {
       excludeLogKeysFromLegacyBaseline: [
-        getWorkoutLogKey({ dateKey: effectiveDateStr, workoutId }),
+        getWorkoutLogKey({ dateKey: effectiveDateStr, workoutId, sessionId }),
       ],
     }
   );
@@ -461,14 +462,13 @@ export function processBenchmarkCompletion(
   const newlyUnlockedBadges: string[] = [];
   const updatedBase: UserProgression = JSON.parse(JSON.stringify(currentProgression));
 
-  const benchmarkLogKey = getWorkoutLogKey({
+  const benchmarkIdentity = {
     dateKey: effectiveDateStr,
     workoutId: benchmarkLog.workoutId,
-  });
-  const benchmarkEventId = getActivityXpEventId({
-    dateKey: effectiveDateStr,
-    workoutId: benchmarkLog.workoutId,
-  });
+    sessionId: benchmarkLog.sessionId,
+  };
+  const benchmarkLogKey = getWorkoutLogKey(benchmarkIdentity);
+  const benchmarkEventId = getActivityXpEventId(benchmarkIdentity);
   const wasAlreadyCountedInLedger = Boolean(
     currentProgression.xpLedger?.[benchmarkEventId] !== undefined ||
       currentProgression.xpLegacyLogKeys?.includes(benchmarkLogKey)
