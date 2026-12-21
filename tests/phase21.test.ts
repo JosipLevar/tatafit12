@@ -480,6 +480,34 @@ describe('2. Training Balance Engine (Phase 2.1)', () => {
     assert.ok(b2.categories.horizontal_pull.workUnits7d >= 1.0);
   });
 
+  it('metric-only cardio logged in Tata Mode stays a micro session, not a full session', () => {
+    const microRun: WorkoutLog = {
+      schemaVersion: 2,
+      dateKey: '2026-12-15',
+      workoutId: 'micro_run_metrics_only',
+      title: 'Micro trčanje',
+      type: 'running',
+      status: 'completed',
+      completedAt: '2026-12-15T10:00:00.000Z',
+      durationMinutes: 6,
+      userNotes: '',
+      completedExerciseIds: [],
+      modeUsed: 'micro',
+      performedExercises: [],
+      metrics: { actualDistanceKm: 1.3 },
+    };
+
+    const balance = computeTrainingBalance([microRun], asOfDate, DEFAULT_USER_EQUIPMENT);
+
+    assert.equal(balance.sessionBreakdown7d.micro, 1);
+    assert.equal(balance.sessionBreakdown7d.full, 0);
+    assert.equal(
+      balance.domains.cardiovascular_fitness.sessions7d,
+      0.65,
+      'Verified aggregate cardio metrics must not erase the micro-session ceiling'
+    );
+  });
+
   it('skipped exercises contribute strictly 0', () => {
     const skippedDose = computePerformedExerciseDose(
       {
