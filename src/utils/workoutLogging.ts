@@ -530,9 +530,14 @@ export function buildReliableWorkoutLog(params: BuildReliableWorkoutLogParams): 
 
     return {
       ...existingCompletedLog,
-      durationMinutes,
-      painRating,
-      difficultyFeedback: difficulty,
+      durationMinutes:
+        typeof durationMinutes === 'number' && Number.isFinite(durationMinutes) && durationMinutes > 0
+          ? Math.round(durationMinutes)
+          : existingCompletedLog.durationMinutes,
+      ...(typeof painRating === 'number' && Number.isFinite(painRating) && painRating >= 1 && painRating <= 5
+        ? { painRating }
+        : {}),
+      ...(difficulty ? { difficultyFeedback: difficulty } : {}),
       userNotes,
       ...(mergedPerformedExercises ? { performedExercises: mergedPerformedExercises } : {}),
       ...(extras?.rpe !== undefined ? { rpe: extras.rpe } : {}),
