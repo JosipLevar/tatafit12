@@ -1166,3 +1166,36 @@ export function deserializeWorkoutLogFromFirestore(d: Record<string, unknown>): 
       : {}),
   };
 }
+
+/**
+ * Strict backup/cloud-ingress validator for a complete WorkoutLog.
+ * Invalid identity/status/date records are rejected; invalid optional metrics
+ * are omitted rather than clamped into plausible-looking measurements.
+ */
+export function sanitizeWorkoutLogForImport(raw: unknown): WorkoutLog | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const source = raw as Record<string, unknown>;
+  if (
+    typeof source.dateKey !== 'string' ||
+    !/^\\d{4}-\\d{2}-\\d{2}$/.test(source.dateKey) ||
+    typeof source.workoutId !== 'string' ||
+    source.workoutId.trim().length === 0 ||
+    source.workoutId.length > 128 ||
+    typeof source.type !== 'string' ||
+    !ALLOWED_WORKOUT_TYPES.has(source.type) ||
+    typeof source.status !== 'string' ||
+    !ALLOWED_STATUSES.has(source.status) ||
+    typeof source.completedAt !== 'string' ||
+    !Number.isFinite(Date.parse(source.completedAt))
+  ) {
+    return undefined;
+  }
+
+  const deserialized = deserializeWorkoutLogFromFirestore(source);
+  const sanitizedDoc = sanitizeWorkoutLogForFirestore(
+    deserialized,
+    'backup-import',
+    { preserveHistoricalSessionId: true }
+  );
+  return deserializeWorkoutLogFromFirestore(sanitizedDoc);
+}
