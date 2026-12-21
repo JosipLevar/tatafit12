@@ -458,9 +458,11 @@ describe('Phase 3.1 — Korekcija A: Exercise Progression Integrity & Real Data 
       },
     });
     const duplicate = { ...log };
+    const targetExerciseId = log.performedExercises?.[0]?.exerciseId;
+    assert.ok(targetExerciseId, 'Test log must contain at least one confirmed exercise');
 
     const exposures = extractVerifiedExerciseExposures(
-      'legs_tempo_box_squat',
+      targetExerciseId,
       [log, duplicate],
       '2026-12-20'
     );
