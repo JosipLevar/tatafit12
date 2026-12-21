@@ -73,6 +73,32 @@ function hasRelevantSoreArea(soreAreas: string[], meta: ExerciseMetadata): boole
     return true;
   }
 
+  // The completion modal explicitly offers knee and foot/Achilles soreness chips.
+  // These must affect progression for exercises that load those regions.
+  const touchesKnee =
+    meta.primaryCategory === 'knee_dominant' ||
+    meta.primaryCategory === 'unilateral_lower_body' ||
+    meta.secondaryCategories.some(
+      contribution =>
+        (contribution.category === 'knee_dominant' ||
+          contribution.category === 'unilateral_lower_body') &&
+        contribution.weight >= 0.3
+    );
+
+  if (touchesKnee && /(koljen|knee)/i.test(joined)) return true;
+
+  const footCategories = new Set(['calves', 'tibialis', 'foot_strength']);
+  const touchesFootOrAchilles =
+    footCategories.has(meta.primaryCategory) ||
+    meta.secondaryCategories.some(
+      contribution =>
+        footCategories.has(contribution.category) && contribution.weight >= 0.3
+    );
+
+  if (touchesFootOrAchilles && /(stopal|ahilov|gležanj|ankle|foot|achilles|calf)/i.test(joined)) {
+    return true;
+  }
+
   return false;
 }
 
