@@ -727,6 +727,24 @@ export function compareWorkoutLogsNewestFirst(a: WorkoutLog, b: WorkoutLog): num
   return b.workoutId.localeCompare(a.workoutId);
 }
 
+/**
+ * Removes duplicate copies of the same canonical session while preserving distinct
+ * same-day sessions (different sessionIds). Newest deterministic representation wins.
+ */
+export function dedupeWorkoutLogsByCanonicalIdentity(logs: WorkoutLog[]): WorkoutLog[] {
+  const seen = new Set<string>();
+  const result: WorkoutLog[] = [];
+
+  for (const log of [...logs].sort(compareWorkoutLogsNewestFirst)) {
+    const identity = getCanonicalWorkoutLogIdentity(log);
+    if (seen.has(identity)) continue;
+    seen.add(identity);
+    result.push(log);
+  }
+
+  return result;
+}
+
 
 export function makeSafeLogDocId(log: WorkoutLog): string {
   const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(log.dateKey) ? log.dateKey : getZagrebDateString();
