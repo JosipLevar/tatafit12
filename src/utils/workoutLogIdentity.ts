@@ -18,7 +18,7 @@ export function getWorkoutLogIdentityKey(
 
   return sessionId
     ? `session:${log.dateKey}:${log.workoutId}:${sessionId}`
-    : `legacy:${log.dateKey}:${log.workoutId}`;
+    : `${log.dateKey}__${log.workoutId}`;
 }
 
 export function areSameWorkoutLog(
