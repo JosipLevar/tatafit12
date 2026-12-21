@@ -572,8 +572,6 @@ export interface UserProgression {
   /** Individual incline push-up regression calibration (active ONLY for benchmark 1–4 and bound to that benchmark). */
   pushupRegressionCalibration?: PushupRegressionCalibration;
   equipmentInventory?: EquipmentId[];
-  /** TataFit 2.0 Step 3B.2: Active and historical short-term Challenges persisted in local & cloud sync. */
-  challengeState?: UserChallengeState;
   preferences: {
     dadMode: boolean;           // Prikaz podijeljen u sekcije kroz dan
     soundEnabled: boolean;
@@ -869,65 +867,3 @@ export interface TataModeSessionPlan {
   /** Recommended rest hint in Croatian */
   pacingHintHr: string;
 }
-
-// ============================================================================
-// TATAFIT 2.0 – PHASE 4 (KORAK 3B.2): CHALLENGES
-// ============================================================================
-
-export type ChallengeId =
-  | 'strength_base'
-  | 'free_hips'
-  | 'supple_spine'
-  | 'cardio_base'
-  | 'movement_explorer'
-  | 'tata_mode_rhythm'
-  | 'full_balance';
-
-export type ChallengeStatus = 'active' | 'completed' | 'abandoned' | 'expired';
-
-export interface ChallengeDefinition {
-  id: ChallengeId;
-  title: string;
-  conditionHr: string;
-  durationDays: number;
-  target: number;
-  unitLabelHr: string;
-  xpReward: number;
-}
-
-export interface ChallengeInstance {
-  /** Stable unique ID per challenge attempt, e.g. `ch_strength_base_2026-12-18` (<= 80 chars). */
-  id: string;
-  challengeId: ChallengeId;
-  status: ChallengeStatus;
-  /** Europe/Zagreb YYYY-MM-DD start date (inclusive). */
-  startDateKey: string;
-  /** Europe/Zagreb YYYY-MM-DD end date (inclusive). */
-  endDateKey: string;
-  /** ISO timestamp when accepted. */
-  startedAt: string;
-  /** Europe/Zagreb YYYY-MM-DD when finalized (completed / abandoned / expired). */
-  endedDateKey?: string;
-  /** Europe/Zagreb YYYY-MM-DD when completed. */
-  completedDateKey?: string;
-  /** Europe/Zagreb YYYY-MM-DD from which the challenge can be accepted again after cooldown. */
-  cooldownUntilDateKey?: string;
-  /** Current verified progress count (0..target). */
-  progress: number;
-  /** Target count needed to complete the challenge. */
-  target: number;
-  /** XP reward awarded once upon completion via XP Engine Lite. */
-  xpReward: number;
-  /** Unique WorkoutLog keys (`dateKey__workoutId`) or domain keys contributing to progress. */
-  contributingLogKeys?: string[];
-}
-
-export interface UserChallengeState {
-  active: ChallengeInstance[];
-  history: ChallengeInstance[];
-}
-
-
-
-
-

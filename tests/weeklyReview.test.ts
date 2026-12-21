@@ -7,10 +7,7 @@ import {
   WorkoutType,
 } from '../src/types/workout';
 import { getDefaultProgression } from '../src/utils/storage';
-import {
-  acceptChallenge,
-  reconcileChallengesAndXp,
-} from '../src/utils/challengeEngine';
+import { applyXpReconciliation } from '../src/utils/xpEngine';
 import {
   computeWeeklyReview,
   getWeeklyReviewWindow,
@@ -26,7 +23,6 @@ function makeMigratedProgression(xpBaseline = 500): UserProgression {
     xpLegacyLogKeys: [],
     xpLegacyCutoffDate: '2026-10-31',
     xpMigratedAt: '2026-11-01T00:00:00.000Z',
-    challengeState: { active: [], history: [] },
   };
 }
 
@@ -244,7 +240,7 @@ test('W3: Strictly ignores unconfirmed, skipped, and rest_day logs', () => {
   assert.equal(report.activity.current.activeDays, 0);
   assert.equal(report.activity.current.totalDurationMinutes, null);
   assert.equal(report.pillars.coveredPillarsCount, 0);
-  assert.equal(report.xpAndChallenges.xpEarned7d, 0);
+  assert.equal(report.xpSummary.xpEarned7d, 0);
 });
 
 test('W4: Exercise progression requires comparable recorded metrics (never fabricated from bare checkboxes)', () => {
@@ -325,39 +321,35 @@ test('W4: Exercise progression requires comparable recorded metrics (never fabri
   assert.equal(row?.latestPainRating, 4);
 });
 
-test('W5: Calculates 7-day XP, level progress, and completed/active challenges without double-counting', () => {
-  let prog = makeMigratedProgression(500);
+test('W5: Calculates 7-day XP and level progress without double-counting or Challenge XP', () => {
+  let prog: UserProgression = {
+    ...makeMigratedProgression(500),
+    // Pre-existing historical challenge XP in xpLedger must stay preserved in totalXp/level
+    // without appearing in 7-day Weekly Review XP.
+    xpLedger: { 'ch:ch_free_hips_2026-11-10': 80 },
+  };
   const logs: WorkoutLog[] = [
     makeConfirmedLog('2026-12-14', 'hip_1', 'hip_mobility', ['hip_90_90_switches', 'hip_cars']),
     makeConfirmedLog('2026-12-16', 'hip_2', 'hip_mobility', ['hip_90_90_switches', 'hip_cars']),
     makeConfirmedLog('2026-12-17', 'str_a_1', 'strength_a', ['split_squat', 'glute_bridge_march']),
   ];
 
-  // Accept Free Hips (completes on 2nd hip_mobility = +80 XP) and Strength Base (remains active 1/3)
-  prog = acceptChallenge(prog, [], 'free_hips', '2026-12-13').updatedProgression;
-  prog = acceptChallenge(prog, [], 'strength_base', '2026-12-13').updatedProgression;
-  prog = reconcileChallengesAndXp(prog, logs, '2026-12-18').updatedProgression;
+  prog = applyXpReconciliation(prog, logs).updatedProgression;
 
   // Intentionally pass duplicate copies of the exact same WorkoutLog to verify zero double-counting
   const duplicatedLogs = [...logs, { ...logs[0] }, { ...logs[1] }];
   const report = computeWeeklyReview(prog, duplicatedLogs, '2026-12-18');
 
-  // Expected XP in 7d:
-  // hip_1 (65) + hip_2 (65) + str_a_1 (120) = 250 activity XP + free_hips (80) = 330 XP
-  assert.equal(report.xpAndChallenges.activityXp7d, 250);
-  assert.equal(report.xpAndChallenges.challengeXp7d, 80);
-  assert.equal(report.xpAndChallenges.xpEarned7d, 330);
-  assert.equal(report.xpAndChallenges.levelInfo.totalXp, 500 + 330);
-  assert.equal(report.xpAndChallenges.levelInfo.level, 3); // L3 starts at 720
-
-  assert.equal(report.xpAndChallenges.completedChallengesInWindow.length, 1);
-  assert.equal(report.xpAndChallenges.completedChallengesInWindow[0].challengeId, 'free_hips');
-  assert.equal(report.xpAndChallenges.completedChallengesInWindow[0].xpReward, 80);
-
-  assert.equal(report.xpAndChallenges.activeChallenges.length, 1);
-  assert.equal(report.xpAndChallenges.activeChallenges[0].challengeId, 'strength_base');
-  assert.equal(report.xpAndChallenges.activeChallenges[0].progress, 1);
-  assert.equal(report.xpAndChallenges.activeChallenges[0].target, 3);
+  // Expected XP in 7d: hip_1 (65) + hip_2 (65) + str_a_1 (120) = 250 activity XP (no Challenge XP)
+  assert.equal(report.xpSummary.activityXp7d, 250);
+  assert.equal(report.xpSummary.bonusXp7d, 0);
+  assert.equal(report.xpSummary.xpEarned7d, 250);
+  // Total XP preserves xpBaseline (500) + historical ch:* (80) + new activity (250) = 830 -> Level 3 (starts at 720)
+  assert.equal(report.xpSummary.levelInfo.totalXp, 500 + 80 + 250);
+  assert.equal(report.xpSummary.levelInfo.level, 3);
+  assert.equal('challengeXp7d' in (report.xpSummary as unknown as Record<string, unknown>), false);
+  assert.equal('completedChallengesInWindow' in (report.xpSummary as unknown as Record<string, unknown>), false);
+  assert.equal('activeChallenges' in (report.xpSummary as unknown as Record<string, unknown>), false);
 });
 
 test('W6: Generates concrete next-week recommendation factoring in underrepresented pillars, Rolling Queue slot, and pain', () => {

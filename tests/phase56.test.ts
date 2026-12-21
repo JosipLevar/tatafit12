@@ -27,10 +27,6 @@ import {
   recordBenchmarkResult,
 } from '../src/utils/progressionEngine';
 import { applyXpReconciliation, getWorkoutLogKey } from '../src/utils/xpEngine';
-import {
-  acceptChallenge,
-  reconcileChallengesAndXp,
-} from '../src/utils/challengeEngine';
 import { computeStrengthQueueState } from '../src/utils/trainingQueueEngine';
 import { isStandaloneTataModeLog } from '../src/utils/tataModeEngine';
 import { mergeCloudAndLocalData } from '../src/utils/cloudSync';
@@ -542,13 +538,8 @@ describe('Phase 5.6C – Race condition zaštita, dvostruki klik i cloud rehydra
 // ===========================================================================
 
 describe('Phase 5.6D – Uređivanje postojeće aktivnosti bez duplih nagrada i bez gubitka podataka', () => {
-  it('24–28. Uređivanje postojećeg treninga ažurira isti WorkoutLog, ne poziva novi processWorkoutCompletion, ne duplicira XP, badgeve ni Challenge nagrade', () => {
-    let prog = makeFreshProgression();
-    // Accept an active challenge (e.g. 1st available weekly strength/consistency challenge)
-    const accepted = acceptChallenge(prog, [], 'strength_base', TODAY);
-    if (accepted.accepted) {
-      prog = accepted.updatedProgression;
-    }
+  it('24–28. Uređivanje postojećeg treninga ažurira isti WorkoutLog, ne poziva novi processWorkoutCompletion i ne duplicira XP ni badgeve', () => {
+    const prog = makeFreshProgression();
 
     const todayState: TodayState = {
       ...makeEmptyTodayState(TODAY, STRENGTH_A_WORKOUT.id),
@@ -594,10 +585,9 @@ describe('Phase 5.6D – Uređivanje postojeće aktivnosti bez duplih nagrada i 
       firstLog.completedExerciseIds,
       TODAY
     );
-    const afterFirstReconcile = reconcileChallengesAndXp(
+    const afterFirstReconcile = applyXpReconciliation(
       completionRes.updatedProgression,
-      logs,
-      TODAY
+      logs
     );
     const progAfterFirst = afterFirstReconcile.updatedProgression;
     const xpAfterFirst = progAfterFirst.xp;
@@ -635,15 +625,14 @@ describe('Phase 5.6D – Uređivanje postojeće aktivnosti bez duplih nagrada i 
     assert.equal(logs[0].workoutId, firstLog.workoutId);
     assert.equal(logs[0].userNotes, 'Ažurirana bilješka nakon treninga');
 
-    // Only idempotent reconcileChallengesAndXp runs on edit (no processWorkoutCompletion call)
-    const afterEditReconcile = reconcileChallengesAndXp(progAfterFirst, logs, TODAY);
+    // Only idempotent applyXpReconciliation runs on edit (no processWorkoutCompletion call)
+    const afterEditReconcile = applyXpReconciliation(progAfterFirst, logs);
     const progAfterEdit = afterEditReconcile.updatedProgression;
 
     assert.equal(progAfterEdit.xp, xpAfterFirst);
     assert.deepEqual(progAfterEdit.unlockedBadges, badgesAfterFirst);
     assert.equal(progAfterEdit.totalWorkoutsCompleted, totalCountAfterFirst);
     assert.equal(Object.keys(progAfterEdit.xpLedger || {}).length, ledgerCountAfterFirst);
-    assert.equal(afterEditReconcile.newlyCompletedChallenges.length, 0);
   });
 
   it('29. Uređivanje benchmarka na isti datum ažurira postojeći benchmark log bez drugog loga i bez duplog XP-a', () => {
@@ -669,7 +658,7 @@ describe('Phase 5.6D – Uređivanje postojeće aktivnosti bez duplih nagrada i 
       log1.completedExerciseIds,
       TODAY
     );
-    const rec1 = reconcileChallengesAndXp(comp1.updatedProgression, logs, TODAY);
+    const rec1 = applyXpReconciliation(comp1.updatedProgression, logs);
     const xpAfterBench1 = rec1.updatedProgression.xp;
     const badgesAfterBench1 = [...rec1.updatedProgression.unlockedBadges];
 
@@ -699,7 +688,7 @@ describe('Phase 5.6D – Uređivanje postojeće aktivnosti bez duplih nagrada i 
     assert.equal(logs[0].performedExercises?.[0].actualCount, 75);
     assert.equal(logs[0].performedExercises?.[2].actualCount, 24);
 
-    const rec2 = reconcileChallengesAndXp(bench2.updatedProgression, logs, TODAY);
+    const rec2 = applyXpReconciliation(bench2.updatedProgression, logs);
     assert.equal(rec2.updatedProgression.xp, xpAfterBench1);
     assert.deepEqual(rec2.updatedProgression.unlockedBadges, badgesAfterBench1);
     assert.equal(rec2.updatedProgression.benchmarkHistory?.length, 1);

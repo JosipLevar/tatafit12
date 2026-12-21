@@ -13,16 +13,13 @@ import {
   ArrowRight,
   ArrowUpRight,
   BarChart3,
-  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock,
   Compass,
   Minus,
   Sparkles,
-  Target,
   TrendingUp,
-  Trophy,
 } from 'lucide-react';
 
 interface WeeklyReviewCardProps {
@@ -131,7 +128,7 @@ export const WeeklyReviewCard: React.FC<WeeklyReviewCardProps> = ({
     [progression, logs, effectiveAsOf, weekOffset]
   );
 
-  const { window, activity, pillars, exerciseProgression, xpAndChallenges, recommendation } =
+  const { window, activity, pillars, exerciseProgression, xpSummary, recommendation } =
     report;
 
   return (
@@ -379,99 +376,43 @@ export const WeeklyReviewCard: React.FC<WeeklyReviewCardProps> = ({
         )}
       </div>
 
-      {/* 4. XP, Level & Challenges */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        {/* XP & Level */}
-        <div className="bg-slate-950 border border-slate-800/90 rounded-2xl p-3.5 space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-extrabold text-white flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-              <span>XP i Level</span>
-            </span>
-            <span className="text-xs font-mono font-black text-amber-300">
-              +{xpAndChallenges.xpEarned7d} XP (7d)
-            </span>
-          </div>
-
-          <div className="flex items-center justify-between text-[11px] text-slate-400 font-mono">
-            <span>
-              Level <strong className="text-white">{xpAndChallenges.levelInfo.level}</strong>
-            </span>
-            <span>
-              {xpAndChallenges.levelInfo.xpIntoLevel} / {xpAndChallenges.levelInfo.xpRequiredForNextLevel} XP
-            </span>
-          </div>
-
-          <div className="w-full h-2 bg-slate-900 rounded-full overflow-hidden">
-            <div
-              className="h-full bg-amber-400 transition-all duration-300"
-              style={{ width: `${xpAndChallenges.levelInfo.progressPercent}%` }}
-            />
-          </div>
-
-          <div className="flex items-center justify-between text-[11px] text-slate-500">
-            <span>
-              {xpAndChallenges.bonusXp7d > 0 || xpAndChallenges.challengeXp7d > 0
-                ? `Akt. ${xpAndChallenges.activityXp7d} · Bon. ${xpAndChallenges.bonusXp7d} · Izaz. ${xpAndChallenges.challengeXp7d}`
-                : `Ukupno XP: ${xpAndChallenges.levelInfo.totalXp}`}
-            </span>
-            <span className={`font-mono font-bold ${getDeltaToneClass(xpAndChallenges.xpDelta7d)}`}>
-              {formatSignedDelta(xpAndChallenges.xpDelta7d, ' XP')}
-            </span>
-          </div>
+      {/* 4. XP & Level */}
+      <div className="bg-slate-950 border border-slate-800/90 rounded-2xl p-3.5 space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs font-extrabold text-white flex items-center gap-1.5">
+            <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+            <span>XP i Level</span>
+          </span>
+          <span className="text-xs font-mono font-black text-amber-300">
+            +{xpSummary.xpEarned7d} XP (7d)
+          </span>
         </div>
 
-        {/* Challenges */}
-        <div className="bg-slate-950 border border-slate-800/90 rounded-2xl p-3.5 space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-extrabold text-white flex items-center gap-1.5">
-              <Trophy className="w-3.5 h-3.5 text-emerald-400" />
-              <span>Izazovi</span>
-            </span>
-            <span className="text-[11px] font-mono text-slate-400">
-              Završeno: {xpAndChallenges.completedChallengesInWindow.length} · Aktivno:{' '}
-              {xpAndChallenges.activeChallenges.length}
-            </span>
-          </div>
+        <div className="flex items-center justify-between text-[11px] text-slate-400 font-mono">
+          <span>
+            Level <strong className="text-white">{xpSummary.levelInfo.level}</strong>
+          </span>
+          <span>
+            {xpSummary.levelInfo.xpIntoLevel} / {xpSummary.levelInfo.xpRequiredForNextLevel} XP
+          </span>
+        </div>
 
-          {xpAndChallenges.completedChallengesInWindow.length === 0 &&
-          xpAndChallenges.activeChallenges.length === 0 ? (
-            <p className="text-xs text-slate-500">
-              Nema završenih ni aktivnih izazova u ovom razdoblju.
-            </p>
-          ) : (
-            <div className="space-y-1.5">
-              {xpAndChallenges.completedChallengesInWindow.map(ch => (
-                <div
-                  key={ch.id}
-                  className="flex items-center justify-between gap-2 text-xs bg-emerald-950/30 border border-emerald-500/25 rounded-xl px-2.5 py-1.5"
-                >
-                  <span className="text-emerald-200 font-semibold flex items-center gap-1.5 truncate">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                    <span className="truncate">{ch.title}</span>
-                  </span>
-                  <span className="text-[11px] font-mono font-bold text-amber-300 shrink-0">
-                    +{ch.xpReward} XP
-                  </span>
-                </div>
-              ))}
+        <div className="w-full h-2 bg-slate-900 rounded-full overflow-hidden">
+          <div
+            className="h-full bg-amber-400 transition-all duration-300"
+            style={{ width: `${xpSummary.levelInfo.progressPercent}%` }}
+          />
+        </div>
 
-              {xpAndChallenges.activeChallenges.map(ch => (
-                <div
-                  key={ch.id}
-                  className="flex items-center justify-between gap-2 text-xs bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-1.5"
-                >
-                  <span className="text-slate-200 font-semibold flex items-center gap-1.5 truncate">
-                    <Target className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                    <span className="truncate">{ch.title}</span>
-                  </span>
-                  <span className="text-[11px] font-mono text-sky-300 shrink-0">
-                    {ch.progress}/{ch.target} · {ch.remainingDays}d
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
+        <div className="flex items-center justify-between text-[11px] text-slate-500">
+          <span>
+            {xpSummary.bonusXp7d > 0
+              ? `Akt. ${xpSummary.activityXp7d} · Bon. ${xpSummary.bonusXp7d} · Ukupno XP: ${xpSummary.levelInfo.totalXp}`
+              : `Ukupno XP: ${xpSummary.levelInfo.totalXp}`}
+          </span>
+          <span className={`font-mono font-bold ${getDeltaToneClass(xpSummary.xpDelta7d)}`}>
+            {formatSignedDelta(xpSummary.xpDelta7d, ' XP')}
+          </span>
         </div>
       </div>
 

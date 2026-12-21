@@ -1,6 +1,5 @@
 import {
   CategoryCoverageStatus,
-  ChallengeId,
   DevelopmentDomain,
   StrengthQueueSlot,
   StrengthQueueState,
@@ -14,13 +13,6 @@ import {
   normalizeUserEquipmentInventory,
 } from '../data/exerciseCatalog';
 import { getZagrebDateString, getZagrebWeekId } from './dateUtils';
-import {
-  addDaysToDateKey,
-  CHALLENGE_MAP,
-  evaluateChallengeProgress,
-  isConfirmedActivityLog,
-  normalizeChallengeState,
-} from './challengeEngine';
 import {
   evaluateExerciseProgression,
   extractVerifiedExerciseExposures,
@@ -50,9 +42,25 @@ import {
 // TATAFIT 2.0 – KORAK 3B.3: WEEKLY REVIEW ENGINE
 // Pure, deterministic, read-only weekly review built directly on top of
 // existing WorkoutLog, Training Balance Engine, Rolling Training Queue,
-// Exercise Progression, XP Engine Lite, and Challenge Engine.
+// Exercise Progression, and XP Engine Lite.
 // Zero extra storage, zero duplicated balance/XP formulas.
 // ============================================================================
+
+const VALID_DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function addDaysToDateKey(dateKey: string, days: number): string {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  dt.setUTCDate(dt.getUTCDate() + days);
+  return dt.toISOString().slice(0, 10);
+}
+
+function isConfirmedActivityLog(log: WorkoutLog): boolean {
+  if (!log || log.status !== 'completed') return false;
+  if (!log.dateKey || !VALID_DATE_KEY_RE.test(log.dateKey) || !log.workoutId) return false;
+  const { isVerified } = computeRawWorkoutXp(log);
+  return isVerified;
+}
 
 export type TrendDirection = 'up' | 'down' | 'same' | 'no_activity';
 
@@ -132,36 +140,13 @@ export interface WeeklyExerciseProgressionSummary {
   unavailableReasonHr: string | null;
 }
 
-export interface WeeklyCompletedChallengeItem {
-  id: string;
-  challengeId: ChallengeId;
-  title: string;
-  completedDateKey: string;
-  xpReward: number;
-}
-
-export interface WeeklyActiveChallengeItem {
-  id: string;
-  challengeId: ChallengeId;
-  title: string;
-  conditionHr: string;
-  progress: number;
-  target: number;
-  unitLabelHr: string;
-  remainingDays: number;
-  xpReward: number;
-}
-
-export interface WeeklyXpAndChallengesSummary {
+export interface WeeklyXpSummary {
   xpEarned7d: number;
   previousXpEarned7d: number;
   xpDelta7d: number;
   activityXp7d: number;
   bonusXp7d: number;
-  challengeXp7d: number;
   levelInfo: XpLevelInfo;
-  completedChallengesInWindow: WeeklyCompletedChallengeItem[];
-  activeChallenges: WeeklyActiveChallengeItem[];
 }
 
 export interface WeeklyNextWeekRecommendation {
@@ -179,7 +164,7 @@ export interface WeeklyReviewReport {
   activity: WeeklyActivitySummary;
   pillars: WeeklyPillarsSummary;
   exerciseProgression: WeeklyExerciseProgressionSummary;
-  xpAndChallenges: WeeklyXpAndChallengesSummary;
+  xpSummary: WeeklyXpSummary;
   recommendation: WeeklyNextWeekRecommendation;
 }
 
@@ -852,12 +837,10 @@ function sumXpInDateRange(
   total: number;
   activity: number;
   bonus: number;
-  challenge: number;
 } {
   const seenEventIds = new Set<string>();
   let activity = 0;
   let bonus = 0;
-  let challenge = 0;
 
   for (const item of breakdown) {
     if (!item || !item.eventId || item.xp <= 0) continue;
@@ -878,26 +861,23 @@ function sumXpInDateRange(
     seenEventIds.add(item.eventId);
     if (item.kind === 'activity') {
       activity += item.xp;
-    } else if (item.kind === 'challenge') {
-      challenge += item.xp;
     } else {
       bonus += item.xp;
     }
   }
 
   return {
-    total: activity + bonus + challenge,
+    total: activity + bonus,
     activity,
     bonus,
-    challenge,
   };
 }
 
-function computeXpAndChallengesSummary(
+function computeXpSummary(
   progression: UserProgression,
   uniqueLogs: WorkoutLog[],
   window: WeeklyReviewWindow
-): WeeklyXpAndChallengesSummary {
+): WeeklyXpSummary {
   // Always read from existing XP Engine Lite (read-only) without mutating progression
   const reconciliation = computeXpReconciliation(progression, uniqueLogs);
   const bonusEarnedDates = resolveWeeklyBonusEarnedDates(uniqueLogs);
@@ -915,67 +895,13 @@ function computeXpAndChallengesSummary(
     window.prevEndDateKey
   );
 
-  const challengeState = normalizeChallengeState(progression.challengeState);
-
-  // Completed challenges within the reviewed 7-day window (deduplicated by instance ID)
-  const completedSeen = new Set<string>();
-  const completedChallengesInWindow: WeeklyCompletedChallengeItem[] = [];
-  for (const record of challengeState.history) {
-    if (record.status !== 'completed') continue;
-    const doneDate = record.completedDateKey || record.endedDateKey;
-    if (!doneDate || doneDate < window.startDateKey || doneDate > window.endDateKey) {
-      continue;
-    }
-    if (completedSeen.has(record.id)) continue;
-    completedSeen.add(record.id);
-
-    const def = CHALLENGE_MAP[record.challengeId];
-    completedChallengesInWindow.push({
-      id: record.id,
-      challengeId: record.challengeId,
-      title: def.title,
-      completedDateKey: doneDate,
-      xpReward: def.xpReward,
-    });
-  }
-  completedChallengesInWindow.sort((a, b) =>
-    b.completedDateKey.localeCompare(a.completedDateKey)
-  );
-
-  // Active challenges evaluated strictly up to window.endDateKey
-  const logsUpToEnd = uniqueLogs.filter(l => l.dateKey <= window.endDateKey);
-  const activeChallenges: WeeklyActiveChallengeItem[] = challengeState.active
-    .filter(item => item.startDateKey <= window.endDateKey)
-    .map(item => {
-      const def = CHALLENGE_MAP[item.challengeId];
-      const evaluation = evaluateChallengeProgress(item, logsUpToEnd);
-      const remainingDays = Math.max(
-        0,
-        diffDaysBetweenDateKeys(item.endDateKey, window.endDateKey) + 1
-      );
-      return {
-        id: item.id,
-        challengeId: item.challengeId,
-        title: def.title,
-        conditionHr: def.conditionHr,
-        progress: evaluation.progress,
-        target: evaluation.target,
-        unitLabelHr: def.unitLabelHr,
-        remainingDays,
-        xpReward: def.xpReward,
-      };
-    });
-
   return {
     xpEarned7d: currXp.total,
     previousXpEarned7d: prevXp.total,
     xpDelta7d: currXp.total - prevXp.total,
     activityXp7d: currXp.activity,
     bonusXp7d: currXp.bonus,
-    challengeXp7d: currXp.challenge,
     levelInfo: reconciliation.levelInfo,
-    completedChallengesInWindow,
-    activeChallenges,
   };
 }
 
@@ -1205,12 +1131,8 @@ export function computeWeeklyReview(
   // 3. Evidence-strict exercise progression
   const exerciseProgression = computeExerciseProgressionSummary(uniqueLogs, window);
 
-  // 4. XP, Level, and Challenges strictly from XP Engine Lite & Challenge Engine
-  const xpAndChallenges = computeXpAndChallengesSummary(
-    progression,
-    uniqueLogs,
-    window
-  );
+  // 4. XP & Level strictly from XP Engine Lite
+  const xpSummary = computeXpSummary(progression, uniqueLogs, window);
 
   // 5. Rolling Queue state as of the day right after window.endDateKey so workouts
   // completed ON window.endDateKey are properly accounted for in next week's slot.
@@ -1235,7 +1157,7 @@ export function computeWeeklyReview(
     activity,
     pillars,
     exerciseProgression,
-    xpAndChallenges,
+    xpSummary,
     recommendation,
   };
 }

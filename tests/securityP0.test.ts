@@ -818,9 +818,10 @@ test('Daily workout generation and volume scaling react deterministically to Rea
   assert.ok(yellowTransformed.reps.includes('RIR 2-3'));
 });
 
-test('Main BottomNav excludes AI Coach completely and preserves Danas, Izazovi, Bedževi, and Dnevnik', () => {
-  assert.deepEqual([...BOTTOM_NAV_TAB_IDS], ['daily', 'challenges', 'badges', 'history']);
+test('Main BottomNav excludes AI Coach and Challenges completely and preserves Danas, Bedževi, and Dnevnik', () => {
+  assert.deepEqual([...BOTTOM_NAV_TAB_IDS], ['daily', 'badges', 'history']);
   assert.equal((BOTTOM_NAV_TAB_IDS as readonly string[]).includes('coach'), false);
+  assert.equal((BOTTOM_NAV_TAB_IDS as readonly string[]).includes('challenges'), false);
 
   const bottomNavSrc = fs.readFileSync(
     path.resolve(process.cwd(), 'src/components/BottomNav.tsx'),
@@ -828,8 +829,12 @@ test('Main BottomNav excludes AI Coach completely and preserves Danas, Izazovi, 
   );
   assert.equal(bottomNavSrc.includes('AI Trener'), false);
   assert.equal(bottomNavSrc.includes("'coach'"), false);
+  assert.equal(bottomNavSrc.includes('Izazovi'), false);
+  assert.equal(bottomNavSrc.includes("'challenges'"), false);
   assert.equal(fs.existsSync(path.resolve(process.cwd(), 'src/components/AiCoachBox.tsx')), false);
   assert.equal(fs.existsSync(path.resolve(process.cwd(), 'src/utils/aiCoach.ts')), false);
+  assert.equal(fs.existsSync(path.resolve(process.cwd(), 'src/components/ChallengesView.tsx')), false);
+  assert.equal(fs.existsSync(path.resolve(process.cwd(), 'src/utils/challengeEngine.ts')), false);
 });
 
 // ============================================================================

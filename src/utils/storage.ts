@@ -26,10 +26,6 @@ import {
   resolveMergedXpMigrationState,
 } from './xpEngine';
 import {
-  mergeChallengeStates,
-  reconcileChallengesAndXp,
-} from './challengeEngine';
-import {
   mergePushupRegressionCalibrations,
   preserveStoredOrLegacyPushupCalibration,
   sanitizeBenchmarkHistory,
@@ -762,7 +758,6 @@ export async function syncUserDataWithServer(profileId: ProfileId = 'joza'): Pro
           ? (localProgression.equipmentInventory ?? serverProg.equipmentInventory)
           : (serverProg.equipmentInventory ?? localProgression.equipmentInventory)
       ),
-      challengeState: mergeChallengeStates(localProgression.challengeState, serverProg.challengeState),
       preferences: localIsNewer
         ? {
             ...(serverProg.preferences || {}),
@@ -775,6 +770,7 @@ export async function syncUserDataWithServer(profileId: ProfileId = 'joza'): Pro
             backInjuryAwareness: true,
           },
     };
+    delete (rawMergedProg as unknown as Record<string, unknown>).challengeState;
     if (
       !preserveStoredOrLegacyPushupCalibration(rawMergedProg.pushupRegressionCalibration)
     ) {
@@ -782,10 +778,9 @@ export async function syncUserDataWithServer(profileId: ProfileId = 'joza'): Pro
     }
 
     const currentZagrebDate = getZagrebDateString();
-    const mergedProg = reconcileChallengesAndXp(
+    const mergedProg = applyXpReconciliation(
       rawMergedProg,
-      mergedLogs,
-      currentZagrebDate
+      mergedLogs
     ).updatedProgression;
 
     const mergedToday = mergeTodayStatesSafely(
@@ -800,7 +795,7 @@ export async function syncUserDataWithServer(profileId: ProfileId = 'joza'): Pro
     localStorage.setItem(keys.LOGS, JSON.stringify(mergedLogs));
     localStorage.setItem(keys.DAY_EXERCISES_STATE, JSON.stringify(mergedToday));
 
-    // Push merged data back to server if local browser had newer workouts/XP/dates/challenges
+    // Push merged data back to server if local browser had newer workouts/XP/dates
     const needsPushToServer =
       mergedLogs.length > serverLogs.length ||
       (mergedProg.xp || 0) !== (serverProg.xp || 0) ||
@@ -812,8 +807,7 @@ export async function syncUserDataWithServer(profileId: ProfileId = 'joza'): Pro
       Object.keys(mergedProg.readinessHistory || {}).length > Object.keys(serverProg.readinessHistory || {}).length ||
       (mergedProg.benchmarkHistory?.length || 0) > (serverProg.benchmarkHistory?.length || 0) ||
       JSON.stringify(mergedProg.pushupRegressionCalibration || null) !==
-        JSON.stringify(serverProg.pushupRegressionCalibration || null) ||
-      JSON.stringify(mergedProg.challengeState || null) !== JSON.stringify(serverProg.challengeState || null);
+        JSON.stringify(serverProg.pushupRegressionCalibration || null);
 
     if (needsPushToServer && !serverLocalStoreDisabled) {
       authenticatedFetch(

@@ -1,5 +1,4 @@
 import {
-  ChallengeId,
   DevelopmentDomain,
   UserProgression,
   WorkoutLog,
@@ -62,16 +61,6 @@ const CONSISTENCY_ELIGIBLE_TYPES = new Set<WorkoutType>([
   'strength_c',
 ]);
 
-export const CHALLENGE_XP_REWARDS: Record<ChallengeId, number> = {
-  strength_base: 120,
-  free_hips: 80,
-  supple_spine: 80,
-  cardio_base: 90,
-  movement_explorer: 95,
-  tata_mode_rhythm: 85,
-  full_balance: 180,
-};
-
 export interface XpLevelInfo {
   level: number;
   totalXp: number;
@@ -84,7 +73,7 @@ export interface XpLevelInfo {
 
 export interface XpEventBreakdown {
   eventId: string;
-  kind: 'activity' | 'weekly_consistency' | 'weekly_balance' | 'challenge';
+  kind: 'activity' | 'weekly_consistency' | 'weekly_balance';
   xp: number;
   dateKey?: string;
   weekId?: string;
@@ -188,14 +177,9 @@ export function getWeeklyBalanceEventId(weekId: string): string {
   return `wk_balance:${weekId}`;
 }
 
-export function getChallengeXpEventId(challengeInstanceId: string): string {
-  return `ch:${challengeInstanceId}`;
-}
-
 /**
- * Merges persisted `ch:*` challenge XP entries from local and remote ledgers idempotently
- * so already-awarded challenge rewards are never lost or duplicated across syncs even
- * after `challengeState.history` is capped at 60 entries.
+ * Merges historical persisted `ch:*` XP ledger entries from local and remote ledgers idempotently
+ * so previously earned historical XP from retired Challenges is never lost or reduced across syncs.
  */
 export function mergePersistedChallengeLedgerEntries(
   localLedger?: Record<string, number> | null,
@@ -1034,69 +1018,17 @@ export function computeXpReconciliation(
     }
   }
 
-  // Completed Challenges (Step 3B.2 / 3B.2.1):
-  // 1. Preserve already-awarded `ch:*` entries in progression.xpLedger so capping
-  //    challengeState.history at 60 items NEVER revokes previously earned challenge XP.
-  const seenChallengeEventIds = new Set<string>();
-  const breakdownIndexByEventId = new Map<string, number>();
-
+  // Historical Challenge XP preservation (read-only):
+  // Preserve already-awarded `ch:*` entries in progression.xpLedger so removing the
+  // Challenges system NEVER reduces a user's previously earned total XP or level.
+  // No new Challenge XP is ever generated or included in active Weekly Review breakdowns.
   if (progression.xpLedger && typeof progression.xpLedger === 'object') {
     for (const [eventId, rawVal] of Object.entries(progression.xpLedger)) {
       if (!eventId.startsWith('ch:') || eventId.length <= 3 || eventId.length > 180) continue;
       if (typeof rawVal !== 'number' || !Number.isFinite(rawVal) || rawVal <= 0 || rawVal > 1000) {
         continue;
       }
-      const amount = Math.floor(rawVal);
-      seenChallengeEventIds.add(eventId);
-      xpLedger[eventId] = amount;
-      breakdownIndexByEventId.set(eventId, breakdown.length);
-      breakdown.push({
-        eventId,
-        kind: 'challenge',
-        xp: amount,
-      });
-    }
-  }
-
-  // 2. Award any completed challenges from challengeState.history strictly once per unique instance ID
-  const challengeHistory = progression.challengeState?.history;
-  if (Array.isArray(challengeHistory) && challengeHistory.length > 0) {
-    for (const record of challengeHistory) {
-      if (
-        !record ||
-        record.status !== 'completed' ||
-        typeof record.id !== 'string' ||
-        record.id.length === 0
-      ) {
-        continue;
-      }
-      const rewardXp = CHALLENGE_XP_REWARDS[record.challengeId];
-      if (typeof rewardXp !== 'number' || rewardXp <= 0) continue;
-
-      const eventId = getChallengeXpEventId(record.id);
-      if (seenChallengeEventIds.has(eventId)) {
-        xpLedger[eventId] = rewardXp;
-        const idx = breakdownIndexByEventId.get(eventId);
-        if (idx !== undefined) {
-          breakdown[idx] = {
-            eventId,
-            kind: 'challenge',
-            xp: rewardXp,
-            dateKey: record.completedDateKey || record.endedDateKey,
-          };
-        }
-        continue;
-      }
-
-      seenChallengeEventIds.add(eventId);
-      xpLedger[eventId] = rewardXp;
-      breakdownIndexByEventId.set(eventId, breakdown.length);
-      breakdown.push({
-        eventId,
-        kind: 'challenge',
-        xp: rewardXp,
-        dateKey: record.completedDateKey || record.endedDateKey,
-      });
+      xpLedger[eventId] = Math.floor(rawVal);
     }
   }
 

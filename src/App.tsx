@@ -40,7 +40,6 @@ import { XpStoreModal } from './components/XpStoreModal';
 import { BenchmarkModal } from './components/BenchmarkModal';
 import { TataModeModal } from './components/TataModeModal';
 import { ProfileSelectScreen } from './components/ProfileSelectScreen';
-import { ChallengesView } from './components/ChallengesView';
 
 import { 
   DailyWorkout, 
@@ -56,9 +55,7 @@ import {
   DailyReadiness,
   BenchmarkResult,
   ProfileId,
-  PushupRegressionCalibration,
-  ChallengeId,
-  ChallengeInstance
+  PushupRegressionCalibration
 } from './types/workout';
 import { AdaptiveQueueCard } from './components/AdaptiveQueueCard';
 import { getWorkoutDatabase } from './data/workouts';
@@ -131,16 +128,7 @@ import {
   getDailyCtaVisibility,
   resolveExistingLogForEditTarget,
 } from './utils/dailyActivityStatus';
-import {
-  CHALLENGE_MAP,
-  abandonChallenge,
-  acceptChallenge,
-  evaluateChallengeProgress,
-  getRemainingChallengeDays,
-  normalizeChallengeState,
-  reconcileChallengesAndXp,
-} from './utils/challengeEngine';
-import { Sparkles, Target, Trophy, Zap } from 'lucide-react';
+import { Sparkles, Trophy, Zap } from 'lucide-react';
 
 let postProfileDataDisabled = false;
 
@@ -386,7 +374,6 @@ function TataFitDashboard({
   const [showCompletedExerciseReview, setShowCompletedExerciseReview] = useState<boolean>(false);
   const [dailyActionNotice, setDailyActionNotice] = useState<string | null>(null);
   const [unlockedBadgeBanner, setUnlockedBadgeBanner] = useState<Badge | null>(null);
-  const [completedChallengeNotice, setCompletedChallengeNotice] = useState<ChallengeInstance | null>(null);
 
   const openCompletionModalForNew = (
     calendarTarget: { dateKey: string; workout: DailyWorkout; mode: TataWorkoutMode } | null = null
@@ -727,17 +714,6 @@ function TataFitDashboard({
     }, 10000);
     return () => clearInterval(interval);
   }, [currentDateStr, profileId]);
-
-  // Transition expired active challenges cleanly when calendar date advances past endDateKey
-  useEffect(() => {
-    if (pendingMigration) return;
-    const active = normalizeChallengeState(progression.challengeState).active;
-    if (!active.some(c => currentDateStr > c.endDateKey)) return;
-    const outcome = reconcileChallengesAndXp(progression, workoutLogs, currentDateStr);
-    setProgression(outcome.updatedProgression);
-    saveProgression(outcome.updatedProgression, profileId);
-    scheduleCloudProfileSave(outcome.updatedProgression, todayStateRef.current);
-  }, [currentDateStr, progression, workoutLogs, profileId, scheduleCloudProfileSave, pendingMigration]);
 
   // Today's readiness assessment
   const todayReadiness = progression.readinessHistory?.[currentDateStr];
@@ -1125,13 +1101,9 @@ function TataFitDashboard({
       nextLogs,
       progression
     );
-    const challengeAfterMove = reconcileChallengesAndXp(reconciledBase, nextLogs, currentDateStr);
-    const reconciledProgression = challengeAfterMove.updatedProgression;
+    const reconciledProgression = applyXpReconciliation(reconciledBase, nextLogs).updatedProgression;
     setProgression(reconciledProgression);
     saveProgression(reconciledProgression, profileId);
-    if (challengeAfterMove.newlyCompletedChallenges.length > 0) {
-      setCompletedChallengeNotice(challengeAfterMove.newlyCompletedChallenges[0]);
-    }
 
     // Free up today's workout state so today immediately gets a fresh workout for the afternoon
     const freshTodayState: TodayState = {
@@ -1199,35 +1171,6 @@ function TataFitDashboard({
     saveProgression(updated, profileId);
     postProfileData(profileId, { progression: updated, workoutLogs, todayState: todayStateRef.current });
     scheduleCloudProfileSave(updated, todayStateRef.current, true);
-  };
-
-  const handleAcceptChallenge = (challengeId: ChallengeId) => {
-    const res = acceptChallenge(progression, workoutLogs, challengeId, currentDateStr);
-    if (!res.accepted) return;
-    setProgression(res.updatedProgression);
-    saveProgression(res.updatedProgression, profileId);
-    if (res.newlyCompletedChallenges.length > 0) {
-      setCompletedChallengeNotice(res.newlyCompletedChallenges[0]);
-    }
-    postProfileData(profileId, {
-      progression: res.updatedProgression,
-      workoutLogs,
-      todayState: todayStateRef.current,
-    });
-    scheduleCloudProfileSave(res.updatedProgression, todayStateRef.current, true);
-  };
-
-  const handleAbandonChallenge = (instanceId: string) => {
-    const res = abandonChallenge(progression, workoutLogs, instanceId, currentDateStr);
-    if (!res.abandoned) return;
-    setProgression(res.updatedProgression);
-    saveProgression(res.updatedProgression, profileId);
-    postProfileData(profileId, {
-      progression: res.updatedProgression,
-      workoutLogs,
-      todayState: todayStateRef.current,
-    });
-    scheduleCloudProfileSave(res.updatedProgression, todayStateRef.current, true);
   };
 
   const displayedWorkout = getActiveWorkout(plannedBaseWorkout);
@@ -1570,12 +1513,9 @@ function TataFitDashboard({
     }
 
     if (isUpdatingExistingCompleted) {
-      const reconciled = reconcileChallengesAndXp(progression, updatedLogs, currentDateStr);
+      const reconciled = applyXpReconciliation(progression, updatedLogs);
       setProgression(reconciled.updatedProgression);
       saveProgression(reconciled.updatedProgression, profileId);
-      if (reconciled.newlyCompletedChallenges.length > 0) {
-        setCompletedChallengeNotice(reconciled.newlyCompletedChallenges[0]);
-      }
 
       postProfileData(profileId, {
         progression: reconciled.updatedProgression,
@@ -1609,19 +1549,13 @@ function TataFitDashboard({
       extras?.metrics
     );
 
-    const challengeOutcome = reconcileChallengesAndXp(
+    const finalProgression = applyXpReconciliation(
       result.updatedProgression,
-      updatedLogs,
-      currentDateStr
-    );
-    const finalProgression = challengeOutcome.updatedProgression;
+      updatedLogs
+    ).updatedProgression;
 
     setProgression(finalProgression);
     saveProgression(finalProgression, profileId);
-
-    if (challengeOutcome.newlyCompletedChallenges.length > 0) {
-      setCompletedChallengeNotice(challengeOutcome.newlyCompletedChallenges[0]);
-    }
 
     // Show badge popup if unlocked
     if (result.newlyUnlockedBadges.length > 0) {
@@ -1679,17 +1613,12 @@ function TataFitDashboard({
     // Updating an existing benchmark for the same date MUST NOT re-run processBenchmarkCompletion
     // or grant duplicate XP / streak / totalWorkoutsCompleted.
     if (isUpdatingExistingBenchmark) {
-      const reconciled = reconcileChallengesAndXp(
+      const finalProg = applyXpReconciliation(
         benchOutcome.updatedProgression,
-        updatedLogs,
-        currentDateStr
-      );
-      const finalProg = reconciled.updatedProgression;
+        updatedLogs
+      ).updatedProgression;
       setProgression(finalProg);
       saveProgression(finalProg, profileId);
-      if (reconciled.newlyCompletedChallenges.length > 0) {
-        setCompletedChallengeNotice(reconciled.newlyCompletedChallenges[0]);
-      }
 
       if (benchOutcome.newlyUnlockedBadges.length > 0) {
         const allBadges = loadBadges(profileId);
@@ -1739,18 +1668,13 @@ function TataFitDashboard({
       effectiveDate
     );
 
-    const benchChallengeOutcome = reconcileChallengesAndXp(
+    const finalBenchProgression = applyXpReconciliation(
       completionOutcome.updatedProgression,
-      updatedLogs,
-      currentDateStr
-    );
-    const finalBenchProgression = benchChallengeOutcome.updatedProgression;
+      updatedLogs
+    ).updatedProgression;
 
     setProgression(finalBenchProgression);
     saveProgression(finalBenchProgression, profileId);
-    if (benchChallengeOutcome.newlyCompletedChallenges.length > 0) {
-      setCompletedChallengeNotice(benchChallengeOutcome.newlyCompletedChallenges[0]);
-    }
 
     const allUnlockedIds = Array.from(
       new Set([...benchOutcome.newlyUnlockedBadges, ...completionOutcome.newlyUnlockedBadges])
@@ -1830,7 +1754,7 @@ function TataFitDashboard({
   const unlockedBadgeCount = badges.filter(b => b.unlockedAt).length;
 
   // Save standalone Tata Mode micro-session directly into WorkoutLog v2 + cloud sync
-  // and reconcile XP Engine Lite + Challenges WITHOUT shifting the A/B/C/D strength queue.
+  // and reconcile XP Engine Lite WITHOUT shifting the A/B/C/D strength queue.
   // Phase 5.6: Re-checks daily activity lock synchronously via workoutLogsRef to prevent
   // stale-modal / race-condition / double-click duplicate saves.
   const handleSaveTataModeLog = (microLog: WorkoutLog) => {
@@ -1845,21 +1769,12 @@ function TataFitDashboard({
     workoutLogsRef.current = updatedLogs;
     setWorkoutLogs(updatedLogs);
 
-    const xpReconciled = applyXpReconciliation(progression, updatedLogs, {
+    const finalProg = applyXpReconciliation(progression, updatedLogs, {
       excludeLogKeysFromLegacyBaseline: [getWorkoutLogKey(microLog)],
-    });
-    const challengeReconciled = reconcileChallengesAndXp(
-      xpReconciled.updatedProgression,
-      updatedLogs,
-      currentDateStr
-    );
-    const finalProg = challengeReconciled.updatedProgression;
+    }).updatedProgression;
 
     setProgression(finalProg);
     saveProgression(finalProg, profileId);
-    if (challengeReconciled.newlyCompletedChallenges.length > 0) {
-      setCompletedChallengeNotice(challengeReconciled.newlyCompletedChallenges[0]);
-    }
 
     postProfileData(profileId, {
       progression: finalProg,
@@ -1880,8 +1795,6 @@ function TataFitDashboard({
         .catch(err => console.warn('Cloud Tata Mode sync warning:', err));
     }
   };
-
-  const activeChallenges = normalizeChallengeState(progression.challengeState).active;
 
   const completionTargetDate = calendarCompletionTarget?.dateKey || currentDateStr;
   const existingLogForCompletionModal = resolveExistingLogForEditTarget(
@@ -1958,33 +1871,6 @@ function TataFitDashboard({
                 Super!
               </button>
             </div>
-          </div>
-        )}
-
-        {/* Simple Completed Challenge Notice */}
-        {completedChallengeNotice && (
-          <div className="bg-slate-900 border border-emerald-500/40 rounded-2xl p-4 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-9 h-9 rounded-xl bg-emerald-500/15 text-emerald-400 flex items-center justify-center shrink-0">
-                <Target className="w-4 h-4" />
-              </div>
-              <div className="min-w-0">
-                <div className="text-xs font-bold text-emerald-400 uppercase tracking-wider">
-                  Izazov završen!
-                </div>
-                <div className="text-sm font-extrabold text-white truncate">
-                  {CHALLENGE_MAP[completedChallengeNotice.challengeId].title} (+
-                  {completedChallengeNotice.xpReward} XP)
-                </div>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setCompletedChallengeNotice(null)}
-              className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200 shrink-0 cursor-pointer"
-            >
-              U redu
-            </button>
           </div>
         )}
 
@@ -2173,49 +2059,6 @@ function TataFitDashboard({
                     </div>
                   )}
 
-                  {/* Compact Active Challenges Strip (shown only when user has active challenges) */}
-                  {activeChallenges.length > 0 && (
-                    <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-3.5 space-y-2.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 text-xs font-extrabold text-white">
-                          <Target className="w-4 h-4 text-amber-400" />
-                          <span>Aktivni izazovi ({activeChallenges.length}/2)</span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => setActiveTab('challenges')}
-                          className="text-xs font-bold text-amber-400 hover:text-amber-300 cursor-pointer"
-                        >
-                          Otvori sve
-                        </button>
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        {activeChallenges.map(item => {
-                          const def = CHALLENGE_MAP[item.challengeId];
-                          const live = evaluateChallengeProgress(item, workoutLogs);
-                          const rem = getRemainingChallengeDays(item, currentDateStr);
-                          return (
-                            <div
-                              key={item.id}
-                              className="bg-slate-950/80 border border-slate-800 rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-xs"
-                            >
-                              <div className="min-w-0">
-                                <div className="font-bold text-white truncate">{def.title}</div>
-                                <div className="text-[11px] text-slate-400">
-                                  {live.progress}/{live.target} {def.unitLabelHr} ·{' '}
-                                  {rem <= 1 ? 'Zadnji dan' : `${rem} d`}
-                                </div>
-                              </div>
-                              <span className="font-mono font-bold text-amber-300 shrink-0">
-                                +{def.xpReward} XP
-                              </span>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-
                   <DailyWorkoutCard
                     workout={displayedWorkout}
                     resolvedExercises={resolvedActiveExercises}
@@ -2269,17 +2112,6 @@ function TataFitDashboard({
           );
         })()}
 
-        {/* Tab: Challenges */}
-        {activeTab === 'challenges' && (
-          <ChallengesView
-            progression={progression}
-            workoutLogs={workoutLogs}
-            currentDateStr={currentDateStr}
-            onAcceptChallenge={handleAcceptChallenge}
-            onAbandonChallenge={handleAbandonChallenge}
-          />
-        )}
-
         {/* Tab: Badges */}
         {activeTab === 'badges' && (
           <BadgesLocker badges={badges} progression={progression} />
@@ -2316,7 +2148,6 @@ function TataFitDashboard({
         activeTab={activeTab}
         onTabChange={setActiveTab}
         unlockedBadgeCount={unlockedBadgeCount}
-        activeChallengesCount={activeChallenges.length}
       />
 
       {/* Modals */}
