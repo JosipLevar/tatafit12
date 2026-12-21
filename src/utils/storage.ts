@@ -324,6 +324,7 @@ export function loadProgression(profileId: ProfileId = 'joza'): UserProgression 
 
 export function saveProgression(progression: UserProgression, profileId: ProfileId = 'joza'): void {
   try {
+    if (!recoverPendingBackupImport(profileId)) return;
     const keys = getProfileKeys(profileId);
     const preservedCalibration = preserveStoredOrLegacyPushupCalibration(
       progression.pushupRegressionCalibration
@@ -430,6 +431,7 @@ export function saveWorkoutLog(log: WorkoutLog, profileId: ProfileId = 'joza'): 
 export function replaceWorkoutLogs(logs: WorkoutLog[], profileId: ProfileId = 'joza'): WorkoutLog[] {
   const sorted = [...logs].sort((a, b) => b.dateKey.localeCompare(a.dateKey));
   try {
+    if (!recoverPendingBackupImport(profileId)) return sorted;
     const keys = getProfileKeys(profileId);
     localStorage.setItem(keys.LOGS, JSON.stringify(sorted));
   } catch (e) {
@@ -594,6 +596,7 @@ export function loadTodayState(
 
 export function saveTodayState(state: TodayState, profileId: ProfileId = 'joza'): void {
   try {
+    if (!recoverPendingBackupImport(profileId)) return;
     const keys = getProfileKeys(profileId);
     localStorage.setItem(keys.DAY_EXERCISES_STATE, JSON.stringify(state));
     triggerBackgroundServerSync(profileId);
@@ -920,11 +923,10 @@ function isStringArray(value: unknown, maxItems = 10000): value is string[] {
 }
 
 function sanitizeBackupProgression(raw: unknown): UserProgression | null {
-  const fail = (_reason: string): null => null;
   if (!isPlainBackupRecord(raw) ||
       typeof raw.xp !== 'number' || !Number.isFinite(raw.xp) || raw.xp < 0 ||
       typeof raw.totalWorkoutsCompleted !== 'number' ||
-      !Number.isFinite(raw.totalWorkoutsCompleted) || raw.totalWorkoutsCompleted < 0) return fail('core xp or totalWorkoutsCompleted');
+      !Number.isFinite(raw.totalWorkoutsCompleted) || raw.totalWorkoutsCompleted < 0) return null;
 
   const defaults = getDefaultProgression();
   const numericKeys = [
@@ -938,29 +940,29 @@ function sanitizeBackupProgression(raw: unknown): UserProgression | null {
     if (raw[key] !== undefined &&
         (typeof raw[key] !== 'number' || !Number.isFinite(raw[key]) || (raw[key] as number) < 0)) return null;
   }
-  if (raw.unlockedBadges !== undefined && !isStringArray(raw.unlockedBadges, 1000)) return fail('unlockedBadges');
-  if (raw.equipmentInventory !== undefined && !isStringArray(raw.equipmentInventory, 100)) return fail('equipmentInventory');
-  if (raw.preferences !== undefined && !isPlainBackupRecord(raw.preferences)) return fail('preferences object');
+  if (raw.unlockedBadges !== undefined && !isStringArray(raw.unlockedBadges, 1000)) return null;
+  if (raw.equipmentInventory !== undefined && !isStringArray(raw.equipmentInventory, 100)) return null;
+  if (raw.preferences !== undefined && !isPlainBackupRecord(raw.preferences)) return null;
   const preferences = isPlainBackupRecord(raw.preferences) ? raw.preferences : {};
   for (const key of ['dadMode', 'soundEnabled', 'backInjuryAwareness', 'voiceCuesEnabled'] as const) {
     if (preferences[key] !== undefined && typeof preferences[key] !== 'boolean') return fail('preference ' + key);
   }
   if (preferences.activeTataMode !== undefined &&
-      !['standard', 'micro', 'full'].includes(String(preferences.activeTataMode))) return fail('activeTataMode');
+      !['standard', 'micro', 'full'].includes(String(preferences.activeTataMode))) return null;
 
   for (const key of ['lastCompletedDate', 'lastSkippedDate'] as const) {
     if (raw[key] !== undefined && raw[key] !== null && !isValidBackupDateKey(raw[key])) return fail('date ' + key + ': ' + String(raw[key]));
   }
-  if (raw.completionEventIds !== undefined && !isStringArray(raw.completionEventIds)) return fail('completionEventIds');
-  if (raw.xpLegacyLogKeys !== undefined && !isStringArray(raw.xpLegacyLogKeys)) return fail('xpLegacyLogKeys');
-  if (raw.redeemedRewardIds !== undefined && !isStringArray(raw.redeemedRewardIds, 5000)) return fail('redeemedRewardIds');
+  if (raw.completionEventIds !== undefined && !isStringArray(raw.completionEventIds)) return null;
+  if (raw.xpLegacyLogKeys !== undefined && !isStringArray(raw.xpLegacyLogKeys)) return null;
+  if (raw.redeemedRewardIds !== undefined && !isStringArray(raw.redeemedRewardIds, 5000)) return null;
   if (raw.xpLegacyCutoffDate !== undefined && raw.xpLegacyCutoffDate !== null &&
-      !isValidBackupDateKey(raw.xpLegacyCutoffDate)) return fail('xpLegacyCutoffDate');
+      !isValidBackupDateKey(raw.xpLegacyCutoffDate)) return null;
   if (raw.xpMigratedAt !== undefined &&
-      (typeof raw.xpMigratedAt !== 'string' || !Number.isFinite(Date.parse(raw.xpMigratedAt)))) return fail('xpMigratedAt');
-  if (raw.xpLedger !== undefined && !isPlainBackupRecord(raw.xpLedger)) return fail('xpLedger object');
-  if (raw.readinessHistory !== undefined && !isPlainBackupRecord(raw.readinessHistory)) return fail('readinessHistory');
-  if (raw.benchmarkHistory !== undefined && !Array.isArray(raw.benchmarkHistory)) return fail('benchmarkHistory');
+      (typeof raw.xpMigratedAt !== 'string' || !Number.isFinite(Date.parse(raw.xpMigratedAt)))) return null;
+  if (raw.xpLedger !== undefined && !isPlainBackupRecord(raw.xpLedger)) return null;
+  if (raw.readinessHistory !== undefined && !isPlainBackupRecord(raw.readinessHistory)) return null;
+  if (raw.benchmarkHistory !== undefined && !Array.isArray(raw.benchmarkHistory)) return null;
 
   return {
     ...defaults,
@@ -980,11 +982,25 @@ function sanitizeBackupTodayState(raw: unknown): TodayState | null {
   if (!isStringArray(raw.completedExerciseIds, 500) ||
       (raw.skippedExerciseIds !== undefined && !isStringArray(raw.skippedExerciseIds, 500)) ||
       !isPlainBackupRecord(raw.exerciseReps) ||
-      !isPlainBackupRecord(raw.exerciseReplacements ?? {})) return null;
+      !isPlainBackupRecord(raw.exerciseReplacements ?? {}) ||
+      (raw.exerciseSets !== undefined && !isPlainBackupRecord(raw.exerciseSets)) ||
+      (raw.exerciseFeedback !== undefined && !isPlainBackupRecord(raw.exerciseFeedback))) return null;
   const reps = Object.entries(raw.exerciseReps);
   if (reps.length > 500 || reps.some(([id, value]) =>
     !id || id.length > 120 || typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 100000
   )) return null;
+  const replacements = raw.exerciseReplacements as Record<string, unknown> | undefined;
+  if (replacements && Object.entries(replacements).some(([id, exercise]) =>
+    !id || id.length > 120 || !isPlainBackupRecord(exercise) ||
+    typeof exercise.id !== 'string' || typeof exercise.name !== 'string'
+  )) return null;
+  const sanitizedSets = sanitizeExerciseSetsMap(raw.exerciseSets);
+  if (isPlainBackupRecord(raw.exerciseSets) && Object.entries(raw.exerciseSets).some(([id, records]) =>
+    !Array.isArray(records) || (records.length > 0 && sanitizedSets[id]?.length !== records.length)
+  )) return null;
+  const sanitizedFeedback = sanitizeExerciseFeedbackMap(raw.exerciseFeedback);
+  if (isPlainBackupRecord(raw.exerciseFeedback) &&
+      Object.keys(sanitizedFeedback).length !== Object.keys(raw.exerciseFeedback).length) return null;
   if (raw.workoutId !== undefined && raw.workoutId !== null &&
       (typeof raw.workoutId !== 'string' || raw.workoutId.length > 256)) return null;
   if (raw.sessionStartedAt !== undefined && raw.sessionStartedAt !== null &&
@@ -1002,12 +1018,15 @@ function sanitizeBackupTodayState(raw: unknown): TodayState | null {
     completedExerciseIds: [...raw.completedExerciseIds],
     skippedExerciseIds: isStringArray(raw.skippedExerciseIds, 500) ? [...raw.skippedExerciseIds] : [],
     exerciseReps: raw.exerciseReps as Record<string, number>,
-    exerciseSets: sanitizeExerciseSetsMap(raw.exerciseSets),
-    exerciseFeedback: sanitizeExerciseFeedbackMap(raw.exerciseFeedback),
+    exerciseSets: sanitizedSets,
+    exerciseFeedback: sanitizedFeedback,
   };
 }
 
 export function exportBackupJSON(profileId: ProfileId = 'joza'): string {
+  if (!recoverPendingBackupImport(profileId)) {
+    throw new Error('Prethodni uvoz nije moguće sigurno oporaviti. Izvoz je blokiran.');
+  }
   const data = {
     version: 3,
     profileId,
