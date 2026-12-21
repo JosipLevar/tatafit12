@@ -53,8 +53,8 @@ export function computeConsecutiveStreak(logs: WorkoutLog[], endDateKey: string 
 export function processWorkoutCompletion(
   workoutType: WorkoutType,
   workoutId: string,
-  difficultyFeedback: 'too_easy' | 'just_right' | 'too_hard',
-  painRating: number,
+  difficultyFeedback: 'too_easy' | 'just_right' | 'too_hard' | undefined,
+  painRating: number | undefined,
   currentProgression: UserProgression,
   allLogs: WorkoutLog[],
   modeUsed: TataWorkoutMode = 'standard',
@@ -109,7 +109,7 @@ export function processWorkoutCompletion(
   }
 
   // PAMETNA PROGRESIJA (Samo ako trening nije uzrokovao jaču bol <=3)
-  if (painRating <= 3) {
+  if (typeof painRating === 'number' && painRating >= 1 && painRating <= 3) {
     if (workoutType === 'shadow_boxing') {
       updated.shadowBoxingLevel = Math.min(5, (updated.shadowBoxingLevel || 1) + 1);
       updated.cardioEngineLevel = Math.min(10, (updated.cardioEngineLevel || 1) + 1);
