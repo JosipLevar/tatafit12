@@ -546,6 +546,8 @@ export interface UserProgression {
   animalFlowLevel: number;      // 1 - 5
   backRehabCount: number;       // Spine & Hip Resilience odrađeno
   totalWorkoutsCompleted: number;
+  /** Canonical WorkoutLog identities whose completion side effects have already been applied. */
+  completionEventIds?: string[];
   restDaysCount?: number;       // Pametno evidentirani dani odmora
   skippedWorkoutsCount: number;
   currentStreak: number;

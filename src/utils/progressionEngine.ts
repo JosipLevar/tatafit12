@@ -70,8 +70,7 @@ export function processWorkoutCompletion(
   const newlyUnlockedBadges: string[] = [];
   const updatedBase: UserProgression = JSON.parse(JSON.stringify(currentProgression));
 
-  // Resolve the exact saved session; if it is already present in prior logs,
-  // this call is a retry/replay and must not apply completion side effects again.
+  // Resolve the exact saved WorkoutLog using its canonical identity.
   const dedupedLogs = dedupeWorkoutLogsByCanonicalIdentity(allLogs);
   const currentSessionLog = currentSessionIdentity
     ? dedupedLogs.find(log => getCanonicalWorkoutLogIdentity(log) === currentSessionIdentity)
@@ -85,26 +84,13 @@ export function processWorkoutCompletion(
   const currentSessionIdentityResolved = currentSessionLog
     ? getCanonicalWorkoutLogIdentity(currentSessionLog)
     : currentSessionIdentity;
-  const alreadyProcessed =
+  const alreadyCountedSession =
     Boolean(currentSessionIdentityResolved) &&
-    dedupedLogs.some(
-      log =>
-        log.status === 'completed' &&
-        log.dateKey === effectiveDateStr &&
-        getCanonicalWorkoutLogIdentity(log) === currentSessionIdentityResolved
-    );
+    Array.isArray(currentProgression.completionEventIds) &&
+    currentProgression.completionEventIds.includes(currentSessionIdentityResolved);
 
-  // Repeated submission of the exact same WorkoutLog is idempotent for all
-  // progression side effects; XP remains reconciled from the canonical log set.
-  if (alreadyProcessed) {
-    const { updatedProgression, xpDelta } = applyXpReconciliation(updatedBase, allLogs);
-    return {
-      updatedProgression,
-      newlyUnlockedBadges,
-      xpGained: xpDelta,
-    };
-  }
-
+  // XP reconciliation always sees the full log set and keeps the legacy migration
+  // exclusion. Completion side effects are guarded separately from the XP ledger.
   const { updatedProgression: updated, xpDelta: xpGained } = applyXpReconciliation(
     updatedBase,
     allLogs,
@@ -114,8 +100,22 @@ export function processWorkoutCompletion(
       ],
     }
   );
-  updated.totalWorkoutsCompleted += 1;
 
+  // Persist the completion-event identity alongside progression state. The bounded set
+  // makes repeated save/sync processing idempotent without unbounded profile growth.
+  if (!alreadyCountedSession) {
+    updated.totalWorkoutsCompleted += 1;
+    if (currentSessionIdentityResolved) {
+      const priorIds = Array.isArray(updated.completionEventIds)
+        ? updated.completionEventIds.filter(id => typeof id === 'string').slice(-499)
+        : [];
+      updated.completionEventIds = Array.from(
+        new Set([...priorIds, currentSessionIdentityResolved])
+      ).slice(-500);
+    }
+  }
+
+  if (!alreadyCountedSession) {
   // Streak logika (s podrškom za zamrzavanja niza i naknadni unos prošlih dana)
   const lastDate = updated.lastCompletedDate;
   if (!lastDate) {
@@ -146,6 +146,8 @@ export function processWorkoutCompletion(
     updated.bestStreak = updated.currentStreak;
   }
 
+  }
+
   // Resolve the exact latest completed session for this workout/date. Strength A/B/C/D
   // global level progression must meet the same verified-execution threshold as the queue.
   const analyzedCurrentSession = currentSessionLog
@@ -156,6 +158,7 @@ export function processWorkoutCompletion(
     : null;
   const isVerifiedStrengthSession = verifiedStrengthSlot !== null;
 
+  if (!alreadyCountedSession) {
   // Global workout-level progression is reserved for standard/full sessions.
   // Micro sessions still earn XP and Training Balance credit, but must not scale the
   // next full program level from a deliberately abbreviated exposure.
@@ -245,6 +248,9 @@ export function processWorkoutCompletion(
     }
   }
 
+  }
+
+  if (!alreadyCountedSession) {
   // Provjera bedževa
   const existingBadges = new Set(updated.unlockedBadges);
   const checkAndUnlock = (badgeId: string, condition: boolean) => {
@@ -326,6 +332,8 @@ export function processWorkoutCompletion(
     workoutType === 'benchmark' &&
       Boolean(matchingBenchmarkForDate && areAllBenchmarkTestsValid(matchingBenchmarkForDate))
   );
+
+  }
 
   return {
     updatedProgression: updated,
