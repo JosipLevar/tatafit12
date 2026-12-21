@@ -1057,6 +1057,19 @@ test('archiveAndClearActiveLocalCache preserves legacy-only data, keeps both sou
   assert.equal(failedArchiveKey, null);
   assert.equal(baseStorage.getItem('ossdaily_logs_v1'), legacyLogsRaw);
   assert.equal(baseStorage.getItem(keys.LOGS), newLogsRaw);
+
+  // 4. If archive succeeds but active-key deletion fails, do not report a safe cloud-only switch.
+  const failingRemoveStorage: StorageLike = {
+    getItem: key => baseStorage.getItem(key),
+    setItem: (key, value) => baseStorage.setItem(key, value),
+    removeItem: _key => { throw new Error('StorageUnavailable'); },
+    get length() { return baseStorage.store.size; },
+    key: index => Array.from(baseStorage.store.keys())[index] ?? null,
+  };
+  const failedCleanupKey = archiveAndClearActiveLocalCache('joza', 'cleanup_fail', failingRemoveStorage);
+  assert.equal(failedCleanupKey, null);
+  assert.ok(Array.from(baseStorage.store.keys()).some(key => key.includes('cleanup_fail')));
+  assert.equal(baseStorage.getItem(keys.LOGS), newLogsRaw);
 });
 
 // ============================================================================
