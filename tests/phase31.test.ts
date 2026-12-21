@@ -15,6 +15,7 @@ import {
   extractVerifiedExerciseExposures,
 } from '../src/utils/exerciseProgression';
 import { processWorkoutCompletion } from '../src/utils/progressionEngine';
+import { getCanonicalWorkoutLogIdentity } from '../src/utils/workoutLogSanitizer';
 import {
   computeAdaptiveRecommendation,
   computeStrengthQueueState,
@@ -1219,5 +1220,77 @@ describe('Phase 3.1.1 — Strict Pain-Free Confirmation for Positive Progression
       'small_progression'
     );
   });
+  it('C3: ponovljena obrada istog kanonskog WorkoutLog identiteta ne mijenja brojač, streak ni globalnu progresiju', () => {
+    const log = makeVerifiedLog('strength_b', '2026-12-15', {
+      modeUsed: 'standard',
+      sessionPainRating: 1,
+      difficulty: 'just_right',
+    });
+    const identifiedLog: WorkoutLog = {
+      ...log,
+      sessionId: 'session_c3_idempotency_1',
+    };
+    const identity = getCanonicalWorkoutLogIdentity(identifiedLog);
+    const once = processWorkoutCompletion(
+      identifiedLog.type,
+      identifiedLog.workoutId,
+      identifiedLog.difficultyFeedback,
+      identifiedLog.painRating,
+      defaultProgression,
+      [identifiedLog],
+      'standard',
+      identifiedLog.completedExerciseIds,
+      identifiedLog.dateKey,
+      identifiedLog.metrics,
+      identity
+    );
+    const twice = processWorkoutCompletion(
+      identifiedLog.type,
+      identifiedLog.workoutId,
+      identifiedLog.difficultyFeedback,
+      identifiedLog.painRating,
+      once.updatedProgression,
+      [identifiedLog],
+      'standard',
+      identifiedLog.completedExerciseIds,
+      identifiedLog.dateKey,
+      identifiedLog.metrics,
+      identity
+    );
+    assert.equal(twice.updatedProgression.totalWorkoutsCompleted, once.updatedProgression.totalWorkoutsCompleted);
+    assert.equal(twice.updatedProgression.calisthenicsLevel, once.updatedProgression.calisthenicsLevel);
+    assert.equal(twice.updatedProgression.currentStreak, once.updatedProgression.currentStreak);
+  });
+
+  it('C3: dvije stvarne sesije istog tipa i dana imaju neovisan identitet i obje se računaju', () => {
+    const first = makeVerifiedLog('strength_b', '2026-12-15', {
+      modeUsed: 'standard',
+      sessionPainRating: 1,
+      difficulty: 'just_right',
+    });
+    const second: WorkoutLog = {
+      ...first,
+      sessionId: 'session_c3_idempotency_2',
+      completedAt: '2026-12-15T12:00:00.000Z',
+    };
+    const firstIdentity = getCanonicalWorkoutLogIdentity(first);
+    const secondIdentity = getCanonicalWorkoutLogIdentity(second);
+    assert.notEqual(firstIdentity, secondIdentity);
+    const once = processWorkoutCompletion(
+      first.type, first.workoutId, first.difficultyFeedback, first.painRating,
+      defaultProgression, [first], 'standard', first.completedExerciseIds,
+      first.dateKey, first.metrics, firstIdentity
+    );
+    const two = processWorkoutCompletion(
+      second.type, second.workoutId, second.difficultyFeedback, second.painRating,
+      once.updatedProgression, [first, second], 'standard', second.completedExerciseIds,
+      second.dateKey, second.metrics, secondIdentity
+    );
+    assert.equal(
+      two.updatedProgression.totalWorkoutsCompleted,
+      once.updatedProgression.totalWorkoutsCompleted + 1
+    );
+  });
+
 });
 

@@ -63,13 +63,48 @@ export function processWorkoutCompletion(
   modeUsed: TataWorkoutMode = 'standard',
   completedExerciseIds: string[] = [],
   targetDateKey?: string,
-  metrics?: WorkoutMetrics
+  metrics?: WorkoutMetrics,
+  currentSessionIdentity?: string
 ): CompletionResult {
   const effectiveDateStr = targetDateKey || getZagrebDateString();
   const newlyUnlockedBadges: string[] = [];
   const updatedBase: UserProgression = JSON.parse(JSON.stringify(currentProgression));
 
-  // Deterministički XP izračun (bez dupliranja pri ponovljenom spremanju/sinkronizaciji)
+  // Resolve the exact saved session; if it is already present in prior logs,
+  // this call is a retry/replay and must not apply completion side effects again.
+  const dedupedLogs = dedupeWorkoutLogsByCanonicalIdentity(allLogs);
+  const currentSessionLog = currentSessionIdentity
+    ? dedupedLogs.find(log => getCanonicalWorkoutLogIdentity(log) === currentSessionIdentity)
+    : dedupedLogs.find(
+        log =>
+          log.status === 'completed' &&
+          log.dateKey === effectiveDateStr &&
+          log.workoutId === workoutId &&
+          log.type === workoutType
+      );
+  const currentSessionIdentityResolved = currentSessionLog
+    ? getCanonicalWorkoutLogIdentity(currentSessionLog)
+    : currentSessionIdentity;
+  const alreadyProcessed =
+    Boolean(currentSessionIdentityResolved) &&
+    dedupedLogs.some(
+      log =>
+        log.status === 'completed' &&
+        log.dateKey === effectiveDateStr &&
+        getCanonicalWorkoutLogIdentity(log) === currentSessionIdentityResolved
+    );
+
+  // Repeated submission of the exact same WorkoutLog is idempotent for all
+  // progression side effects; XP remains reconciled from the canonical log set.
+  if (alreadyProcessed) {
+    const { updatedProgression, xpDelta } = applyXpReconciliation(updatedBase, allLogs);
+    return {
+      updatedProgression,
+      newlyUnlockedBadges,
+      xpGained: xpDelta,
+    };
+  }
+
   const { updatedProgression: updated, xpDelta: xpGained } = applyXpReconciliation(
     updatedBase,
     allLogs,
@@ -113,13 +148,6 @@ export function processWorkoutCompletion(
 
   // Resolve the exact latest completed session for this workout/date. Strength A/B/C/D
   // global level progression must meet the same verified-execution threshold as the queue.
-  const currentSessionLog = dedupeWorkoutLogsByCanonicalIdentity(allLogs).find(
-    log =>
-      log.status === 'completed' &&
-      log.dateKey === effectiveDateStr &&
-      log.workoutId === workoutId &&
-      log.type === workoutType
-  );
   const analyzedCurrentSession = currentSessionLog
     ? analyzeCompletedLogExecution(currentSessionLog, effectiveDateStr)
     : null;
