@@ -26,7 +26,7 @@ import {
   getExerciseAlternatives,
   getWorkoutDatabase,
 } from '../data/workouts';
-import { compareWorkoutLogsNewestFirst } from './workoutLogSanitizer';
+import { dedupeWorkoutLogsByCanonicalIdentity } from './workoutLogSanitizer';
 import {
   BenchmarkScaling,
   enforceBenchmarkPushupConstraintsOnWorkout,
@@ -395,9 +395,9 @@ export function computeStrengthQueueState(
   _balanceReport?: TrainingBalanceReport
 ): StrengthQueueState {
   // Strictly prior logs for recommending what comes next on asOfDate
-  const priorLogs = workoutLogs
-    .filter(l => l.dateKey < asOfDate)
-    .sort(compareWorkoutLogsNewestFirst);
+  const priorLogs = dedupeWorkoutLogsByCanonicalIdentity(workoutLogs).filter(
+    l => l.dateKey < asOfDate
+  );
 
   const slotLastDates: Record<StrengthQueueSlot, string | null> = {
     A: null,
