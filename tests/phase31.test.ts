@@ -14,6 +14,8 @@ import {
   evaluateExerciseProgression,
   extractVerifiedExerciseExposures,
 } from '../src/utils/exerciseProgression';
+import { processWorkoutCompletion } from '../src/utils/progressionEngine';
+import { getCanonicalWorkoutLogIdentity } from '../src/utils/workoutLogSanitizer';
 import {
   computeAdaptiveRecommendation,
   computeStrengthQueueState,
@@ -445,6 +447,287 @@ describe('Phase 3.1 — Korekcija A: Exercise Progression Integrity & Real Data 
     assert.equal(
       evaluateExerciseProgression('band_seated_row', [logExPain], '2026-12-16').action,
       'hold_or_regress'
+    );
+  });
+
+  it('C3: cardio targets progress only after pain-tolerable verified volume', () => {
+    const initial = getDefaultProgression();
+    const runBelowTarget = processWorkoutCompletion(
+      'running',
+      'c3_run_below_target',
+      'too_easy',
+      1,
+      initial,
+      [],
+      'standard',
+      [],
+      '2026-12-19',
+      { actualDistanceKm: Math.max(0.1, initial.runningDistanceKm - 0.3) }
+    );
+    assert.equal(
+      runBelowTarget.updatedProgression.runningDistanceKm,
+      initial.runningDistanceKm,
+      'A logged run below target must not increase the next distance, even when marked too easy'
+    );
+
+    const walkWithoutSteps = processWorkoutCompletion(
+      'walking_challenge',
+      'c3_walk_no_metrics',
+      'just_right',
+      1,
+      initial,
+      [],
+      'standard',
+      [],
+      '2026-12-19'
+    );
+    const walkBelowTarget = processWorkoutCompletion(
+      'walking_challenge',
+      'c3_walk_below_target',
+      'just_right',
+      1,
+      initial,
+      [],
+      'standard',
+      [],
+      '2026-12-19',
+      { actualSteps: Math.max(1, initial.walkingStepsTarget - 500) }
+    );
+    const walkAtTarget = processWorkoutCompletion(
+      'walking_challenge',
+      'c3_walk_at_target',
+      'just_right',
+      1,
+      initial,
+      [],
+      'standard',
+      [],
+      '2026-12-19',
+      { actualSteps: initial.walkingStepsTarget }
+    );
+
+    assert.equal(walkWithoutSteps.updatedProgression.walkingStepsTarget, initial.walkingStepsTarget);
+    assert.equal(walkBelowTarget.updatedProgression.walkingStepsTarget, initial.walkingStepsTarget);
+    assert.equal(
+      walkAtTarget.updatedProgression.walkingStepsTarget,
+      initial.walkingStepsTarget + 1000
+    );
+  });
+
+  it('C3: partial strength sessions do not advance the global program level', () => {
+    const initial = getDefaultProgression();
+    const template = getTemplate('strength_a', '2026-12-19');
+    const partialLog = makeVerifiedLog('strength_a', '2026-12-19', {
+      subsetIds: [template.exercises[0].id],
+      sessionPainRating: 1,
+    });
+    const fullLog = makeVerifiedLog('strength_a', '2026-12-19', {
+      sessionPainRating: 1,
+    });
+
+    const partialResult = processWorkoutCompletion(
+      'strength_a',
+      partialLog.workoutId,
+      'just_right',
+      1,
+      initial,
+      [partialLog],
+      'standard',
+      partialLog.completedExerciseIds,
+      '2026-12-19'
+    );
+    const fullResult = processWorkoutCompletion(
+      'strength_a',
+      fullLog.workoutId,
+      'just_right',
+      1,
+      initial,
+      [fullLog],
+      'standard',
+      fullLog.completedExerciseIds,
+      '2026-12-19'
+    );
+
+    assert.equal(
+      partialResult.updatedProgression.calisthenicsLevel,
+      initial.calisthenicsLevel,
+      'A single confirmed exercise is insufficient to raise the full-program level'
+    );
+    assert.equal(
+      fullResult.updatedProgression.calisthenicsLevel,
+      initial.calisthenicsLevel + 1,
+      'A verified full strength session may raise the global program level'
+    );
+  });
+
+  it('C3: micro sessions earn completion credit but do not advance global workout levels', () => {
+    const initial = getDefaultProgression();
+    const microLog = makeVerifiedLog('strength_a', '2026-12-19', {
+      modeUsed: 'micro',
+      sessionPainRating: 1,
+      allExerciseFeedback: { rpe: 6, executionQuality: 'clean', painRating: 1 },
+    });
+
+    const result = processWorkoutCompletion(
+      'strength_a',
+      microLog.workoutId,
+      'just_right',
+      1,
+      initial,
+      [microLog],
+      'micro',
+      microLog.completedExerciseIds,
+      '2026-12-19'
+    );
+
+    assert.equal(result.updatedProgression.calisthenicsLevel, initial.calisthenicsLevel);
+    assert.equal(
+      result.updatedProgression.totalWorkoutsCompleted,
+      initial.totalWorkoutsCompleted + 1,
+      'A micro session remains a completed workout for history and completion totals'
+    );
+  });
+
+  it('C3: duplicate copies of one canonical session count as one progression exposure', () => {
+    const log = makeVerifiedLog('strength_a', '2026-12-19', {
+      sessionPainRating: 1,
+      allExerciseFeedback: {
+        rpe: 6,
+        executionQuality: 'clean',
+        painRating: 1,
+      },
+    });
+    const duplicate = { ...log };
+    const targetExerciseId = log.performedExercises?.[0]?.exerciseId;
+    assert.ok(targetExerciseId, 'Test log must contain at least one confirmed exercise');
+
+    const exposures = extractVerifiedExerciseExposures(
+      targetExerciseId,
+      [log, duplicate],
+      '2026-12-20'
+    );
+
+    assert.equal(exposures.length, 1);
+  });
+
+  it('C3: Training Balance uses per-exercise pain when session pain is absent', () => {
+    const makePainLog = (painRating: number): WorkoutLog => {
+      const log = makeVerifiedLog('strength_a', '2026-12-19', {
+        allExerciseFeedback: { rpe: 6, executionQuality: 'clean', painRating },
+      });
+      delete log.painRating;
+      log.performedExercises = [{
+        exerciseId: 'legs_tempo_box_squat',
+        name: 'Tempo box squat',
+        status: 'completed',
+        completedSets: 3,
+        actualCount: 30,
+        rpe: 6,
+        executionQuality: 'clean',
+        painRating,
+      }];
+      log.completedExerciseIds = ['legs_tempo_box_squat'];
+      return log;
+    };
+
+    const painFree = computeTrainingBalance(
+      [makePainLog(1)],
+      '2026-12-20',
+      DEFAULT_USER_EQUIPMENT
+    );
+    const painful = computeTrainingBalance(
+      [makePainLog(4)],
+      '2026-12-20',
+      DEFAULT_USER_EQUIPMENT
+    );
+    const duplicatedSession = makePainLog(1);
+    const duplicatedBalance = computeTrainingBalance(
+      [duplicatedSession, { ...duplicatedSession }],
+      '2026-12-20',
+      DEFAULT_USER_EQUIPMENT
+    );
+
+    assert.equal(
+      duplicatedBalance.categories.knee_dominant.workUnits7d,
+      painFree.categories.knee_dominant.workUnits7d,
+      'Duplicate copies of the same session must not double category volume'
+    );
+    assert.equal(painful.categories.knee_dominant.avgPainRating7d, 4);
+    assert.ok(
+      painful.categories.knee_dominant.workUnits7d <
+        painFree.categories.knee_dominant.workUnits7d,
+      'High exercise-level pain must conservatively reduce credited category dose'
+    );
+  });
+
+  it('C3: selected knee and foot/Achilles soreness blocks progression for matching lower-limb exercises', () => {
+    const kneeLog = makeVerifiedLog('strength_a', '2026-12-19', {
+      sessionPainRating: 1,
+      allExerciseFeedback: { rpe: 6, executionQuality: 'clean', painRating: 1 },
+    });
+    kneeLog.metrics = { soreAreas: ['Koljena'] };
+    kneeLog.performedExercises = [{
+      exerciseId: 'legs_tempo_box_squat',
+      name: 'Tempo box squat',
+      status: 'completed',
+      completedSets: 3,
+      actualCount: 30,
+      rpe: 6,
+      executionQuality: 'clean',
+      painRating: 1,
+    }];
+    kneeLog.completedExerciseIds = ['legs_tempo_box_squat'];
+
+    assert.equal(
+      evaluateExerciseProgression('legs_tempo_box_squat', [kneeLog], '2026-12-20').action,
+      'hold_or_regress',
+      'Selected knee soreness must block progression for knee-dominant exercises'
+    );
+
+    const hipLog = makeVerifiedLog('strength_a', '2026-12-19', {
+      sessionPainRating: 1,
+      allExerciseFeedback: { rpe: 6, executionQuality: 'clean', painRating: 1 },
+    });
+    hipLog.metrics = { soreAreas: ['Desni kuk'] };
+    hipLog.performedExercises = [{
+      exerciseId: 'hip_hinge_b_stance_rdl',
+      name: 'B-stance Romanian deadlift',
+      status: 'completed',
+      completedSets: 3,
+      actualCount: 30,
+      rpe: 6,
+      executionQuality: 'clean',
+      painRating: 1,
+    }];
+    hipLog.completedExerciseIds = ['hip_hinge_b_stance_rdl'];
+
+    assert.equal(
+      evaluateExerciseProgression('hip_hinge_b_stance_rdl', [hipLog], '2026-12-20').action,
+      'hold_or_regress',
+      'Selected hip soreness must block progression for hip-dominant exercises'
+    );
+
+    const footLog = makeVerifiedLog('strength_a', '2026-12-19', {
+      sessionPainRating: 1,
+      allExerciseFeedback: { rpe: 6, executionQuality: 'clean', painRating: 1 },
+    });
+    footLog.metrics = { soreAreas: ['Stopala/Ahilova'] };
+    footLog.performedExercises = [{
+      exerciseId: 'short_foot_arch_control',
+      name: 'Short foot arch control',
+      status: 'completed',
+      completedSets: 3,
+      actualCount: 30,
+      rpe: 6,
+      executionQuality: 'clean',
+      painRating: 1,
+    }];
+    footLog.completedExerciseIds = ['short_foot_arch_control'];
+
+    assert.equal(
+      evaluateExerciseProgression('short_foot_arch_control', [footLog], '2026-12-20').action,
+      'hold_or_regress',
+      'Selected foot/Achilles soreness must block progression for foot-strength exercises'
     );
   });
 
@@ -937,5 +1220,77 @@ describe('Phase 3.1.1 — Strict Pain-Free Confirmation for Positive Progression
       'small_progression'
     );
   });
+  it('C3: ponovljena obrada istog kanonskog WorkoutLog identiteta ne mijenja brojač, streak ni globalnu progresiju', () => {
+    const log = makeVerifiedLog('strength_b', '2026-12-15', {
+      modeUsed: 'standard',
+      sessionPainRating: 1,
+      difficulty: 'just_right',
+    });
+    const identifiedLog: WorkoutLog = {
+      ...log,
+      sessionId: 'session_c3_idempotency_1',
+    };
+    const identity = getCanonicalWorkoutLogIdentity(identifiedLog);
+    const once = processWorkoutCompletion(
+      identifiedLog.type,
+      identifiedLog.workoutId,
+      identifiedLog.difficultyFeedback,
+      identifiedLog.painRating,
+      defaultProgression,
+      [identifiedLog],
+      'standard',
+      identifiedLog.completedExerciseIds,
+      identifiedLog.dateKey,
+      identifiedLog.metrics,
+      identity
+    );
+    const twice = processWorkoutCompletion(
+      identifiedLog.type,
+      identifiedLog.workoutId,
+      identifiedLog.difficultyFeedback,
+      identifiedLog.painRating,
+      once.updatedProgression,
+      [identifiedLog],
+      'standard',
+      identifiedLog.completedExerciseIds,
+      identifiedLog.dateKey,
+      identifiedLog.metrics,
+      identity
+    );
+    assert.equal(twice.updatedProgression.totalWorkoutsCompleted, once.updatedProgression.totalWorkoutsCompleted);
+    assert.equal(twice.updatedProgression.calisthenicsLevel, once.updatedProgression.calisthenicsLevel);
+    assert.equal(twice.updatedProgression.currentStreak, once.updatedProgression.currentStreak);
+  });
+
+  it('C3: dvije stvarne sesije istog tipa i dana imaju neovisan identitet i obje se računaju', () => {
+    const first = makeVerifiedLog('strength_b', '2026-12-15', {
+      modeUsed: 'standard',
+      sessionPainRating: 1,
+      difficulty: 'just_right',
+    });
+    const second: WorkoutLog = {
+      ...first,
+      sessionId: 'session_c3_idempotency_2',
+      completedAt: '2026-12-15T12:00:00.000Z',
+    };
+    const firstIdentity = getCanonicalWorkoutLogIdentity(first);
+    const secondIdentity = getCanonicalWorkoutLogIdentity(second);
+    assert.notEqual(firstIdentity, secondIdentity);
+    const once = processWorkoutCompletion(
+      first.type, first.workoutId, first.difficultyFeedback, first.painRating,
+      defaultProgression, [first], 'standard', first.completedExerciseIds,
+      first.dateKey, first.metrics, firstIdentity
+    );
+    const two = processWorkoutCompletion(
+      second.type, second.workoutId, second.difficultyFeedback, second.painRating,
+      once.updatedProgression, [first, second], 'standard', second.completedExerciseIds,
+      second.dateKey, second.metrics, secondIdentity
+    );
+    assert.equal(
+      two.updatedProgression.totalWorkoutsCompleted,
+      once.updatedProgression.totalWorkoutsCompleted + 1
+    );
+  });
+
 });
 

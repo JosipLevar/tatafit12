@@ -6,6 +6,7 @@ import {
   WorkoutLog,
 } from '../types/workout';
 import { getExerciseMetadata } from '../data/exerciseCatalog';
+import { dedupeWorkoutLogsByCanonicalIdentity } from './workoutLogSanitizer';
 
 export interface VerifiedExerciseExposure {
   dateKey: string;
@@ -53,9 +54,16 @@ function hasRelevantSoreArea(soreAreas: string[], meta: ExerciseMetadata): boole
 
   const touchesHip =
     meta.primaryCategory === 'hip_mobility' ||
+    meta.primaryCategory === 'hip_dominant' ||
     meta.primaryCategory === 'unilateral_lower_body' ||
     meta.primaryCategory === 'knee_dominant' ||
-    meta.primaryCategory === 'gluteus';
+    meta.primaryCategory === 'gluteus' ||
+    meta.secondaryCategories.some(
+      contribution =>
+        (contribution.category === 'hip_mobility' ||
+          contribution.category === 'hip_dominant') &&
+        contribution.weight >= 0.3
+    );
 
   if (touchesHip && /(kuk|prepon|hip)/i.test(joined)) {
     return true;
@@ -69,6 +77,32 @@ function hasRelevantSoreArea(soreAreas: string[], meta: ExerciseMetadata): boole
     meta.primaryCategory === 'shoulder_stability';
 
   if (touchesShoulder && /(rame|shoulder|lopatic|lakat)/i.test(joined)) {
+    return true;
+  }
+
+  // The completion modal explicitly offers knee and foot/Achilles soreness chips.
+  // These must affect progression for exercises that load those regions.
+  const touchesKnee =
+    meta.primaryCategory === 'knee_dominant' ||
+    meta.primaryCategory === 'unilateral_lower_body' ||
+    meta.secondaryCategories.some(
+      contribution =>
+        (contribution.category === 'knee_dominant' ||
+          contribution.category === 'unilateral_lower_body') &&
+        contribution.weight >= 0.3
+    );
+
+  if (touchesKnee && /(koljen|knee)/i.test(joined)) return true;
+
+  const footCategories = new Set(['calves', 'tibialis', 'foot_strength']);
+  const touchesFootOrAchilles =
+    footCategories.has(meta.primaryCategory) ||
+    meta.secondaryCategories.some(
+      contribution =>
+        footCategories.has(contribution.category) && contribution.weight >= 0.3
+    );
+
+  if (touchesFootOrAchilles && /(stopal|ahilov|gležanj|ankle|foot|achilles|calf)/i.test(joined)) {
     return true;
   }
 
@@ -97,9 +131,9 @@ export function extractVerifiedExerciseExposures(
 ): VerifiedExerciseExposure[] {
   const exposures: VerifiedExerciseExposure[] = [];
 
-  const sortedLogs = [...logs]
-    .filter(l => l.status === 'completed' && (!asOfDate || l.dateKey <= asOfDate))
-    .sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+  const sortedLogs = dedupeWorkoutLogsByCanonicalIdentity(logs).filter(
+    l => l.status === 'completed' && (!asOfDate || l.dateKey <= asOfDate)
+  );
 
   for (const log of sortedLogs) {
     // Explicit session confirmation without exercise tracking provides zero per-exercise evidence

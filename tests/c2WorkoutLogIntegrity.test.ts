@@ -18,7 +18,7 @@ import {
   resolveExistingLogForEditTarget,
 } from '../src/utils/dailyActivityStatus';
 import { sanitizeWorkoutLogForImport } from '../src/utils/workoutLogSanitizer';
-import { mergeCloudAndLocalData } from '../src/utils/cloudSync';
+import { mergeCloudAndLocalData, sanitizeProgressionForFirestore } from '../src/utils/cloudSync';
 import { computeWeeklyReview } from '../src/utils/weeklyReviewEngine';
 
 
@@ -233,4 +233,61 @@ describe('C2 WorkoutLog integrity', () => {
     assert.equal(imported.painRating, 3);
     assert.equal(imported.rpe, 10);
   });
+  it('unions completion event identities across devices and preserves them in Firestore-safe progression', () => {
+    const localProgression = {
+      ...makeMigratedProgression(),
+      completionEventIds: [
+        'session::2026-12-19::local_device_session',
+        'session::2026-12-19::shared_session',
+      ],
+    };
+    const cloudProgression = {
+      ...makeMigratedProgression(),
+      completionEventIds: [
+        'session::2026-12-19::shared_session',
+        'session::2026-12-19::cloud_device_session',
+      ],
+    };
+    const todayState = {
+      dateKey: DATE,
+      workoutId: null,
+      completedExerciseIds: [],
+      skippedExerciseIds: [],
+      exerciseReps: {},
+      exerciseReplacements: {},
+      exerciseSets: {},
+      exerciseFeedback: {},
+      warmupCompleted: false,
+    } as TodayState;
+
+    const merged = mergeCloudAndLocalData(
+      localProgression,
+      [],
+      todayState,
+      cloudProgression,
+      [],
+      todayState,
+      { asOfDateKey: DATE }
+    );
+    assert.deepEqual(
+      new Set(merged.progression.completionEventIds),
+      new Set([
+        'session::2026-12-19::local_device_session',
+        'session::2026-12-19::shared_session',
+        'session::2026-12-19::cloud_device_session',
+      ])
+    );
+
+    const sanitized = sanitizeProgressionForFirestore({
+      ...merged.progression,
+      completionEventIds: Array.from({ length: 600 }, (_, i) => `session::2026-12-19::bounded_${i}`),
+    });
+    assert.equal((sanitized.completionEventIds as string[]).length, 500);
+    assert.ok((sanitized.completionEventIds as string[]).includes('session::2026-12-19::bounded_599'));
+    assert.equal(
+      (sanitized.completionEventIds as string[]).some(id => id.length > 256),
+      false
+    );
+  });
+
 });

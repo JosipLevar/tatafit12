@@ -287,6 +287,107 @@ describe('Phase 3 — 3, 4 & 5: Rolling Queue Order, Rest Days, Cardio & Mobilit
     assert.ok(recB.recommendedCategoriesHr && recB.recommendedCategoriesHr.length > 0);
   });
 
+  it('orders multiple same-day strength sessions by completion time, independent of input array order', () => {
+    const earlierA = {
+      ...makeVerifiedCompletedLog('strength_a', '2026-12-19'),
+      sessionId: 'c3_same_day_a',
+      completedAt: '2026-12-19T08:00:00.000Z',
+    };
+    const laterB = {
+      ...makeVerifiedCompletedLog('strength_b', '2026-12-19'),
+      sessionId: 'c3_same_day_b',
+      completedAt: '2026-12-19T18:00:00.000Z',
+    };
+
+    const forward = computeStrengthQueueState([earlierA, laterB], '2026-12-20');
+    const reversed = computeStrengthQueueState([laterB, earlierA], '2026-12-20');
+
+    assert.equal(forward.lastCompletedSlot, 'B');
+    assert.equal(reversed.lastCompletedSlot, 'B');
+    assert.equal(forward.nextNaturalSlot, 'C');
+    assert.equal(reversed.nextNaturalSlot, 'C');
+  });
+
+  it('resumes the oldest A/B/C slot by timestamp when multiple core sessions share a date', () => {
+    const earlierB = {
+      ...makeVerifiedCompletedLog('strength_b', '2026-12-15'),
+      sessionId: 'c3_resume_b_earlier',
+      completedAt: '2026-12-15T08:00:00.000Z',
+    };
+    const laterA = {
+      ...makeVerifiedCompletedLog('strength_a', '2026-12-15'),
+      sessionId: 'c3_resume_a_later',
+      completedAt: '2026-12-15T18:00:00.000Z',
+    };
+    const logC = {
+      ...makeVerifiedCompletedLog('strength_c', '2026-12-16'),
+      sessionId: 'c3_resume_c',
+      completedAt: '2026-12-16T10:00:00.000Z',
+    };
+    const logD = {
+      ...makeVerifiedCompletedLog('strength_d', '2026-12-17'),
+      sessionId: 'c3_resume_d',
+      completedAt: '2026-12-17T10:00:00.000Z',
+    };
+
+    const queue = computeStrengthQueueState([laterA, logD, earlierB, logC], '2026-12-18');
+
+    assert.equal(queue.lastCompletedSlot, 'D');
+    assert.equal(queue.strengthCompletedCount7d, 3);
+    assert.equal(
+      queue.nextNaturalSlot,
+      'B',
+      'The earlier B session must be resumed before the later A session'
+    );
+  });
+
+  it('counts duplicate copies of one canonical session only once toward the strength queue', () => {
+    const log = {
+      ...makeVerifiedCompletedLog('strength_a', '2026-12-19'),
+      sessionId: 'c3_duplicate_queue_session',
+      completedAt: '2026-12-19T10:00:00.000Z',
+    };
+
+    const queue = computeStrengthQueueState([log, { ...log }], '2026-12-20');
+
+    assert.equal(queue.strengthCompletedCount7d, 1);
+    assert.equal(queue.lastCompletedSlot, 'A');
+    assert.equal(queue.nextNaturalSlot, 'B');
+  });
+
+  it('does not count a date as a consecutive rest day when a completed workout also exists that date', () => {
+    const workout = {
+      ...makeVerifiedCompletedLog('strength_a', '2026-12-19'),
+      sessionId: 'c3_workout_on_rest_date',
+      completedAt: '2026-12-19T18:00:00.000Z',
+    };
+    const rest: WorkoutLog = {
+      dateKey: '2026-12-19',
+      workoutId: 'rest_2026-12-19',
+      title: 'Dan odmora',
+      type: 'recovery_choice',
+      status: 'rest_day',
+      completedAt: '2026-12-19T08:00:00.000Z',
+      durationMinutes: 0,
+      userNotes: '',
+      completedExerciseIds: [],
+    };
+
+    const queue = computeStrengthQueueState([workout, rest], '2026-12-20');
+    const balance = computeTrainingBalance(
+      [workout, rest, { ...rest, workoutId: 'duplicate_rest_same_date' }],
+      '2026-12-20',
+      DEFAULT_USER_EQUIPMENT
+    );
+    assert.equal(queue.consecutiveRestDays, 0);
+    assert.equal(queue.lastCompletedSlot, 'A');
+    assert.equal(
+      balance.sessionBreakdown7d.restDays,
+      0,
+      'A date with a completed workout must not also be reported as a rest day'
+    );
+  });
+
   it('preserves exact Strength Queue order after Rest Days without resetting or creating debt', () => {
     const logA = makeVerifiedCompletedLog('strength_a', '2026-12-11');
     const rest1: WorkoutLog = {
@@ -334,6 +435,38 @@ describe('Phase 3 — 3, 4 & 5: Rolling Queue Order, Rest Days, Cardio & Mobilit
     assert.equal(queue.lastCompletedSlot, 'A');
     assert.equal(queue.nextNaturalSlot, 'B');
     assert.equal(queue.strengthCompletedCount7d, 1);
+  });
+});
+
+describe('C3 — Deterministic exercise progression across same-day sessions', () => {
+  it('uses the latest completedAt exposure when the same exercise is logged twice on one date', () => {
+    const template = getTemplate('strength_a', '2026-12-19');
+    const exerciseId = template.exercises[0].id;
+    const earlier = {
+      ...makeVerifiedCompletedLog('strength_a', '2026-12-19'),
+      sessionId: 'c3_exposure_earlier',
+      completedAt: '2026-12-19T08:00:00.000Z',
+    };
+    const later = {
+      ...makeVerifiedCompletedLog('strength_a', '2026-12-19'),
+      sessionId: 'c3_exposure_later',
+      completedAt: '2026-12-19T18:00:00.000Z',
+    };
+
+    const earlierCount = 8;
+    const laterCount = 14;
+    earlier.performedExercises = earlier.performedExercises?.map(record =>
+      record.exerciseId === exerciseId ? { ...record, actualCount: earlierCount } : record
+    );
+    later.performedExercises = later.performedExercises?.map(record =>
+      record.exerciseId === exerciseId ? { ...record, actualCount: laterCount } : record
+    );
+
+    const forward = extractVerifiedExerciseExposures(exerciseId, [earlier, later], '2026-12-19');
+    const reversed = extractVerifiedExerciseExposures(exerciseId, [later, earlier], '2026-12-19');
+
+    assert.equal(forward[0]?.actualCount, laterCount);
+    assert.equal(reversed[0]?.actualCount, laterCount);
   });
 });
 

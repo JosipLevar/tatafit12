@@ -709,6 +709,43 @@ export function getCanonicalWorkoutLogIdentity(
   return `legacy::${cleanDate}__${cleanWorkoutId}`;
 }
 
+/**
+ * Deterministic newest-first ordering for multiple WorkoutLog sessions.
+ * Date is primary; completion timestamp orders separate sessions on the same day.
+ * Stable identity fields provide a deterministic tie-break when timestamps match.
+ */
+export function compareWorkoutLogsNewestFirst(a: WorkoutLog, b: WorkoutLog): number {
+  const byDate = b.dateKey.localeCompare(a.dateKey);
+  if (byDate !== 0) return byDate;
+
+  const byCompletion = (b.completedAt || '').localeCompare(a.completedAt || '');
+  if (byCompletion !== 0) return byCompletion;
+
+  const bySession = (b.sessionId || '').localeCompare(a.sessionId || '');
+  if (bySession !== 0) return bySession;
+
+  return b.workoutId.localeCompare(a.workoutId);
+}
+
+/**
+ * Removes duplicate copies of the same canonical session while preserving distinct
+ * same-day sessions (different sessionIds). Newest deterministic representation wins.
+ */
+export function dedupeWorkoutLogsByCanonicalIdentity(logs: WorkoutLog[]): WorkoutLog[] {
+  const seen = new Set<string>();
+  const result: WorkoutLog[] = [];
+
+  for (const log of [...logs].sort(compareWorkoutLogsNewestFirst)) {
+    const identity = getCanonicalWorkoutLogIdentity(log);
+    if (seen.has(identity)) continue;
+    seen.add(identity);
+    result.push(log);
+  }
+
+  return result;
+}
+
+
 export function makeSafeLogDocId(log: WorkoutLog): string {
   const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(log.dateKey) ? log.dateKey : getZagrebDateString();
   const resolved = resolveAnyStoredWorkoutSessionId(log.sessionId);

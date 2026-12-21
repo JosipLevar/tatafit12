@@ -704,6 +704,18 @@ export async function syncUserDataWithServer(profileId: ProfileId = 'joza'): Pro
 
     const rawMergedProg: UserProgression = {
       ...baseMerged,
+      completionEventIds: Array.from(
+        new Set(
+          [
+            ...(localIsNewer
+              ? (serverProg.completionEventIds || [])
+              : (localProgression.completionEventIds || [])),
+            ...(localIsNewer
+              ? (localProgression.completionEventIds || [])
+              : (serverProg.completionEventIds || [])),
+          ].filter((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 256)
+        )
+      ).slice(-500),
       lastCompletedDate: mergedLastCompletedDate,
       totalWorkoutsCompleted: Math.max(
         localProgression.totalWorkoutsCompleted || 0,

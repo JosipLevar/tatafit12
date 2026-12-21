@@ -22,6 +22,7 @@ import {
   isScapularControlExercise,
   normalizeUserEquipmentInventory,
 } from '../data/exerciseCatalog';
+import { dedupeWorkoutLogsByCanonicalIdentity } from './workoutLogSanitizer';
 
 export interface BalanceCategoryConfig {
   category: BalanceCategory;
@@ -131,6 +132,8 @@ export interface ExtractedExerciseExecution {
   hasVerifiedSets: boolean;
   /** Explicit exercise-level RPE when measured; null when absent (never invented). */
   measuredRpe: number | null;
+  /** Explicit exercise-level pain rating (1–5); null when not entered. */
+  measuredPainRating?: number | null;
 }
 
 export interface AnalyzedLogExecution {
@@ -233,7 +236,11 @@ export function classifySessionScale(log: WorkoutLog): {
 
   if (completedCount === 0) {
     if (hasVerifiedCardioMetrics) {
-      return { scale: 'full_session', sessionWeight: 1.0 };
+      // Aggregate cardio metrics can verify an activity without exercise rows.
+      // Preserve the micro-session ceiling instead of silently upgrading it to a full session.
+      return log.modeUsed === 'micro'
+        ? { scale: 'micro_session', sessionWeight: 0.65 }
+        : { scale: 'full_session', sessionWeight: 1.0 };
     }
     return { scale: 'single_activity', sessionWeight: 0 };
   }
@@ -364,7 +371,10 @@ export function computePerformedExerciseDose(
   }
 
   const intensityMod = getRpeIntensityModifier(pe.rpe ?? log.rpe);
-  const qualityMod = getExecutionQualityModifier(pe.executionQuality, log.painRating);
+  const qualityMod = getExecutionQualityModifier(
+    pe.executionQuality,
+    pe.painRating ?? log.painRating
+  );
 
   return round2(clamp(setsFactor * volumeMod * intensityMod * qualityMod, 0.25, 1.65));
 }
@@ -418,6 +428,10 @@ export function analyzeCompletedLogExecution(
         hasVerifiedVolume: actualCount !== null || hasVerifiedSets,
         hasVerifiedSets,
         measuredRpe,
+        measuredPainRating:
+          typeof pe.painRating === 'number' && Number.isFinite(pe.painRating)
+            ? pe.painRating
+            : null,
       });
     }
   } else if (Array.isArray(log.completedExerciseIds) && log.completedExerciseIds.length > 0) {
@@ -657,7 +671,9 @@ export function computeTrainingBalance(
     ownedEquipment ?? DEFAULT_USER_EQUIPMENT
   );
 
-  const relevantLogs = workoutLogs.filter(l => l.dateKey <= asOfDate);
+  const relevantLogs = dedupeWorkoutLogsByCanonicalIdentity(workoutLogs).filter(
+    l => l.dateKey <= asOfDate
+  );
 
   // Session breakdown in rolling 7 days (daysAgo in [0..6])
   const sessionBreakdown7d = {
@@ -672,6 +688,10 @@ export function computeTrainingBalance(
   };
 
   const analyzedCompleted: AnalyzedLogExecution[] = [];
+  const completedDates = new Set(
+    relevantLogs.filter(log => log.status === 'completed').map(log => log.dateKey)
+  );
+  const countedRestDates = new Set<string>();
 
   for (const log of relevantLogs) {
     const daysAgo = diffDaysBetweenDateKeys(asOfDate, log.dateKey);
@@ -679,7 +699,10 @@ export function computeTrainingBalance(
 
     if (daysAgo <= 6) {
       if (log.status === 'rest_day') {
-        sessionBreakdown7d.restDays += 1;
+        if (!completedDates.has(log.dateKey) && !countedRestDates.has(log.dateKey)) {
+          sessionBreakdown7d.restDays += 1;
+          countedRestDates.add(log.dateKey);
+        }
         continue;
       }
       if (log.status === 'skipped') {
@@ -766,6 +789,7 @@ export function computeTrainingBalance(
 
     const touchedCategoriesInSession = new Set<BalanceCategory>();
     const exerciseRpeByCategory = new Map<BalanceCategory, number[]>();
+    const exercisePainByCategory = new Map<BalanceCategory, number[]>();
 
     for (const ex of exercises) {
       const { meta, doseFactor, actualCount, measuredRpe } = ex;
@@ -841,6 +865,11 @@ export function computeTrainingBalance(
             list.push(measuredRpe);
             exerciseRpeByCategory.set(contrib.category, list);
           }
+          if (ex.measuredPainRating !== null && ex.measuredPainRating !== undefined) {
+            const list = exercisePainByCategory.get(contrib.category) || [];
+            list.push(ex.measuredPainRating);
+            exercisePainByCategory.set(contrib.category, list);
+          }
         }
       }
     }
@@ -854,7 +883,10 @@ export function computeTrainingBalance(
         } else if (typeof log.rpe === 'number' && !Number.isNaN(log.rpe)) {
           bucket.rpeValues7d.push(log.rpe);
         }
-        if (typeof log.painRating === 'number') {
+        const perExercisePain = exercisePainByCategory.get(cat);
+        if (perExercisePain && perExercisePain.length > 0) {
+          bucket.painValues7d.push(...perExercisePain);
+        } else if (typeof log.painRating === 'number') {
           bucket.painValues7d.push(log.painRating);
         }
         if (log.difficultyFeedback) {

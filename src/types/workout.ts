@@ -546,6 +546,8 @@ export interface UserProgression {
   animalFlowLevel: number;      // 1 - 5
   backRehabCount: number;       // Spine & Hip Resilience odrađeno
   totalWorkoutsCompleted: number;
+  /** Canonical WorkoutLog identities whose completion side effects have already been applied. */
+  completionEventIds?: string[];
   restDaysCount?: number;       // Pametno evidentirani dani odmora
   skippedWorkoutsCount: number;
   currentStreak: number;
@@ -675,7 +677,7 @@ export interface DomainBalanceSummary {
   labelHr: string;
   targetSessions7d: number;
   optionalBonusTarget7d?: number;
-  /** Effective full-session equivalents in rolling 7-day window (Micro = 0.45, Abbreviated = 0.65, Full = 1.0). */
+  /** Effective full-session equivalents in rolling 7-day window (Micro = 0.65–0.85, Abbreviated = 0.85, Full = 1.0). */
   sessions7d: number;
   sessions28d: number;
   rawCompletedCount7d: number;

@@ -838,6 +838,21 @@ export function createApp(options: CreateAppOptions = {}) {
               mergedLogs.filter((l: any) => l.status === 'rest_day').length
             ),
             bestStreak: Math.max(prevProg.bestStreak || 0, nextProg.bestStreak || 0),
+            completionEventIds: Array.from(
+              new Set(
+                [
+                  ...(incomingIsNewer
+                    ? (prevProg.completionEventIds || [])
+                    : (nextProg.completionEventIds || [])),
+                  ...(incomingIsNewer
+                    ? (nextProg.completionEventIds || [])
+                    : (prevProg.completionEventIds || [])),
+                ].filter(
+                  (id: unknown): id is string =>
+                    typeof id === 'string' && id.length > 0 && id.length <= 256
+                )
+              )
+            ).slice(-500),
             xp: Math.max(prevProg.xp || 0, nextProg.xp || 0),
             spentXp: Math.max(prevProg.spentXp || 0, nextProg.spentXp || 0),
             backRehabCount: Math.max(prevProg.backRehabCount || 0, nextProg.backRehabCount || 0),

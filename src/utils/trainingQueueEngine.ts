@@ -26,6 +26,7 @@ import {
   getExerciseAlternatives,
   getWorkoutDatabase,
 } from '../data/workouts';
+import { dedupeWorkoutLogsByCanonicalIdentity } from './workoutLogSanitizer';
 import {
   BenchmarkScaling,
   enforceBenchmarkPushupConstraintsOnWorkout,
@@ -394,11 +395,17 @@ export function computeStrengthQueueState(
   _balanceReport?: TrainingBalanceReport
 ): StrengthQueueState {
   // Strictly prior logs for recommending what comes next on asOfDate
-  const priorLogs = workoutLogs
-    .filter(l => l.dateKey < asOfDate)
-    .sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+  const priorLogs = dedupeWorkoutLogsByCanonicalIdentity(workoutLogs).filter(
+    l => l.dateKey < asOfDate
+  );
 
   const slotLastDates: Record<StrengthQueueSlot, string | null> = {
+    A: null,
+    B: null,
+    C: null,
+    D: null,
+  };
+  const slotLastCompletedAt: Record<StrengthQueueSlot, string | null> = {
     A: null,
     B: null,
     C: null,
@@ -426,6 +433,12 @@ export function computeStrengthQueueState(
 
     if (!slotLastDates[slot]) {
       slotLastDates[slot] = log.dateKey;
+      const completionTime =
+        typeof log.completedAt === 'string'
+          ? log.completedAt.match(/T(\d{2}:\d{2}:\d{2}(?:\.\d+)?)/)?.[1]
+          : null;
+      slotLastCompletedAt[slot] =
+        `${log.dateKey}T${completionTime || '00:00:00.000'}`;
     }
 
     // Phase 3.1 (Korekcija B): Count ONLY verified main strength workouts classified as A, B, or C
@@ -439,19 +452,18 @@ export function computeStrengthQueueState(
 
   // Count consecutive recent rest days leading up to asOfDate (purely informational — zero penalty/debt)
   let consecutiveRestDays = 0;
-  const byDate = new Map<string, WorkoutLog>();
-  for (const l of priorLogs) {
-    if (!byDate.has(l.dateKey)) {
-      byDate.set(l.dateKey, l);
-    }
-  }
+  const completedDates = new Set(
+    priorLogs.filter(log => log.status === 'completed').map(log => log.dateKey)
+  );
+  const restDates = new Set(
+    priorLogs.filter(log => log.status === 'rest_day').map(log => log.dateKey)
+  );
   const [y, m, d] = asOfDate.split('-').map(Number);
   const cursor = new Date(Date.UTC(y, m - 1, d));
   for (let i = 1; i <= 14; i++) {
     cursor.setUTCDate(cursor.getUTCDate() - 1);
     const key = cursor.toISOString().slice(0, 10);
-    const entry = byDate.get(key);
-    if (entry && entry.status === 'rest_day') {
+    if (restDates.has(key) && !completedDates.has(key)) {
       consecutiveRestDays += 1;
     } else {
       break;
@@ -471,9 +483,9 @@ export function computeStrengthQueueState(
   if (lastCompletedSlot === 'D') {
     const coreSlots: StrengthQueueSlot[] = ['A', 'B', 'C'];
     nextNaturalSlot = coreSlots.sort((s1, s2) => {
-      const d1 = slotLastDates[s1] || '0000-00-00';
-      const d2 = slotLastDates[s2] || '0000-00-00';
-      return d1.localeCompare(d2);
+      const d1 = slotLastCompletedAt[s1] || slotLastDates[s1] || '0000-00-00';
+      const d2 = slotLastCompletedAt[s2] || slotLastDates[s2] || '0000-00-00';
+      return d1.localeCompare(d2) || s1.localeCompare(s2);
     })[0];
   } else if (verifiedMainStrengthCount7d >= 3) {
     nextNaturalSlot = 'D';
@@ -836,9 +848,9 @@ export function computeAdaptiveRecommendation(
       balanceReport.categories.horizontal_push.daysSinceLastTrained <= 2) ||
     queueState.lastCompletedSlot === 'B';
 
-  const yesterdayLog = priorLogs
-    .filter(l => l.status === 'completed')
-    .find(l => diffDaysBetweenDateKeys(dateKey, l.dateKey) === 1);
+  const yesterdayLog = priorLogs.find(
+    l => l.status === 'completed' && diffDaysBetweenDateKeys(dateKey, l.dateKey) === 1
+  );
 
   for (const wType of candidateTypes) {
     const template = database.find(w => w.type === wType);

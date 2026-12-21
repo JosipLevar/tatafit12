@@ -6,6 +6,9 @@ import {
   sortBenchmarkHistory,
 } from './benchmarkProgression';
 import { getZagrebDateString } from './dateUtils';
+import { analyzeCompletedLogExecution } from './trainingBalanceEngine';
+import { classifyActualStrengthSlot } from './trainingQueueEngine';
+import { dedupeWorkoutLogsByCanonicalIdentity, getCanonicalWorkoutLogIdentity } from './workoutLogSanitizer';
 import { applyXpReconciliation, getActivityXpEventId, getWorkoutLogIdentityKey, getWorkoutLogKey } from './xpEngine';
 
 export interface CompletionResult {
@@ -60,13 +63,34 @@ export function processWorkoutCompletion(
   modeUsed: TataWorkoutMode = 'standard',
   completedExerciseIds: string[] = [],
   targetDateKey?: string,
-  metrics?: WorkoutMetrics
+  metrics?: WorkoutMetrics,
+  currentSessionIdentity?: string
 ): CompletionResult {
   const effectiveDateStr = targetDateKey || getZagrebDateString();
   const newlyUnlockedBadges: string[] = [];
   const updatedBase: UserProgression = JSON.parse(JSON.stringify(currentProgression));
 
-  // Deterministički XP izračun (bez dupliranja pri ponovljenom spremanju/sinkronizaciji)
+  // Resolve the exact saved WorkoutLog using its canonical identity.
+  const dedupedLogs = dedupeWorkoutLogsByCanonicalIdentity(allLogs);
+  const currentSessionLog = currentSessionIdentity
+    ? dedupedLogs.find(log => getCanonicalWorkoutLogIdentity(log) === currentSessionIdentity)
+    : dedupedLogs.find(
+        log =>
+          log.status === 'completed' &&
+          log.dateKey === effectiveDateStr &&
+          log.workoutId === workoutId &&
+          log.type === workoutType
+      );
+  const currentSessionIdentityResolved = currentSessionLog
+    ? getCanonicalWorkoutLogIdentity(currentSessionLog)
+    : currentSessionIdentity;
+  const alreadyCountedSession =
+    typeof currentSessionIdentityResolved === 'string' &&
+    Array.isArray(currentProgression.completionEventIds) &&
+    currentProgression.completionEventIds.includes(currentSessionIdentityResolved);
+
+  // XP reconciliation always sees the full log set and keeps the legacy migration
+  // exclusion. Completion side effects are guarded separately from the XP ledger.
   const { updatedProgression: updated, xpDelta: xpGained } = applyXpReconciliation(
     updatedBase,
     allLogs,
@@ -76,8 +100,22 @@ export function processWorkoutCompletion(
       ],
     }
   );
-  updated.totalWorkoutsCompleted += 1;
 
+  // Persist the completion-event identity alongside progression state. The bounded set
+  // makes repeated save/sync processing idempotent without unbounded profile growth.
+  if (!alreadyCountedSession) {
+    updated.totalWorkoutsCompleted += 1;
+    if (currentSessionIdentityResolved) {
+      const priorIds = Array.isArray(updated.completionEventIds)
+        ? updated.completionEventIds.filter(id => typeof id === 'string').slice(-499)
+        : [];
+      updated.completionEventIds = Array.from(
+        new Set([...priorIds, currentSessionIdentityResolved])
+      ).slice(-500);
+    }
+  }
+
+  if (!alreadyCountedSession) {
   // Streak logika (s podrškom za zamrzavanja niza i naknadni unos prošlih dana)
   const lastDate = updated.lastCompletedDate;
   if (!lastDate) {
@@ -108,26 +146,59 @@ export function processWorkoutCompletion(
     updated.bestStreak = updated.currentStreak;
   }
 
-  // PAMETNA PROGRESIJA (Samo ako trening nije uzrokovao jaču bol <=3)
-  if (typeof painRating === 'number' && painRating >= 1 && painRating <= 3) {
+  }
+
+  // Resolve the exact latest completed session for this workout/date. Strength A/B/C/D
+  // global level progression must meet the same verified-execution threshold as the queue.
+  const analyzedCurrentSession = currentSessionLog
+    ? analyzeCompletedLogExecution(currentSessionLog, effectiveDateStr)
+    : null;
+  const verifiedStrengthSlot = analyzedCurrentSession
+    ? classifyActualStrengthSlot(analyzedCurrentSession)
+    : null;
+  const isVerifiedStrengthSession = verifiedStrengthSlot !== null;
+
+  if (!alreadyCountedSession) {
+  // Global workout-level progression is reserved for standard/full sessions.
+  // Micro sessions still earn XP and Training Balance credit, but must not scale the
+  // next full program level from a deliberately abbreviated exposure.
+  if (
+    modeUsed !== 'micro' &&
+    typeof painRating === 'number' &&
+    painRating >= 1 &&
+    painRating <= 3
+  ) {
     if (workoutType === 'shadow_boxing') {
       updated.shadowBoxingLevel = Math.min(5, (updated.shadowBoxingLevel || 1) + 1);
       updated.cardioEngineLevel = Math.min(10, (updated.cardioEngineLevel || 1) + 1);
       updated.runningDistanceKm = Math.min(3.5, Math.round((updated.runningDistanceKm + 0.3) * 10) / 10);
     } else if (workoutType === 'running') {
       updated.cardioEngineLevel = Math.min(10, (updated.cardioEngineLevel || 1) + 1);
-      if (painRating <= 2 && metrics?.actualDistanceKm && metrics.actualDistanceKm > updated.runningDistanceKm) {
-        // Safe capped progression when user runs further than planned pain-free (max +0.4 km per step)
-        const safeStepTarget = Math.min(metrics.actualDistanceKm, updated.runningDistanceKm + 0.4);
-        updated.runningDistanceKm = Math.min(5.0, Math.round(safeStepTarget * 10) / 10);
-      } else if (difficultyFeedback === 'too_easy') {
-        updated.runningDistanceKm = Math.min(5.0, Math.round((updated.runningDistanceKm + 0.3) * 10) / 10);
-      } else if (difficultyFeedback === 'just_right') {
-        updated.runningDistanceKm = Math.min(5.0, Math.round((updated.runningDistanceKm + 0.2) * 10) / 10);
+      const hasActualDistance =
+        typeof metrics?.actualDistanceKm === 'number' && metrics.actualDistanceKm > 0;
+      if (painRating <= 2) {
+        if (hasActualDistance && metrics!.actualDistanceKm! > updated.runningDistanceKm) {
+          // Safe capped progression when actual distance exceeds the current target (max +0.4 km).
+          const safeStepTarget = Math.min(metrics!.actualDistanceKm!, updated.runningDistanceKm + 0.4);
+          updated.runningDistanceKm = Math.min(5.0, Math.round(safeStepTarget * 10) / 10);
+        } else if (hasActualDistance && metrics!.actualDistanceKm! < updated.runningDistanceKm) {
+          // Explicitly logged under-target distance is evidence to hold, not increase the next target.
+        } else if (difficultyFeedback === 'too_easy') {
+          updated.runningDistanceKm = Math.min(5.0, Math.round((updated.runningDistanceKm + 0.3) * 10) / 10);
+        } else if (difficultyFeedback === 'just_right') {
+          updated.runningDistanceKm = Math.min(5.0, Math.round((updated.runningDistanceKm + 0.2) * 10) / 10);
+        }
       }
       updated.runningLevel = Math.min(10, updated.runningLevel + 1);
     } else if (workoutType === 'walking_challenge') {
-      updated.walkingStepsTarget = Math.min(15000, (updated.walkingStepsTarget || 10000) + 1000);
+      const currentStepsTarget = updated.walkingStepsTarget || 10000;
+      if (
+        painRating <= 2 &&
+        typeof metrics?.actualSteps === 'number' &&
+        metrics.actualSteps >= currentStepsTarget
+      ) {
+        updated.walkingStepsTarget = Math.min(15000, currentStepsTarget + 1000);
+      }
     } else if (workoutType === 'challenge') {
       if (difficultyFeedback !== 'too_hard') {
         updated.challengePushups = Math.min(200, updated.challengePushups + 10);
@@ -145,7 +216,11 @@ export function processWorkoutCompletion(
       workoutType === 'strength_c' ||
       workoutType === 'strength_d'
     ) {
-      if (difficultyFeedback !== 'too_hard') {
+      if (
+        difficultyFeedback !== 'too_hard' &&
+        (!['strength_a', 'strength_b', 'strength_c', 'strength_d'].includes(workoutType) ||
+          isVerifiedStrengthSession)
+      ) {
         updated.calisthenicsLevel = Math.min(10, updated.calisthenicsLevel + 1);
       }
       if (workoutType === 'squat_challenge' && difficultyFeedback !== 'too_hard') {
@@ -173,6 +248,9 @@ export function processWorkoutCompletion(
     }
   }
 
+  }
+
+  if (!alreadyCountedSession) {
   // Provjera bedževa
   const existingBadges = new Set(updated.unlockedBadges);
   const checkAndUnlock = (badgeId: string, condition: boolean) => {
@@ -254,6 +332,8 @@ export function processWorkoutCompletion(
     workoutType === 'benchmark' &&
       Boolean(matchingBenchmarkForDate && areAllBenchmarkTestsValid(matchingBenchmarkForDate))
   );
+
+  }
 
   return {
     updatedProgression: updated,
