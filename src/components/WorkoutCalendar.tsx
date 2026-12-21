@@ -512,7 +512,7 @@ export const WorkoutCalendar: React.FC<WorkoutCalendarProps> = ({
               <div>
                 <span className="text-[10px] uppercase font-bold text-slate-500 block">Leđa</span>
                 <span className="text-sm font-bold text-emerald-400 font-mono">
-                  {selectedLog.painRating}/5
+                  {typeof selectedLog.painRating === 'number' ? `${selectedLog.painRating}/5` : 'Nije zabilježeno'}
                 </span>
               </div>
               <div>
@@ -528,7 +528,9 @@ export const WorkoutCalendar: React.FC<WorkoutCalendarProps> = ({
                     ? 'Taman'
                     : selectedLog.difficultyFeedback === 'too_easy'
                     ? 'Lagano'
-                    : 'Teško'}
+                    : selectedLog.difficultyFeedback === 'too_hard'
+                    ? 'Teško'
+                    : 'Nije zabilježeno'}
                 </span>
               </div>
             </div>
@@ -595,7 +597,7 @@ export const WorkoutCalendar: React.FC<WorkoutCalendarProps> = ({
                 {displayedExercises.map(ex => {
                   const wasDone =
                     selectedLog?.status === 'completed' &&
-                    (completedExSet.size === 0 || completedExSet.has(ex.id));
+                    (completedExSet.has(ex.id) || selectedLog?.sessionConfirmedWithoutExerciseTracking === true);
                   return (
                     <button
                       key={ex.id}
