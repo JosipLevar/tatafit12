@@ -1033,6 +1033,50 @@ export function sanitizeWorkoutLogForFirestore(
 }
 
 /**
+ * Strictly validates known WorkoutMetrics fields for cloud and backup ingress.
+ * Invalid measurements are omitted; they are never clamped into a plausible result.
+ */
+export function sanitizeWorkoutMetrics(raw: unknown): WorkoutMetrics | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const m = raw as Record<string, unknown>;
+  const clean: WorkoutMetrics = {};
+
+  if (typeof m.plannedDistanceKm === 'number' && Number.isFinite(m.plannedDistanceKm) && m.plannedDistanceKm > 0 && m.plannedDistanceKm <= 100) {
+    clean.plannedDistanceKm = Math.round(m.plannedDistanceKm * 100) / 100;
+  }
+  if (typeof m.actualDistanceKm === 'number' && Number.isFinite(m.actualDistanceKm) && m.actualDistanceKm > 0 && m.actualDistanceKm <= 100) {
+    clean.actualDistanceKm = Math.round(m.actualDistanceKm * 100) / 100;
+  }
+  if (typeof m.actualDurationSec === 'number' && Number.isFinite(m.actualDurationSec) && m.actualDurationSec > 0 && m.actualDurationSec <= 86400) {
+    clean.actualDurationSec = Math.round(m.actualDurationSec);
+  }
+  if (typeof m.paceSecPerKm === 'number' && Number.isFinite(m.paceSecPerKm) && m.paceSecPerKm >= 120 && m.paceSecPerKm <= 2000) {
+    clean.paceSecPerKm = Math.round(m.paceSecPerKm);
+  }
+  if (typeof m.avgHeartRate === 'number' && Number.isFinite(m.avgHeartRate) && m.avgHeartRate >= 40 && m.avgHeartRate <= 230) {
+    clean.avgHeartRate = Math.round(m.avgHeartRate);
+  }
+  if (typeof m.plannedSteps === 'number' && Number.isInteger(m.plannedSteps) && m.plannedSteps > 0 && m.plannedSteps <= 100000) {
+    clean.plannedSteps = m.plannedSteps;
+  }
+  if (typeof m.actualSteps === 'number' && Number.isInteger(m.actualSteps) && m.actualSteps > 0 && m.actualSteps <= 100000) {
+    clean.actualSteps = m.actualSteps;
+  }
+  if (m.volumeVsPlan === 'less' || m.volumeVsPlan === 'as_planned' || m.volumeVsPlan === 'exceeded') {
+    clean.volumeVsPlan = m.volumeVsPlan;
+  }
+  if (typeof m.volumeDeltaPct === 'number' && Number.isFinite(m.volumeDeltaPct) && m.volumeDeltaPct >= -100 && m.volumeDeltaPct <= 500) {
+    clean.volumeDeltaPct = Math.round(m.volumeDeltaPct);
+  }
+  if (Array.isArray(m.soreAreas)) {
+    const areas = Array.from(new Set(m.soreAreas.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map(v => v.trim().slice(0, 40)))).slice(0, 8);
+    if (areas.length > 0) clean.soreAreas = areas;
+  }
+
+  return Object.keys(clean).length > 0 ? clean : undefined;
+}
+
+/**
  * Pure, backward-compatible Firestore document deserializer back into a typed WorkoutLog.
  * Preserves all `PerformedExerciseStatus` values (`completed`, `skipped`, `replaced`, `unconfirmed`)
  * and all optional v2 / Phase 2.2 fields (`sessionConfirmedWithoutExerciseTracking`, `completedSets`,
@@ -1122,7 +1166,10 @@ export function deserializeWorkoutLogFromFirestore(d: Record<string, unknown>): 
     type: d.type as WorkoutType,
     status: d.status as WorkoutLog['status'],
     completedAt: String(d.completedAt || ''),
-    durationMinutes: typeof d.durationMinutes === 'number' ? d.durationMinutes : 0,
+    durationMinutes:
+      typeof d.durationMinutes === 'number' && Number.isFinite(d.durationMinutes) && d.durationMinutes >= 0 && d.durationMinutes <= 600
+        ? d.durationMinutes
+        : 0,
     ...(typeof d.painRating === 'number' &&
     Number.isFinite(d.painRating) &&
     Number.isInteger(d.painRating) &&
@@ -1144,7 +1191,7 @@ export function deserializeWorkoutLogFromFirestore(d: Record<string, unknown>): 
       ? { modeUsed: d.modeUsed as TataWorkoutMode }
       : {}),
     ...(typeof d.rpe === 'number' && Number.isFinite(d.rpe) && d.rpe >= 1 && d.rpe <= 10 ? { rpe: d.rpe } : {}),
-    ...(d.metrics && typeof d.metrics === 'object' ? { metrics: d.metrics as WorkoutMetrics } : {}),
+    ...(sanitizeWorkoutMetrics(d.metrics) ? { metrics: sanitizeWorkoutMetrics(d.metrics)! } : {}),
     ...(d.schemaVersion === 2 ? { schemaVersion: 2 as const } : {}),
     ...(typeof d.plannedWorkoutId === 'string' ? { plannedWorkoutId: d.plannedWorkoutId } : {}),
     ...(typeof d.plannedTitle === 'string' ? { plannedTitle: d.plannedTitle } : {}),
