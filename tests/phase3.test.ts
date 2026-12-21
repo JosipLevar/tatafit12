@@ -802,6 +802,71 @@ describe('Phase 3 — 11, 12, 13 & 14: Evidence Integrity, Replacements, Progres
     assert.ok(rowEx?.progressionNote?.includes('Progresija:'));
   });
 
+  it('C4: exercise progression adds advisory notes only and preserves each section prescription', () => {
+    const base = getTemplate('strength_b', '2026-12-16');
+    const target = base.exercises.find(ex => ex.id === 'band_seated_row');
+    assert.ok(target, 'Strength B must contain the test row exercise');
+
+    const topLevelExercise: ExerciseItem = {
+      ...target,
+      sets: 4,
+      reps: '8-10 ponavljanja',
+      targetCount: 10,
+      defaultLoadMetadata: { type: 'bodyweight', label: 'Main prescription' },
+    };
+    const sectionExercise: ExerciseItem = {
+      ...target,
+      sets: 2,
+      reps: '6 ponavljanja',
+      targetCount: 6,
+      defaultLoadMetadata: { type: 'bodyweight', label: 'Short-block prescription' },
+    };
+    const workout: DailyWorkout = {
+      ...base,
+      exercises: base.exercises.map(ex =>
+        ex.id === target.id ? topLevelExercise : ex
+      ),
+      sections: [{
+        id: 'c4-short-section',
+        title: 'Skraćeni blok',
+        recommendedTime: 'Kratka sesija',
+        exercises: [sectionExercise],
+      }],
+    };
+
+    const log = makeVerifiedCompletedLog('strength_b', '2026-12-14', {
+      exerciseRpe: 7,
+      difficulty: 'just_right',
+      painRating: 1,
+      exercisePainRating: 1,
+      executionQuality: 'clean',
+      subsetIds: [target.id],
+    });
+    const { workout: annotated, recommendations } = applyTransparentProgressionToWorkout(
+      workout,
+      [log],
+      '2026-12-16'
+    );
+
+    const withoutNote = (exercise: ExerciseItem) => {
+      const { progressionNote: _progressionNote, ...prescription } = exercise;
+      return prescription;
+    };
+    const annotatedMain = annotated.exercises.find(ex => ex.id === target.id);
+    const annotatedSection = annotated.sections?.[0].exercises[0];
+    assert.ok(annotatedMain?.progressionNote?.includes('Progresija:'));
+    assert.ok(annotatedSection?.progressionNote?.includes('Progresija:'));
+    assert.equal(recommendations[target.id].action, 'small_progression');
+
+    assert.deepEqual(withoutNote(annotatedMain!), withoutNote(topLevelExercise));
+    assert.deepEqual(withoutNote(annotatedSection!), withoutNote(sectionExercise));
+    assert.equal(annotatedMain?.sets, 4);
+    assert.equal(annotatedMain?.targetCount, 10);
+    assert.equal(annotatedSection?.sets, 2);
+    assert.equal(annotatedSection?.targetCount, 6);
+    assert.equal(annotatedSection?.defaultLoadMetadata?.label, 'Short-block prescription');
+  });
+
   it('handles Micro workouts proportionally in Training Balance Engine without advancing the Strength Queue', () => {
     const microA = makeVerifiedCompletedLog('strength_a', '2026-12-14', { modeUsed: 'micro' });
     const stdA = makeVerifiedCompletedLog('strength_a', '2026-12-14', { modeUsed: 'standard' });

@@ -497,9 +497,12 @@ export function applyTransparentProgressionToWorkout(
   const updatedExercises = workout.exercises.map(annotateExercise);
   const byId = new Map(updatedExercises.map(ex => [ex.id, ex]));
 
+  // Annotate section copies independently. Sections may intentionally carry a different
+  // prescription for the same exercise ID (e.g. a shortened block); reusing the main-list
+  // object by ID would silently overwrite those sets/reps/load details.
   const updatedSections = workout.sections?.map(sec => ({
     ...sec,
-    exercises: sec.exercises.map(ex => byId.get(ex.id) ?? annotateExercise(ex)),
+    exercises: sec.exercises.map(annotateExercise),
   }));
 
   return {

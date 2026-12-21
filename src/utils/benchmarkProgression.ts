@@ -2236,14 +2236,14 @@ export function computeBenchmarkScaling(
   const previous = sortedAsc.length > 1 ? sortedAsc[sortedAsc.length - 2] : null;
   const hasBenchmark = Boolean(latest);
 
-  const calLvl = clamp(progression.calisthenicsLevel || 2, 1, 10);
-  const levelNudge = Math.max(0, calLvl - 2);
-
-  // Conservative defaults when no valid measurement exists for a specific test
-  const defaultPushups = clamp(12 + Math.round(levelNudge * 1.5), 10, 26);
-  const defaultWallSitSec = clamp(45 + levelNudge * 4, 45, 70);
-  const defaultPlankSec = clamp(45 + levelNudge * 4, 45, 70);
-  const defaultUpperBackSec = clamp(35 + levelNudge * 3, 30, 60);
+  // Conservative defaults when no usable measurement exists for a specific test.
+  // These are intentionally independent of the global calisthenics program level:
+  // unrelated strength/conditioning completions are not evidence of push-up, Wall Sit,
+  // plank, or upper-back-hold capacity. Only a usable test result may raise these targets.
+  const defaultPushups = 12;
+  const defaultWallSitSec = 45;
+  const defaultPlankSec = 45;
+  const defaultUpperBackSec = 35;
 
   const pushupsSource = resolveTestScalingSource(sortedAsc, 'bench_max_pushups', defaultPushups);
   const wallSitSource = resolveTestScalingSource(sortedAsc, 'bench_wall_sit', defaultWallSitSec);
