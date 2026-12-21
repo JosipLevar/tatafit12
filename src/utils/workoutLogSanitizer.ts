@@ -770,7 +770,13 @@ export function sanitizeWorkoutLogForFirestore(
     type,
     status,
     completedAt: (log.completedAt || new Date().toISOString()).slice(0, 40),
-    durationMinutes: clampNum(log.durationMinutes, 0, 600, 0),
+    durationMinutes:
+      typeof log.durationMinutes === 'number' &&
+      Number.isFinite(log.durationMinutes) &&
+      log.durationMinutes >= 0 &&
+      log.durationMinutes <= 600
+        ? log.durationMinutes
+        : 0,
     userNotes: (log.userNotes || '').slice(0, 1000),
     completedExerciseIds,
   };
