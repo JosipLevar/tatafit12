@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getDefaultProgression, importBackupJSON, exportBackupJSON } from '../src/utils/storage';
+import { getDefaultProgression, importBackupJSON, exportBackupJSON, recoverPendingBackupImport } from '../src/utils/storage';
 import { getZagrebDateString } from '../src/utils/dateUtils';
 
 type Store = {
@@ -143,6 +143,28 @@ test('C6.2: backup without TodayState clears stale active TodayState rather than
   const result = importBackupJSON(JSON.stringify(validBackup({ todayState: undefined })), 'joza', storage);
   assert.equal(result.success, true);
   assert.equal(storage.getItem(keys.today), null);
+});
+
+test('C6.2: a pending write-ahead journal restores every prior key after an interrupted import', () => {
+  const storage = makeStorage();
+  const targetKeys = [keys.progression, keys.logs, keys.today];
+  const previousValues = ['prior-progression', 'prior-logs', 'prior-today'];
+  targetKeys.forEach((key, index) => storage.setItem(key, `partial-new-${index}`));
+  const journalKey = 'tatafit_joza_backup_import_journal_v1';
+  storage.setItem(journalKey, JSON.stringify({ version: 1, targetKeys, previousValues }));
+
+  assert.equal(recoverPendingBackupImport('joza', storage), true);
+  targetKeys.forEach((key, index) => assert.equal(storage.getItem(key), previousValues[index]));
+  assert.equal(storage.getItem(journalKey), null);
+});
+
+test('C6.2: a malformed pending journal blocks reads instead of exposing partially imported state', () => {
+  const storage = makeStorage();
+  storage.setItem(keys.progression, 'possibly-partial');
+  storage.setItem('tatafit_joza_backup_import_journal_v1', '{invalid');
+  assert.equal(recoverPendingBackupImport('joza', storage), false);
+  assert.equal(storage.getItem(keys.progression), 'possibly-partial');
+  assert.notEqual(storage.getItem('tatafit_joza_backup_import_journal_v1'), null);
 });
 
 test('C6.2: export emits a versioned backup with the active profile and all three data domains', () => {
