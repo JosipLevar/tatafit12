@@ -1129,7 +1129,7 @@ function TataFitDashboard({
       progression: reconciledProgression,
       workoutLogs: nextLogs,
       todayState: freshTodayState,
-      removedLogKeys: [oldLogKey],
+      removedLogKeys: [oldLogKey, originalIdentity],
     });
 
     if (firebaseUser && firebaseUser.emailVerified) {
