@@ -132,6 +132,8 @@ export interface ExtractedExerciseExecution {
   hasVerifiedSets: boolean;
   /** Explicit exercise-level RPE when measured; null when absent (never invented). */
   measuredRpe: number | null;
+  /** Explicit exercise-level pain rating (1–5); null when not entered. */
+  measuredPainRating?: number | null;
 }
 
 export interface AnalyzedLogExecution {
@@ -365,7 +367,10 @@ export function computePerformedExerciseDose(
   }
 
   const intensityMod = getRpeIntensityModifier(pe.rpe ?? log.rpe);
-  const qualityMod = getExecutionQualityModifier(pe.executionQuality, log.painRating);
+  const qualityMod = getExecutionQualityModifier(
+    pe.executionQuality,
+    pe.painRating ?? log.painRating
+  );
 
   return round2(clamp(setsFactor * volumeMod * intensityMod * qualityMod, 0.25, 1.65));
 }
@@ -419,6 +424,10 @@ export function analyzeCompletedLogExecution(
         hasVerifiedVolume: actualCount !== null || hasVerifiedSets,
         hasVerifiedSets,
         measuredRpe,
+        measuredPainRating:
+          typeof pe.painRating === 'number' && Number.isFinite(pe.painRating)
+            ? pe.painRating
+            : null,
       });
     }
   } else if (Array.isArray(log.completedExerciseIds) && log.completedExerciseIds.length > 0) {
@@ -769,6 +778,7 @@ export function computeTrainingBalance(
 
     const touchedCategoriesInSession = new Set<BalanceCategory>();
     const exerciseRpeByCategory = new Map<BalanceCategory, number[]>();
+    const exercisePainByCategory = new Map<BalanceCategory, number[]>();
 
     for (const ex of exercises) {
       const { meta, doseFactor, actualCount, measuredRpe } = ex;
@@ -844,6 +854,11 @@ export function computeTrainingBalance(
             list.push(measuredRpe);
             exerciseRpeByCategory.set(contrib.category, list);
           }
+          if (ex.measuredPainRating !== null && ex.measuredPainRating !== undefined) {
+            const list = exercisePainByCategory.get(contrib.category) || [];
+            list.push(ex.measuredPainRating);
+            exercisePainByCategory.set(contrib.category, list);
+          }
         }
       }
     }
@@ -857,7 +872,10 @@ export function computeTrainingBalance(
         } else if (typeof log.rpe === 'number' && !Number.isNaN(log.rpe)) {
           bucket.rpeValues7d.push(log.rpe);
         }
-        if (typeof log.painRating === 'number') {
+        const perExercisePain = exercisePainByCategory.get(cat);
+        if (perExercisePain && perExercisePain.length > 0) {
+          bucket.painValues7d.push(...perExercisePain);
+        } else if (typeof log.painRating === 'number') {
           bucket.painValues7d.push(log.painRating);
         }
         if (log.difficultyFeedback) {
