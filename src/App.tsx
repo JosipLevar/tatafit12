@@ -74,6 +74,7 @@ import {
   resolveActiveWorkoutExercises,
   resolveControlledSelectedExercise,
   setSectionCompletedStatus,
+  createExerciseStatusVersions,
   summarizeResolvedWorkoutExecution,
   toggleExerciseCompletedStatus,
   toggleExerciseSkippedStatus,
@@ -871,6 +872,12 @@ function TataFitDashboard({
       workoutId: plannedBaseWorkout.id,
       completedExerciseIds: base.completedExerciseIds.filter(id => id !== original.id),
       skippedExerciseIds: (base.skippedExerciseIds || []).filter(id => id !== original.id),
+      exerciseStatusVersions: createExerciseStatusVersions(
+        base.completedExerciseIds.filter(id => id !== original.id),
+        (base.skippedExerciseIds || []).filter(id => id !== original.id),
+        new Date().toISOString(),
+        base.exerciseStatusVersions
+      ),
       exerciseReplacements: updated,
     };
     todayStateRef.current = updatedState;
@@ -900,6 +907,12 @@ function TataFitDashboard({
       workoutId: plannedBaseWorkout.id,
       completedExerciseIds: base.completedExerciseIds.filter(id => !removedIds.has(id)),
       skippedExerciseIds: (base.skippedExerciseIds || []).filter(id => !removedIds.has(id)),
+      exerciseStatusVersions: createExerciseStatusVersions(
+        base.completedExerciseIds.filter(id => !removedIds.has(id)),
+        (base.skippedExerciseIds || []).filter(id => !removedIds.has(id)),
+        new Date().toISOString(),
+        base.exerciseStatusVersions
+      ),
       exerciseReplacements: copy,
     };
     todayStateRef.current = updatedState;
@@ -919,6 +932,10 @@ function TataFitDashboard({
       workoutId: targetSwapped ? `${targetSwapped.id}_${currentDateStr}` : null,
       completedExerciseIds: [],
       skippedExerciseIds: [],
+      exerciseStatusVersions: {},
+      deletedExerciseSets: {},
+      deletedExerciseFeedback: {},
+      deletedPainEvents: {},
       exerciseReps: {},
       exerciseReplacements: {},
       exerciseSets: {},
@@ -943,6 +960,10 @@ function TataFitDashboard({
       workoutId: generatedWorkout.id,
       completedExerciseIds: [],
       skippedExerciseIds: [],
+      exerciseStatusVersions: {},
+      deletedExerciseSets: {},
+      deletedExerciseFeedback: {},
+      deletedPainEvents: {},
       exerciseReps: {},
       exerciseReplacements: {},
       exerciseSets: {},
@@ -1124,6 +1145,10 @@ function TataFitDashboard({
       workoutId: null,
       completedExerciseIds: [],
       skippedExerciseIds: [],
+      exerciseStatusVersions: {},
+      deletedExerciseSets: {},
+      deletedExerciseFeedback: {},
+      deletedPainEvents: {},
       exerciseReps: {},
       exerciseReplacements: {},
       exerciseSets: {},
@@ -1381,6 +1406,12 @@ function TataFitDashboard({
       workoutId: displayedWorkout.id,
       completedExerciseIds: updatedIds,
       skippedExerciseIds: updatedSkipped,
+      exerciseStatusVersions: createExerciseStatusVersions(
+        updatedIds,
+        updatedSkipped,
+        new Date().toISOString(),
+        base.exerciseStatusVersions
+      ),
       exerciseReps: updatedReps,
     });
   };
@@ -1430,6 +1461,12 @@ function TataFitDashboard({
       workoutId: displayedWorkout.id,
       completedExerciseIds: updatedIds,
       skippedExerciseIds: updatedSkipped,
+      exerciseStatusVersions: createExerciseStatusVersions(
+        updatedIds,
+        updatedSkipped,
+        new Date().toISOString(),
+        base.exerciseStatusVersions
+      ),
       exerciseReps: updatedReps,
     });
   };
@@ -1671,6 +1708,12 @@ function TataFitDashboard({
         workoutId: benchmarkLog.workoutId,
         completedExerciseIds: [...benchmarkLog.completedExerciseIds],
         skippedExerciseIds: [...(benchmarkLog.skippedExerciseIds || [])],
+        exerciseStatusVersions: createExerciseStatusVersions(
+          benchmarkLog.completedExerciseIds,
+          benchmarkLog.skippedExerciseIds || [],
+          new Date().toISOString(),
+          todayStateRef.current.exerciseStatusVersions
+        ),
       };
       todayStateRef.current = nextTodayState;
       setTodayState(nextTodayState);
