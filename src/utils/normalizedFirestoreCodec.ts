@@ -712,10 +712,9 @@ export function reassembleTodayStateFromSubcollections(
       legacyEventKeys.add(key);
       eventsByKey.set(key, event);
     }
-    const normalizedEventKeys: string[] = [];
+    const normalizedEventKeys = Array.from(new Set((normalizedEntry.painEvents || []).map(eventKey)));
     for (const event of normalizedEntry.painEvents || []) {
       const key = eventKey(event);
-      if (!eventsByKey.has(key)) normalizedEventKeys.push(key);
       const previous = eventsByKey.get(key);
       const previousMs = previous?.updatedAt ? Date.parse(previous.updatedAt) : 0;
       const nextMs = event.updatedAt ? Date.parse(event.updatedAt) : 0;
@@ -723,12 +722,10 @@ export function reassembleTodayStateFromSubcollections(
     }
     // Keep normalized event order first so a full legacy list cannot crowd out newly
     // normalized events when enforcing the per-exercise cap.
+    const normalizedKeySet = new Set(normalizedEventKeys);
     const orderedEventKeys = [
       ...normalizedEventKeys,
-      ...(normalizedEntry.painEvents || []).map(eventKey).filter((key, index, all) =>
-        !normalizedEventKeys.includes(key) && all.indexOf(key) === index
-      ),
-      ...Array.from(legacyEventKeys).filter(key => !normalizedEventKeys.includes(key)),
+      ...Array.from(legacyEventKeys).filter(key => !normalizedKeySet.has(key)),
     ];
     const mergedEvents = orderedEventKeys
       .map(key => eventsByKey.get(key))
