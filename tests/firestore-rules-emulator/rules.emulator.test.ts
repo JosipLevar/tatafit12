@@ -30,6 +30,7 @@ import {
   Query,
   query,
   QueryDocumentSnapshot,
+  runTransaction,
   QuerySnapshot,
   serverTimestamp,
   setDoc,
@@ -433,6 +434,81 @@ describe('Phase 5.1.3 Emulator – allow list, sigurnost upita, negativni payloa
       recordUpdatedAt: '2026-12-21T10:05:00.000Z',
       updatedAt: serverTimestamp(),
     }));
+  });
+
+  it('supports transactional stale-write rejection and deletion-version guards', async () => {
+    await seedOwnerProfile();
+    const db = ownerDb();
+    const setRef = doc(
+      db,
+      'users',
+      OWNER_UID,
+      'todaySets',
+      makeTodaySetDocId(DATE_KEY, 'workout_morning_a', 'legs_box_squat', 1)
+    );
+    const base = {
+      ownerId: OWNER_UID,
+      dateKey: DATE_KEY,
+      workoutId: 'workout_morning_a',
+      sessionKey: 'workout_morning_a',
+      exerciseId: 'legs_box_squat',
+      setNumber: 1,
+      status: 'completed',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    await assertSucceeds(setDoc(setRef, {
+      ...base,
+      reps: 12,
+      recordUpdatedAt: '2026-12-21T16:00:00.000Z',
+    }));
+
+    await assertSucceeds(runTransaction(db, async transaction => {
+      const current = await transaction.get(setRef);
+      const currentVersion = Date.parse(String(current.data()?.recordUpdatedAt || ''));
+      const staleVersion = Date.parse('2026-12-21T14:00:00.000Z');
+      if (staleVersion > currentVersion) {
+        transaction.set(setRef, {
+          ...base,
+          reps: 8,
+          recordUpdatedAt: '2026-12-21T14:00:00.000Z',
+        });
+      }
+    }));
+    const afterStaleWrite = await getDoc(setRef);
+    assert.equal(afterStaleWrite.data()?.reps, 12);
+
+    await assertSucceeds(runTransaction(db, async transaction => {
+      const current = await transaction.get(setRef);
+      const currentVersion = Date.parse(String(current.data()?.recordUpdatedAt || ''));
+      const deletedAt = Date.parse('2026-12-21T15:00:00.000Z');
+      if (currentVersion <= deletedAt) transaction.delete(setRef);
+    }));
+    const afterNewerRecordDeleteAttempt = await getDoc(setRef);
+    assert.equal(afterNewerRecordDeleteAttempt.exists(), true);
+
+    const staleSetRef = doc(
+      db,
+      'users',
+      OWNER_UID,
+      'todaySets',
+      makeTodaySetDocId(DATE_KEY, 'workout_morning_a', 'legs_box_squat', 2)
+    );
+    await assertSucceeds(setDoc(staleSetRef, {
+      ...base,
+      setNumber: 2,
+      reps: 8,
+      recordUpdatedAt: '2026-12-21T14:00:00.000Z',
+    }));
+    await assertSucceeds(runTransaction(db, async transaction => {
+      const current = await transaction.get(staleSetRef);
+      const currentVersion = Date.parse(String(current.data()?.recordUpdatedAt || ''));
+      const deletedAt = Date.parse('2026-12-21T15:00:00.000Z');
+      if (currentVersion <= deletedAt) transaction.delete(staleSetRef);
+    }));
+    const afterStaleRecordDelete = await getDoc(staleSetRef);
+    assert.equal(afterStaleRecordDelete.exists(), false);
   });
 
   it('odbija neispravne enumove, raspone, ghost polja, neispravan docId format i izmjenu nepromjenjivih ključeva', async () => {
