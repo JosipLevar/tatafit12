@@ -238,7 +238,7 @@ describe('Phase 5.5A – Unos, uređivanje, brisanje i validacija događaja boli
       painEvents: [
         ...(previousFeedback.painEvents || []),
         {
-          location: 'heel',
+          location: 'ankle_foot',
           side: 'right',
           intensity: 5,
           onset: 'during_exercise',
