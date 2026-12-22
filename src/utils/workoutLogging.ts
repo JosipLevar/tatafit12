@@ -208,7 +208,14 @@ export function scopeTodayStateToWorkout(
     // Switching the active workout explicitly discards the previous workout's live execution
     // state. Record durable deletions before clearing it; otherwise switching back on the same
     // date can rehydrate stale sets/feedback from the old session subcollections.
-    for (const id of new Set([...currentCompleted, ...currentSkipped])) {
+    const previouslyConfirmedIds = new Set([
+      ...currentCompleted,
+      ...currentSkipped,
+      ...Object.entries(todayState.exerciseStatusVersions || {})
+        .filter(([, version]) => version.status === 'completed' || version.status === 'skipped')
+        .map(([id]) => id),
+    ]);
+    for (const id of previouslyConfirmedIds) {
       nextStatusVersions[id] = { status: 'unconfirmed', updatedAt: mutationAt };
       nextDeletionLedger[`status::${id}::${mutationAt}`] = mutationAt;
     }
