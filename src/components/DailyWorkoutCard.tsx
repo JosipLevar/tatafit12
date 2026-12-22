@@ -63,6 +63,7 @@ interface DailyWorkoutCardProps {
   onOpenTimer?: (sectionId?: string) => void;
   onCompleteSection?: (exerciseIds: string[], targetState: boolean) => void;
   onSwapExercise?: (originalExercise: ExerciseItem, replacement: ExerciseItem) => void;
+  isExerciseAlternativeAllowed?: (exercise: ExerciseItem) => boolean;
   onResetExercise?: (exerciseId: string) => void;
   exerciseReplacements?: Record<string, ExerciseItem>;
   tataWorkoutMode?: TataWorkoutMode;
@@ -102,6 +103,7 @@ export const DailyWorkoutCard: React.FC<DailyWorkoutCardProps> = ({
   onOpenTimer,
   onCompleteSection,
   onSwapExercise,
+  isExerciseAlternativeAllowed = () => true,
   onResetExercise,
   exerciseReplacements = {},
   tataWorkoutMode = 'standard',
@@ -955,7 +957,7 @@ export const DailyWorkoutCard: React.FC<DailyWorkoutCardProps> = ({
                 displayedExercises,
                 ownedEquipment,
                 benchmarkScale
-              ).map(alt => (
+              ).filter(isExerciseAlternativeAllowed).map(alt => (
                 <div
                   key={alt.id}
                   className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 hover:border-emerald-500/40 transition-all flex flex-col justify-between gap-3"
@@ -992,6 +994,11 @@ export const DailyWorkoutCard: React.FC<DailyWorkoutCardProps> = ({
                   </button>
                 </div>
               ))}
+              {getExerciseAlternatives(exerciseToSwap, displayedExercises, ownedEquipment, benchmarkScale).filter(isExerciseAlternativeAllowed).length === 0 && (
+                <p className="text-xs text-slate-400 rounded-xl border border-slate-800 bg-slate-950 p-3">
+                  Nema sigurnih alternativa koje su kompatibilne s opremom i trenutačnim prijavljenim simptomima.
+                </p>
+              )}
             </div>
 
             <button

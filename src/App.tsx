@@ -758,9 +758,11 @@ function TataFitDashboard({
   // Base generated workout & Phase 2 Adaptive Queue + Balance recommendation
   const ownedEquipment = normalizeUserEquipmentInventory(progression.equipmentInventory);
   const anatomicalSafetyContext = extractTataModeSafetyContext(currentDateStr, workoutLogs, todayReadiness);
+  const isExerciseAnatomicallySafe = (exercise: ExerciseItem): boolean =>
+    assessExerciseAnatomicalSafety(getExerciseMetadata(exercise), anatomicalSafetyContext.anatomicalPainEvents).level === 'clear';
   const equipmentSafeExerciseReplacements = Object.fromEntries(
     Object.entries(filterCompatibleExerciseReplacements(exerciseReplacements, ownedEquipment)).filter(([, replacement]) =>
-      assessExerciseAnatomicalSafety(getExerciseMetadata(replacement), anatomicalSafetyContext.anatomicalPainEvents).level === 'clear'
+      isExerciseAnatomicallySafe(replacement)
     )
   );
   const isWorkoutAnatomicallySafe = (workout: DailyWorkout): boolean => {
@@ -769,9 +771,7 @@ function TataFitDashboard({
       ...(workout.sections || []).flatMap(section => section.exercises || []),
       ...(workout.microExercises || []),
     ];
-    return exercises.every(ex => ex.id === 'rec_rest_day_log' ||
-      assessExerciseAnatomicalSafety(getExerciseMetadata(ex), anatomicalSafetyContext.anatomicalPainEvents).level === 'clear'
-    );
+    return exercises.every(ex => ex.id === 'rec_rest_day_log' || isExerciseAnatomicallySafe(ex));
   };
   const { workout: generatedWorkout, recommendation: dailyRecommendation } = getAdaptiveDailyPlan(
     currentDateStr,
@@ -2163,6 +2163,7 @@ function TataFitDashboard({
                   }}
                   onCompleteSection={handleCompleteSection}
                   onSwapExercise={handleManualSwapExercise}
+                  isExerciseAlternativeAllowed={isExerciseAnatomicallySafe}
                   onResetExercise={handleResetExercise}
                   exerciseReplacements={exerciseReplacements}
                   tataWorkoutMode={tataWorkoutMode}
@@ -2267,6 +2268,7 @@ function TataFitDashboard({
                     }}
                     onCompleteSection={handleCompleteSection}
                     onSwapExercise={handleManualSwapExercise}
+                  isExerciseAlternativeAllowed={isExerciseAnatomicallySafe}
                     onResetExercise={handleResetExercise}
                     exerciseReplacements={exerciseReplacements}
                     tataWorkoutMode={tataWorkoutMode}
