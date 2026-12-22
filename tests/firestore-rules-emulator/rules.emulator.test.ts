@@ -1236,6 +1236,43 @@ describe('Benchmark 2.0 Emulator – Opcionalni painRating/difficultyFeedback i 
   });
 });
 
+describe('Completion event identity persistence', () => {
+  it('accepts a bounded completionEventIds list and rejects malformed or oversized values', async () => {
+    await seedOwnerProfile();
+    const profileRef = doc(ownerDb(), 'users', OWNER_UID);
+
+    await assertSucceeds(
+      updateDoc(profileRef, {
+        progression: {
+          ...makeBaseProgression(),
+          completionEventIds: ['2026-12-22__workout__strength_a'],
+        },
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    await assertFails(
+      updateDoc(profileRef, {
+        progression: {
+          ...makeBaseProgression(),
+          completionEventIds: 'not-an-array',
+        },
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    await assertFails(
+      updateDoc(profileRef, {
+        progression: {
+          ...makeBaseProgression(),
+          completionEventIds: Array.from({ length: 501 }, (_, index) => `event_${index}`),
+        },
+        updatedAt: serverTimestamp(),
+      })
+    );
+  });
+});
+
 describe('Benchmark 2.0 Emulator – Eksplicitna potvrda hadExercisePain === false u kalibraciji, legacy migracija i variantSignature', () => {
   const makeValidCalibrationPayload = (overrides: Record<string, unknown> = {}) => ({
     variant: 'incline_pushup',
