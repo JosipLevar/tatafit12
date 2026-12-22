@@ -1053,18 +1053,18 @@ describe('C6.3 cross-device sync conflict resolution', () => {
     const staleDevice = {
       ...makeToday('2026-12-21T14:00:00.000Z', 'same_workout'),
       exerciseReplacements: { pushup: replacement },
-      exerciseReplacementVersions: { pushup: '2026-12-21T14:00:00.000Z' },
+      deletionLedger: { 'replacement::pushup::active::2026-12-21T14:00:00.000Z': '2026-12-21T14:00:00.000Z' },
     } as TodayState;
     const deviceAfterRemoval = {
       ...makeToday('2026-12-21T15:00:00.000Z', 'same_workout'),
       exerciseReplacements: {},
-      deletedExerciseReplacements: { pushup: '2026-12-21T15:00:00.000Z' },
+      deletionLedger: { 'replacement::pushup::deleted::2026-12-21T15:00:00.000Z': '2026-12-21T15:00:00.000Z' },
     } as TodayState;
 
     const merged = mergeTodayStatesSafely(deviceAfterRemoval, staleDevice, DATE);
 
     assert.deepEqual(merged.exerciseReplacements, {});
-    assert.equal(merged.deletedExerciseReplacements?.pushup, '2026-12-21T15:00:00.000Z');
+    assert.equal(merged.deletionLedger?.['replacement::pushup::deleted::2026-12-21T15:00:00.000Z'], '2026-12-21T15:00:00.000Z');
   });
 
   it('allows a deliberate replacement recreation after its deletion tombstone', () => {
@@ -1085,19 +1085,19 @@ describe('C6.3 cross-device sync conflict resolution', () => {
     const localRecreated = {
       ...makeToday('2026-12-21T16:00:00.000Z', 'same_workout'),
       exerciseReplacements: { pushup: newReplacement },
-      exerciseReplacementVersions: { pushup: '2026-12-21T16:00:00.000Z' },
-      deletedExerciseReplacements: { pushup: '2026-12-21T15:00:00.000Z' },
+      deletionLedger: { 'replacement::pushup::active::2026-12-21T16:00:00.000Z': '2026-12-21T16:00:00.000Z' },
+      deletionLedger: { 'replacement::pushup::deleted::2026-12-21T15:00:00.000Z': '2026-12-21T15:00:00.000Z' },
     } as TodayState;
     const staleRemote = {
       ...makeToday('2026-12-21T14:00:00.000Z', 'same_workout'),
       exerciseReplacements: { pushup: oldReplacement },
-      exerciseReplacementVersions: { pushup: '2026-12-21T14:00:00.000Z' },
+      deletionLedger: { 'replacement::pushup::active::2026-12-21T14:00:00.000Z': '2026-12-21T14:00:00.000Z' },
     } as TodayState;
 
     const merged = mergeTodayStatesSafely(localRecreated, staleRemote, DATE);
 
     assert.equal(merged.exerciseReplacements?.pushup?.id, 'wall_pushup');
-    assert.equal(merged.exerciseReplacementVersions?.pushup, '2026-12-21T16:00:00.000Z');
+    assert.equal(merged.deletionLedger?.['replacement::pushup::active::2026-12-21T16:00:00.000Z'], '2026-12-21T16:00:00.000Z');
   });
 
 });
