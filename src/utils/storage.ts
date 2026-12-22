@@ -542,6 +542,8 @@ export interface TodayState {
   workoutId?: string | null;
   completedExerciseIds: string[];
   skippedExerciseIds?: string[];
+  /** Immutable, monotonic deletion ledger. Keys are stable element identities; values are ISO timestamps. */
+  deletionLedger?: Record<string, string>;
   /** Per-exercise status versions; `unconfirmed` is an explicit removal, not absence. */
   exerciseStatusVersions?: Record<string, ExerciseStatusVersion>;
   /** Per-set deletion versions keyed by exerciseId then setNumber. */
