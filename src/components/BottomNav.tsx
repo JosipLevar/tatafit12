@@ -21,7 +21,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
     icon: React.ComponentType<{ className?: string }>;
   }[] = [
     { id: 'daily', label: 'Danas', icon: Sparkles },
-    { id: 'badges', label: 'Bedževi', icon: Trophy },
+    { id: 'badges', label: 'Nagrade', icon: Trophy },
     { id: 'history', label: 'Dnevnik', icon: History },
   ];
 
