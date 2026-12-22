@@ -222,7 +222,7 @@ describe('Phase 5.5A – Unos, uređivanje, brisanje i validacija događaja boli
   it('assigns a fresh mutation timestamp to a new pain event instead of inheriting stale feedback.updatedAt', () => {
     const oldAt = '2026-12-19T10:00:00.000Z';
     const newAt = '2026-12-19T11:00:00.000Z';
-    const previousFeedback = {
+    const previousFeedback: ExerciseExecutionFeedback = {
       rpe: 6,
       updatedAt: oldAt,
       painEvents: [{
