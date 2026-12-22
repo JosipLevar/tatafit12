@@ -680,3 +680,34 @@ Also verify tablet and desktop bands listed in section 9.
 - User can zoom using browser accessibility controls.
 - Active workout state and timers remain intact when navigating between destinations or resizing/orienting the device.
 - Automated viewport tests and manual device/browser checks are both required; passing unit tests alone does not satisfy this requirement.
+
+## 15. UX-0 technical decisions (2026-12-22)
+
+### 15.1 Routing strategy
+- Do not add a routing dependency for this phase unless implementation exposes a concrete requirement that the native History API adapter cannot satisfy.
+- Implement a small typed route adapter using the browser History API and React subscription/state primitives. It must support the approved route table, push/replace navigation, popstate, direct URL parsing, and invalid-route fallback.
+- Keep the authenticated TataFitDashboard mounted as the persistent state owner. Route changes update only the destination content. Do not key the dashboard by pathname and do not move workout execution state into route-level pages.
+- Authentication/profile selection remains above the dashboard route layer. Protected routes are not rendered until the existing profile gate is satisfied.
+- Existing Express development and production handlers both provide SPA index fallback for non-API paths, so direct route loading is supported by the current server structure. Preserve the explicit /api 404 behavior.
+
+### 15.2 Workout execution and timer ownership
+- Header, navigation, destination content, and global modals remain children of the persistent dashboard shell.
+- ExerciseModal, IntervalTimerModal, completion/readiness and other global modals must not be unmounted merely because the active destination changes.
+- Exercise and interval timers continue using their existing wall-clock reconciliation behavior. Do not rewrite timer logic as part of navigation.
+- Workout state remains owned by TataFitDashboard and existing storage/logging utilities. A route transition must not clear, recreate, or reset todayState, sessionStartedAt, exercise sets/reps/feedback, replacements, completed/skipped IDs, or warm-up state.
+- If a route transition occurs while an exercise modal is open, preserve its open state and selected exercise. Returning to Danas must restore the in-progress workout view.
+
+### 15.3 Responsive shell implementation rules
+- Use CSS environment safe-area insets explicitly for the fixed bottom navigation and app content spacing.
+- Replace the existing pb-safe utility assumption with a verified CSS implementation.
+- Remove maximum-scale and user-scalable restrictions from the viewport meta tag.
+- Introduce a documented root sizing/overflow strategy using min-width: 0 and responsive reflow. Do not apply a blanket overflow-x clipping rule until overflowing descendants have been corrected.
+- The header must collapse secondary actions into an accessible overflow control at narrow widths; never squeeze the brand, readiness, XP, sync, guide, and profile actions into one unbreakable row.
+- Use min-height: 100dvh with a safe fallback where appropriate, and ensure the main content area reserves the actual bottom-navigation height plus safe-area inset.
+
+### 15.4 Server/deep-link verification
+- The current Express development middleware and production catch-all both return the SPA index for non-API paths. Preserve this behavior and verify direct loads for nested routes after the route adapter is introduced.
+- Unknown /api routes must continue returning JSON 404 responses and must never fall through to the SPA shell.
+
+### 15.5 UX-0 exit gate
+UX-0 may close only after the route map and state ownership are implemented in a technical design, route/deep-link test cases are defined, safe-area and responsive viewport rules are specified, and the phase-by-phase implementation plan is ready. This is not permission to change workout business logic.
