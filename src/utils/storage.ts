@@ -57,6 +57,7 @@ const getProfileKeys = (profileId: ProfileId) => ({
   LOGS: `tatafit_${profileId}_logs_v1`,
   DAY_EXERCISES_STATE: `tatafit_${profileId}_today_v1`,
   SEED_FLAG: `tatafit_${profileId}_seed_v1`,
+  LOGS_QUARANTINE: `tatafit_${profileId}_logs_quarantine_v1`,
   NOV13_BACK_MIGRATION: `tatafit_${profileId}_back_2026_11_13_v1`,
 });
 
@@ -388,7 +389,22 @@ export function loadWorkoutLogs(profileId: ProfileId = 'joza'): WorkoutLog[] {
     const keys = getProfileKeys(profileId);
     const raw = localStorage.getItem(keys.LOGS);
     if (!raw) return [];
-    return JSON.parse(raw);
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      // Preserve the exact source payload before any later save can replace it.
+      if (!localStorage.getItem(keys.LOGS_QUARANTINE)) {
+        localStorage.setItem(keys.LOGS_QUARANTINE, raw);
+      }
+      return [];
+    }
+    const sanitized = parsed.map(item => sanitizeWorkoutLogForImport(item));
+    if (sanitized.some(item => !item)) {
+      // Keep the original raw payload recoverable; never silently erase rejected records.
+      if (!localStorage.getItem(keys.LOGS_QUARANTINE)) {
+        localStorage.setItem(keys.LOGS_QUARANTINE, raw);
+      }
+    }
+    return sanitized.filter((item): item is WorkoutLog => Boolean(item));
   } catch {
     return [];
   }
