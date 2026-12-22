@@ -1229,7 +1229,10 @@ describe('Phase 5.6.1 – Identity-bound Save Guard i deterministički mainSlotL
       muscleSoreness: 'none',
     });
     const saved = buildDeterministicDailyReadiness({
-      ...nextDraft,
+      sleepBucketId: nextDraft.sleepBucketId,
+      energyLevel: nextDraft.energy,
+      jointOrSpinePain: nextDraft.jointPain,
+      muscleSoreness: nextDraft.muscleSoreness,
       isHealthProfile: true,
     }, TOMORROW, `${TOMORROW}T06:05:00.000Z`);
     assert.equal(saved.dateKey, TOMORROW);
