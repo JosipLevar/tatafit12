@@ -155,6 +155,31 @@ describe('C2 WorkoutLog integrity', () => {
     );
   });
 
+  it('does not reintroduce a deleted session from a stale local copy while preserving other sessions and legacy logs', () => {
+    const deleted = makeRunningLog('tombstoned_session');
+    const sameDayDifferentSession = makeRunningLog('surviving_session', {
+      completedAt: '2026-12-19T12:00:00.000Z',
+    });
+    const legacy = makeRunningLog(undefined, { workoutId: 'legacy_distinct_workout' });
+    const tombstones = [{
+      id: 'old_legacy_path_copy',
+      identityKey: getCanonicalWorkoutLogIdentity(deleted),
+      dateKey: deleted.dateKey,
+      workoutId: deleted.workoutId,
+      sessionId: deleted.sessionId,
+    }];
+
+    const filtered = filterWorkoutLogsByDeletionTombstones(
+      [deleted, sameDayDifferentSession, legacy],
+      tombstones
+    );
+
+    assert.deepEqual(
+      filtered.map(log => log.sessionId || log.workoutId).sort(),
+      ['legacy_distinct_workout', 'surviving_session']
+    );
+  });
+
   it('counts both verified same-day sessions independently in Weekly Review', () => {
     const first = makeRunningLog('weekly_session_one');
     const second = makeRunningLog('weekly_session_two', {
