@@ -226,28 +226,59 @@ export function applyExerciseFeedbackToTodayState(
   nextEntry: ExerciseExecutionFeedback,
   nowIso?: string
 ): TodayState {
+  const mutationAt = nowIso || new Date().toISOString();
+  const previous = state.exerciseFeedback?.[exId];
   const sanitizedWithoutTimestamp = sanitizeExerciseExecutionFeedback(nextEntry);
   const nextMap: Record<string, ExerciseExecutionFeedback> = {
     ...(state.exerciseFeedback || {}),
   };
+  const deletedExerciseFeedback = { ...(state.deletedExerciseFeedback || {}) };
+  const deletedPainEvents = { ...(state.deletedPainEvents || {}) };
+  const exercisePainDeletions = { ...(deletedPainEvents[exId] || {}) };
+  const previousEvents = previous?.painEvents || [];
+  const nextEventsRaw = sanitizedWithoutTimestamp?.painEvents || [];
+  const previousKeys = new Set(previousEvents.map(painEventKey));
+  const nextKeys = new Set(nextEventsRaw.map(painEventKey));
+
+  for (const event of previousEvents) {
+    const key = painEventKey(event);
+    if (!nextKeys.has(key)) exercisePainDeletions[key] = mutationAt;
+  }
+
+  const nextEvents = nextEventsRaw.map(event => {
+    const oldEvent = previousEvents.find(candidate => painEventKey(candidate) === painEventKey(event));
+    return {
+      ...event,
+      updatedAt: oldEvent
+        ? oldEvent.updatedAt || previous?.updatedAt || state.updatedAt || '1970-01-01T00:00:00.000Z'
+        : event.updatedAt || mutationAt,
+    };
+  });
 
   if (!sanitizedWithoutTimestamp) {
     delete nextMap[exId];
+    deletedExerciseFeedback[exId] = mutationAt;
   } else {
     const withTimestamp = sanitizeExerciseExecutionFeedback({
       ...sanitizedWithoutTimestamp,
-      updatedAt: sanitizedWithoutTimestamp.updatedAt || nowIso || new Date().toISOString(),
+      painEvents: nextEvents,
+      updatedAt: mutationAt,
     });
     if (withTimestamp) {
       nextMap[exId] = withTimestamp;
     } else {
       delete nextMap[exId];
+      deletedExerciseFeedback[exId] = mutationAt;
     }
   }
 
+  if (Object.keys(exercisePainDeletions).length > 0) deletedPainEvents[exId] = exercisePainDeletions;
   return {
     ...state,
     exerciseFeedback: nextMap,
+    deletedExerciseFeedback,
+    deletedPainEvents,
+    updatedAt: mutationAt,
   };
 }
 
@@ -1161,40 +1192,56 @@ export function mergeTodayStatesSafely(
 export function applyExerciseSetsToTodayState(
   state: TodayState,
   exerciseId: string,
-  nextSets: PerformedSetRecord[]
+  nextSets: PerformedSetRecord[],
+  nowIso = new Date().toISOString()
 ): TodayState {
-  const previousSets = state.exerciseSets?.[exerciseId];
+  const previousSets = state.exerciseSets?.[exerciseId] || [];
   const cleanSets = sanitizePerformedSetRecords(nextSets);
+  const previousByNumber = new Map(previousSets.map(item => [item.setNumber, item]));
+  const nextByNumber = new Map((cleanSets || []).map(item => [item.setNumber, item]));
+  const deletedExerciseSets = { ...(state.deletedExerciseSets || {}) };
+  const exerciseDeletions = { ...(deletedExerciseSets[exerciseId] || {}) };
+
+  for (const previous of previousSets) {
+    if (!nextByNumber.has(previous.setNumber)) {
+      exerciseDeletions[String(previous.setNumber)] = nowIso;
+    }
+  }
+
+  const versionedSets = (cleanSets || []).map(item => {
+    const previous = previousByNumber.get(item.setNumber);
+    if (!previous) return { ...item, updatedAt: item.updatedAt || nowIso };
+    const previousComparable = { ...previous, updatedAt: undefined };
+    const nextComparable = { ...item, updatedAt: undefined };
+    const changed = JSON.stringify(previousComparable) !== JSON.stringify(nextComparable);
+    return {
+      ...item,
+      updatedAt: changed
+        ? nowIso
+        : previous.updatedAt || item.updatedAt || state.updatedAt || '1970-01-01T00:00:00.000Z',
+    };
+  });
+
   const nextExerciseSets: Record<string, PerformedSetRecord[]> = {
     ...(state.exerciseSets || {}),
   };
+  if (versionedSets.length > 0) nextExerciseSets[exerciseId] = versionedSets;
+  else delete nextExerciseSets[exerciseId];
 
-  if (cleanSets && cleanSets.length > 0) {
-    nextExerciseSets[exerciseId] = cleanSets;
-  } else {
-    delete nextExerciseSets[exerciseId];
-  }
-
+  if (Object.keys(exerciseDeletions).length > 0) deletedExerciseSets[exerciseId] = exerciseDeletions;
   const existingFeedback = state.exerciseFeedback?.[exerciseId];
-  const unlinkedFeedback = unlinkDeletedSetsFromFeedback(existingFeedback, previousSets, cleanSets);
+  const unlinkedFeedback = unlinkDeletedSetsFromFeedback(existingFeedback, previousSets, versionedSets);
+  const nextFeedback = { ...(state.exerciseFeedback || {}) };
   if (unlinkedFeedback && unlinkedFeedback !== existingFeedback) {
-    const updatedFeedbackMap: Record<string, ExerciseExecutionFeedback> = {
-      ...(state.exerciseFeedback || {}),
-      [exerciseId]: {
-        ...unlinkedFeedback,
-        updatedAt: new Date().toISOString(),
-      },
-    };
-    return {
-      ...state,
-      exerciseSets: nextExerciseSets,
-      exerciseFeedback: updatedFeedbackMap,
-    };
+    nextFeedback[exerciseId] = { ...unlinkedFeedback, updatedAt: nowIso };
   }
 
   return {
     ...state,
     exerciseSets: nextExerciseSets,
+    exerciseFeedback: nextFeedback,
+    deletedExerciseSets,
+    updatedAt: nowIso,
   };
 }
 
