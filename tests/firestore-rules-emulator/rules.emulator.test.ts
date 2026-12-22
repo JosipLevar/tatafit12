@@ -2152,3 +2152,158 @@ describe('WorkoutLog deletion tombstones – stale-device resurrection guard', (
     );
   });
 });
+
+describe('TodayState element deletion tombstones – stale element resurrection guard', () => {
+  it('blocks deleted set, feedback and pain-event generations while allowing new generations', async () => {
+    await seedOwnerProfile();
+    const db = ownerDb();
+    const workoutId = 'workout_morning_a';
+    const sessionKey = workoutId;
+    const setId = 'stable_set_generation_001';
+    const feedbackId = 'stable_feedback_generation_001';
+    const eventId = 'stable_pain_generation_001';
+
+    await assertSucceeds(
+      getDoc(doc(db, 'users', OWNER_UID, 'todayStateDeletions', 'not_deleted_yet'))
+    );
+
+    const setDocId = makeTodaySetDocId(DATE_KEY, sessionKey, 'legs_box_squat', 1);
+    const feedbackDocId = makeTodayFeedbackDocId(DATE_KEY, sessionKey, 'legs_box_squat');
+    const painDocId = makeTodayPainEventDocId(DATE_KEY, sessionKey, 'legs_box_squat', 0);
+
+    const makeTombstone = (id: string, kind: 'set' | 'feedback' | 'pain_event') => ({
+      ownerId: OWNER_UID,
+      dateKey: DATE_KEY,
+      workoutId,
+      sessionKey,
+      kind,
+      exerciseId: 'legs_box_squat',
+      elementId: id,
+      deletedAt: serverTimestamp(),
+      schemaVersion: 1,
+    });
+
+    await assertSucceeds(
+      setDoc(doc(db, 'users', OWNER_UID, 'todayStateDeletions', setId), makeTombstone(setId, 'set'))
+    );
+    await assertSucceeds(
+      setDoc(doc(db, 'users', OWNER_UID, 'todayStateDeletions', feedbackId), makeTombstone(feedbackId, 'feedback'))
+    );
+    await assertSucceeds(
+      setDoc(doc(db, 'users', OWNER_UID, 'todayStateDeletions', eventId), makeTombstone(eventId, 'pain_event'))
+    );
+
+    const setPayload = (recordId: string) => ({
+      ownerId: OWNER_UID,
+      dateKey: DATE_KEY,
+      workoutId,
+      sessionKey,
+      exerciseId: 'legs_box_squat',
+      recordId,
+      setNumber: 1,
+      status: 'completed',
+      reps: 8,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    const feedbackPayload = (id: string) => ({
+      ownerId: OWNER_UID,
+      dateKey: DATE_KEY,
+      workoutId,
+      sessionKey,
+      exerciseId: 'legs_box_squat',
+      feedbackId: id,
+      rpe: 6,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    const painPayload = (id: string) => ({
+      ownerId: OWNER_UID,
+      dateKey: DATE_KEY,
+      workoutId,
+      sessionKey,
+      exerciseId: 'legs_box_squat',
+      eventIndex: 0,
+      eventId: id,
+      location: 'hip',
+      side: 'left',
+      intensity: 3,
+      onset: 'during_exercise',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    await assertFails(setDoc(doc(db, 'users', OWNER_UID, 'todaySets', setDocId), setPayload(setId)));
+    await assertSucceeds(
+      setDoc(doc(db, 'users', OWNER_UID, 'todaySets', setDocId), setPayload('stable_set_generation_002'))
+    );
+    await assertFails(
+      setDoc(doc(db, 'users', OWNER_UID, 'todayExerciseFeedback', feedbackDocId), feedbackPayload(feedbackId))
+    );
+    await assertSucceeds(
+      setDoc(doc(db, 'users', OWNER_UID, 'todayExerciseFeedback', feedbackDocId), feedbackPayload('stable_feedback_generation_002'))
+    );
+    await assertFails(
+      setDoc(doc(db, 'users', OWNER_UID, 'todayPainEvents', painDocId), painPayload(eventId))
+    );
+    await assertSucceeds(
+      setDoc(doc(db, 'users', OWNER_UID, 'todayPainEvents', painDocId), painPayload('stable_pain_generation_002'))
+    );
+
+    const tombstoneRef = doc(db, 'users', OWNER_UID, 'todayStateDeletions', setId);
+    await assertFails(updateDoc(tombstoneRef, { exerciseId: 'different_exercise' }));
+    await assertFails(deleteDoc(tombstoneRef));
+    await assertSucceeds(
+      getDocs(query(
+        collection(db, 'users', OWNER_UID, 'todayStateDeletions'),
+        where('ownerId', '==', OWNER_UID)
+      ))
+    );
+  });
+
+  it('blocks legacy writes without IDs but permits a new stable generation in the same slot', async () => {
+    await seedOwnerProfile();
+    const db = ownerDb();
+    const workoutId = 'workout_morning_a';
+    const sessionKey = workoutId;
+    const setDocId = makeTodaySetDocId(DATE_KEY, sessionKey, 'legs_box_squat', 2);
+    const tombstoneId = `legacy__${setDocId}`;
+
+    await assertSucceeds(
+      setDoc(doc(db, 'users', OWNER_UID, 'todayStateDeletions', tombstoneId), {
+        ownerId: OWNER_UID,
+        dateKey: DATE_KEY,
+        workoutId,
+        sessionKey,
+        kind: 'set',
+        exerciseId: 'legs_box_squat',
+        legacyKey: 'setNumber:2',
+        legacyDocId: setDocId,
+        deletedAt: serverTimestamp(),
+        schemaVersion: 1,
+      })
+    );
+
+    const basePayload = {
+      ownerId: OWNER_UID,
+      dateKey: DATE_KEY,
+      workoutId,
+      sessionKey,
+      exerciseId: 'legs_box_squat',
+      setNumber: 2,
+      status: 'completed',
+      reps: 6,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    await assertFails(
+      setDoc(doc(db, 'users', OWNER_UID, 'todaySets', setDocId), basePayload)
+    );
+    await assertSucceeds(
+      setDoc(doc(db, 'users', OWNER_UID, 'todaySets', setDocId), {
+        ...basePayload,
+        recordId: 'stable_set_generation_003',
+      })
+    );
+  });
+});
