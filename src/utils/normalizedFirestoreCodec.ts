@@ -680,15 +680,52 @@ export function reassembleTodayStateFromSubcollections(
     }
   }
 
-  const hasNormalizedSets = Object.keys(normalizedSetsMap).length > 0;
-  const hasNormalizedFeedback = Object.keys(normalizedFeedbackMap).length > 0;
-
-  // Backward compatibility: fall back to legacy inline maps if subcollections are empty
+  // Mixed-schema profiles can contain normalized children for some exercises and legacy
+  // inline maps for others. Merge per exercise/set/field; normalized children win collisions,
+  // while legacy-only records remain available until their tombstones are applied.
   const legacySets = sanitizeExerciseSetsMap(rootTodayState.exerciseSets);
   const legacyFeedback = sanitizeExerciseFeedbackMap(rootTodayState.exerciseFeedback);
 
-  const finalSets = hasNormalizedSets ? normalizedSetsMap : legacySets;
-  const finalFeedback = hasNormalizedFeedback ? normalizedFeedbackMap : legacyFeedback;
+  const finalSets: Record<string, PerformedSetRecord[]> = { ...legacySets };
+  for (const [exerciseId, normalizedList] of Object.entries(normalizedSetsMap)) {
+    const bySetNumber = new Map<number, PerformedSetRecord>();
+    for (const item of legacySets[exerciseId] || []) bySetNumber.set(item.setNumber, item);
+    for (const item of normalizedList) bySetNumber.set(item.setNumber, item);
+    finalSets[exerciseId] = Array.from(bySetNumber.values())
+      .sort((a, b) => a.setNumber - b.setNumber)
+      .slice(0, MAX_SETS_PER_EXERCISE_SUBCOLLECTION);
+  }
+
+  const finalFeedback: Record<string, ExerciseExecutionFeedback> = { ...legacyFeedback };
+  for (const [exerciseId, normalizedEntry] of Object.entries(normalizedFeedbackMap)) {
+    const legacyEntry = legacyFeedback[exerciseId] || {};
+    const mergedEntry: ExerciseExecutionFeedback = { ...legacyEntry, ...normalizedEntry };
+
+    // Normalized pain-event documents may be only partially present during migration.
+    // Preserve legacy-only events and dedupe using the same logical key as deletion markers.
+    const eventKey = (event: ExercisePainEvent) =>
+      `${event.location}|${event.side}|${event.intensity}|${event.onset}|${event.setNumber ?? ''}|${event.note ?? ''}`;
+    const eventsByKey = new Map<string, ExercisePainEvent>();
+    for (const event of legacyEntry.painEvents || []) eventsByKey.set(eventKey(event), event);
+    for (const event of normalizedEntry.painEvents || []) {
+      const key = eventKey(event);
+      const previous = eventsByKey.get(key);
+      const previousMs = previous?.updatedAt ? Date.parse(previous.updatedAt) : 0;
+      const nextMs = event.updatedAt ? Date.parse(event.updatedAt) : 0;
+      if (!previous || nextMs >= previousMs) eventsByKey.set(key, event);
+    }
+    const mergedEvents = Array.from(eventsByKey.values()).slice(0, MAX_PAIN_EVENTS_PER_EXERCISE_SUBCOLLECTION);
+    if (mergedEvents.length > 0) mergedEntry.painEvents = mergedEvents;
+    else delete mergedEntry.painEvents;
+
+    const feedbackTimes = [legacyEntry.updatedAt, normalizedEntry.updatedAt]
+      .filter((value): value is string => typeof value === 'string' && Number.isFinite(Date.parse(value)));
+    if (feedbackTimes.length > 0) {
+      feedbackTimes.sort((a, b) => Date.parse(a) - Date.parse(b));
+      mergedEntry.updatedAt = feedbackTimes[feedbackTimes.length - 1];
+    }
+    finalFeedback[exerciseId] = mergedEntry;
+  }
 
   const { workoutId: canonicalWorkoutId } = resolveSessionIdentity(rootTodayState.workoutId);
 
