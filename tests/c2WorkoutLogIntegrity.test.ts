@@ -1,7 +1,13 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { WorkoutLog } from '../src/types/workout';
-import { getDefaultProgression, mergePendingWorkoutLogDeletions } from '../src/utils/storage';
+import {
+  clearPendingWorkoutLogDeletion,
+  getDefaultProgression,
+  loadPendingWorkoutLogDeletions,
+  mergePendingWorkoutLogDeletions,
+  queuePendingWorkoutLogDeletion,
+} from '../src/utils/storage';
 import type { TodayState } from '../src/utils/storage';
 import { getWorkoutDatabase } from '../src/data/workouts';
 import { buildReliableWorkoutLog } from '../src/utils/workoutLogging';
@@ -254,6 +260,31 @@ describe('C2 WorkoutLog integrity', () => {
     assert.equal(withMovedIdentity.length, 2);
     assert.ok(withMovedIdentity.some(log => getCanonicalWorkoutLogIdentity(log) === getCanonicalWorkoutLogIdentity(original)));
     assert.ok(withMovedIdentity.some(log => getCanonicalWorkoutLogIdentity(log) === getCanonicalWorkoutLogIdentity(moved)));
+  });
+
+  it('persists the offline deletion outbox per account and fails closed on corrupt queue data', () => {
+    const values = new Map<string, string>();
+    const memoryStorage = {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => { values.set(key, value); },
+      removeItem: (key: string) => { values.delete(key); },
+    };
+    const log = makeRunningLog('offline_outbox_persistence');
+    const uid = 'firebase-user-a';
+
+    queuePendingWorkoutLogDeletion(log, uid, 'joza', memoryStorage);
+    queuePendingWorkoutLogDeletion(log, uid, 'joza', memoryStorage);
+    assert.equal(loadPendingWorkoutLogDeletions(uid, 'joza', memoryStorage).length, 1);
+    assert.equal(loadPendingWorkoutLogDeletions('firebase-user-b', 'joza', memoryStorage).length, 0);
+
+    clearPendingWorkoutLogDeletion(log, uid, 'joza', memoryStorage);
+    assert.equal(loadPendingWorkoutLogDeletions(uid, 'joza', memoryStorage).length, 0);
+
+    values.set('tatafit_joza_firebase-user-a_pending_workout_log_deletions_v1', '{broken');
+    assert.throws(
+      () => loadPendingWorkoutLogDeletions(uid, 'joza', memoryStorage),
+      /corrupt/
+    );
   });
 
   it('does not reintroduce a deleted session from a stale local copy while preserving other sessions and legacy logs', () => {
