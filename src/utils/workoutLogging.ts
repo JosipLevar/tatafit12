@@ -191,6 +191,9 @@ export function scopeTodayStateToWorkout(
   const nextStatusVersions: Record<string, ExerciseStatusVersion> = isDifferentWorkout
     ? {}
     : { ...(todayState.exerciseStatusVersions || {}) };
+  const nextDeletionLedger: Record<string, string> = isDifferentWorkout
+    ? {}
+    : { ...(todayState.deletionLedger || {}) };
   const nextDeletedExerciseSets: Record<string, Record<string, string>> = isDifferentWorkout
     ? {}
     : { ...(todayState.deletedExerciseSets || {}) };
@@ -205,19 +208,25 @@ export function scopeTodayStateToWorkout(
     for (const id of uniqueStripped) {
       if (currentCompleted.includes(id) || currentSkipped.includes(id)) {
         nextStatusVersions[id] = { status: 'unconfirmed', updatedAt: mutationAt };
+        nextDeletionLedger[`status::${id}::${mutationAt}`] = mutationAt;
       }
       const removedSets = currentSets[id] || [];
       if (removedSets.length > 0) {
         const setDeletions = { ...(nextDeletedExerciseSets[id] || {}) };
-        for (const set of removedSets) setDeletions[String(set.setNumber)] = mutationAt;
+        for (const set of removedSets) {
+          setDeletions[String(set.setNumber)] = mutationAt;
+          nextDeletionLedger[`set::${id}::${set.setNumber}`] = mutationAt;
+        }
         nextDeletedExerciseSets[id] = setDeletions;
       }
       const removedFeedback = currentFeedback[id];
       if (removedFeedback) {
         nextDeletedExerciseFeedback[id] = mutationAt;
+        nextDeletionLedger[`feedback::${id}`] = mutationAt;
         const painDeletions = { ...(nextDeletedPainEvents[id] || {}) };
         for (const event of removedFeedback.painEvents || []) {
           painDeletions[painEventKey(event)] = mutationAt;
+          nextDeletionLedger[`pain::${id}::${painEventKey(event)}`] = mutationAt;
         }
         if (Object.keys(painDeletions).length > 0) nextDeletedPainEvents[id] = painDeletions;
       }
