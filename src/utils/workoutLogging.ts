@@ -924,45 +924,105 @@ function mergeNestedDeletionTimestampMaps(
   return merged;
 }
 
-function buildExerciseStatusVersions(state: TodayState): Record<string, ExerciseStatusVersion> {
-  const result: Record<string, ExerciseStatusVersion> = {
+interface ExerciseStatusMergeResult {
+  versions: Record<string, ExerciseStatusVersion>;
+  completedExerciseIds: string[];
+  skippedExerciseIds: string[];
+}
+
+function resolveExerciseStatusSnapshot(state: TodayState): ExerciseStatusMergeResult {
+  const versions: Record<string, ExerciseStatusVersion> = {
     ...(state.exerciseStatusVersions || {}),
   };
-  const fallbackAt = '1970-01-01T00:00:00.000Z';
-  for (const id of state.completedExerciseIds || []) {
-    if (!result[id]) result[id] = { status: 'completed', updatedAt: fallbackAt };
+  const completed = new Set<string>();
+  const skipped = new Set<string>();
+  const allIds = new Set([
+    ...Object.keys(versions),
+    ...(state.completedExerciseIds || []),
+    ...(state.skippedExerciseIds || []),
+  ]);
+  for (const id of allIds) {
+    const status = versions[id]?.status ||
+      ((state.completedExerciseIds || []).includes(id)
+        ? 'completed'
+        : (state.skippedExerciseIds || []).includes(id)
+          ? 'skipped'
+          : 'unconfirmed');
+    if (status === 'completed') completed.add(id);
+    if (status === 'skipped') skipped.add(id);
   }
-  for (const id of state.skippedExerciseIds || []) {
-    if (!result[id]) result[id] = { status: 'skipped', updatedAt: fallbackAt };
-  }
-  return result;
+  return {
+    versions,
+    completedExerciseIds: Array.from(completed),
+    skippedExerciseIds: Array.from(skipped).filter(id => !completed.has(id)),
+  };
 }
 
 function mergeExerciseStatusVersions(
   localToday: TodayState,
   remoteToday: Partial<TodayState>,
   preferRemoteOnConflict: boolean
-): Record<string, ExerciseStatusVersion> {
-  const local = buildExerciseStatusVersions(localToday);
-  const remote = buildExerciseStatusVersions({
+): ExerciseStatusMergeResult {
+  const remoteState = {
     ...localToday,
     ...remoteToday,
     completedExerciseIds: remoteToday.completedExerciseIds || [],
     skippedExerciseIds: remoteToday.skippedExerciseIds || [],
-  } as TodayState);
-  const merged: Record<string, ExerciseStatusVersion> = {};
-  for (const id of new Set([...Object.keys(local), ...Object.keys(remote)])) {
-    const l = local[id];
-    const r = remote[id];
-    if (!l) merged[id] = r;
-    else if (!r) merged[id] = l;
-    else if (timestampMs(l.updatedAt) === timestampMs(r.updatedAt)) {
-      merged[id] = preferRemoteOnConflict ? r : l;
+    exerciseStatusVersions: remoteToday.exerciseStatusVersions || {},
+  } as TodayState;
+  const localSnapshot = resolveExerciseStatusSnapshot(localToday);
+  const remoteSnapshot = resolveExerciseStatusSnapshot(remoteState);
+  const localExplicit = localToday.exerciseStatusVersions || {};
+  const remoteExplicit = remoteToday.exerciseStatusVersions || {};
+  const versions: Record<string, ExerciseStatusVersion> = {};
+  const completed = new Set<string>();
+  const skipped = new Set<string>();
+  const allIds = new Set([
+    ...Object.keys(localSnapshot.versions),
+    ...Object.keys(remoteSnapshot.versions),
+    ...localSnapshot.completedExerciseIds,
+    ...localSnapshot.skippedExerciseIds,
+    ...remoteSnapshot.completedExerciseIds,
+    ...remoteSnapshot.skippedExerciseIds,
+  ]);
+
+  for (const id of allIds) {
+    const localVersion = localSnapshot.versions[id] ||
+      (localSnapshot.completedExerciseIds.includes(id)
+        ? { status: 'completed' as const, updatedAt: '1970-01-01T00:00:00.000Z' }
+        : localSnapshot.skippedExerciseIds.includes(id)
+          ? { status: 'skipped' as const, updatedAt: '1970-01-01T00:00:00.000Z' }
+          : undefined);
+    const remoteVersion = remoteSnapshot.versions[id] ||
+      (remoteSnapshot.completedExerciseIds.includes(id)
+        ? { status: 'completed' as const, updatedAt: '1970-01-01T00:00:00.000Z' }
+        : remoteSnapshot.skippedExerciseIds.includes(id)
+          ? { status: 'skipped' as const, updatedAt: '1970-01-01T00:00:00.000Z' }
+          : undefined);
+
+    let winner: ExerciseStatusVersion | undefined;
+    if (!localVersion) winner = remoteVersion;
+    else if (!remoteVersion) winner = localVersion;
+    else if (timestampMs(localVersion.updatedAt) === timestampMs(remoteVersion.updatedAt)) {
+      winner = preferRemoteOnConflict ? remoteVersion : localVersion;
     } else {
-      merged[id] = timestampMs(r.updatedAt) > timestampMs(l.updatedAt) ? r : l;
+      winner = timestampMs(remoteVersion.updatedAt) > timestampMs(localVersion.updatedAt)
+        ? remoteVersion
+        : localVersion;
     }
+    if (!winner) continue;
+
+    const hasExplicitVersion = Boolean(localExplicit[id] || remoteExplicit[id]);
+    if (hasExplicitVersion) versions[id] = winner;
+    if (winner.status === 'completed') completed.add(id);
+    if (winner.status === 'skipped') skipped.add(id);
   }
-  return merged;
+
+  return {
+    versions,
+    completedExerciseIds: Array.from(completed),
+    skippedExerciseIds: Array.from(skipped).filter(id => !completed.has(id)),
+  };
 }
 
 function mergeExerciseSetsMaps(
