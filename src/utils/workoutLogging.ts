@@ -1456,8 +1456,19 @@ export function mergeTodayStatesSafely(
   const localAiId = localToday.customAiWorkout?.id || null;
   const remoteAiId = remoteToday.customAiWorkout?.id || null;
 
-  // Two states are compatible for exercise-level union ONLY if they represent the same workout
-  const workoutIdsConflict = Boolean(localWid && remoteWid && localWid !== remoteWid);
+  // A date-wide reset makes a null workoutId an explicit choice, not an unassigned
+  // legacy value. Treat it as a conflict so an older active session cannot reclaim the day.
+  const localResetAt = timestampMs(
+    expandTodayStateDeletionLedger(localToday.deletionLedger || {}).globalResetAt
+  );
+  const remoteResetAt = timestampMs(
+    expandTodayStateDeletionLedger(remoteToday.deletionLedger || {}).globalResetAt
+  );
+  const workoutIdsConflict = Boolean(
+    (localWid && remoteWid && localWid !== remoteWid) ||
+      (!localWid && remoteWid && localResetAt > 0) ||
+      (localWid && !remoteWid && remoteResetAt > 0)
+  );
   const customSwapConflict = Boolean(
     (localSwap && remoteSwap && localSwap !== remoteSwap) ||
       (localAiId && remoteAiId && localAiId !== remoteAiId) ||
