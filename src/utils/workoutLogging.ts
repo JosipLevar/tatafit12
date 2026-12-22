@@ -129,6 +129,8 @@ export function scopeTodayStateToWorkout(
     strippedIds.push(
       ...currentCompleted,
       ...currentSkipped,
+      ...Object.keys(currentReps),
+      ...Object.keys(todayState.exerciseStatusVersions || {}),
       ...Object.keys(currentSets),
       ...Object.keys(currentFeedback)
     );
@@ -152,7 +154,12 @@ export function scopeTodayStateToWorkout(
     for (const [k, v] of Object.entries(currentReps)) {
       if (validIds.has(k)) {
         nextReps[k] = v;
+      } else {
+        strippedIds.push(k);
       }
+    }
+    for (const id of Object.keys(todayState.exerciseStatusVersions || {})) {
+      if (!validIds.has(id)) strippedIds.push(id);
     }
     nextSets = {};
     for (const [k, v] of Object.entries(currentSets)) {
