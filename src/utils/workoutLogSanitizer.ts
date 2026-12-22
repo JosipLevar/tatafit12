@@ -397,6 +397,13 @@ export function sanitizeExercisePainEvent(raw: unknown): ExercisePainEvent | und
   const eventId = typeof obj.eventId === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(obj.eventId)
     ? obj.eventId
     : undefined;
+  const eventIndex =
+    typeof obj.eventIndex === 'number' &&
+    Number.isInteger(obj.eventIndex) &&
+    obj.eventIndex >= 0 &&
+    obj.eventIndex < MAX_PAIN_EVENTS_PER_EXERCISE
+      ? obj.eventIndex
+      : undefined;
   const legacyEventIndex =
     typeof obj.legacyEventIndex === 'number' &&
     Number.isInteger(obj.legacyEventIndex) &&
@@ -407,6 +414,7 @@ export function sanitizeExercisePainEvent(raw: unknown): ExercisePainEvent | und
 
   return stripUndefinedDeep({
     eventId,
+    eventIndex,
     legacyEventIndex,
     location: obj.location as BodyLocationId,
     side: obj.side as BodySide,
