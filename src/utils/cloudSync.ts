@@ -1097,7 +1097,7 @@ export async function saveProfileToCloud(
       await persistTodayStateDeletionLedger(
         user.uid,
         safeToday.dateKey as string,
-        (safeToday.deletionLedger as Record<string, string> | undefined) || {}
+        todayState.deletionLedger || {}
       );
 
       const initialOps: Array<{ ref: ReturnType<typeof doc>; payload: Record<string, unknown> }> = [
@@ -1122,7 +1122,7 @@ export async function saveProfileToCloud(
     await persistTodayStateDeletionLedger(
       user.uid,
       safeToday.dateKey as string,
-      (safeToday.deletionLedger as Record<string, string> | undefined) || {}
+      todayState.deletionLedger || {}
     );
 
     // Existing profile:
