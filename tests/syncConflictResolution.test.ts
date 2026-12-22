@@ -112,10 +112,10 @@ describe('P1.8 TodayState deletion integrity', () => {
   });
 
   it('does not resurrect a deleted pain event but preserves another independently recorded event', () => {
-    const removed = {
+    const removed: ExercisePainEvent = {
       location: 'knee', side: 'left', intensity: 3, onset: 'during_exercise', setNumber: 1,
     };
-    const kept = {
+    const kept: ExercisePainEvent = {
       location: 'hip', side: 'right', intensity: 2, onset: 'after_exercise', setNumber: 2,
     };
     const localBase = {
