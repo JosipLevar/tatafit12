@@ -8,7 +8,7 @@ export const BODY_LOCATION_BALANCE_CATEGORIES: Record<BodyLocationId, readonly B
   hip: ['hip_dominant', 'unilateral_lower_body', 'gluteus', 'hip_mobility', 'knee_dominant'],
   groin_adductor: ['hip_mobility', 'unilateral_lower_body', 'hip_dominant', 'knee_dominant'],
   glute_piriformis: ['gluteus', 'hip_dominant', 'hamstrings', 'unilateral_lower_body', 'hip_mobility'],
-  knee: ['knee_dominant', 'unilateral_lower_body', 'quad'],
+  knee: ['knee_dominant', 'unilateral_lower_body'],
   hamstring: ['hamstrings', 'hip_dominant', 'unilateral_lower_body'],
   quad: ['knee_dominant', 'unilateral_lower_body'],
   calf_achilles: ['calves', 'tibialis', 'foot_strength'],

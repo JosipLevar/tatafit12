@@ -652,6 +652,7 @@ export function extractTataModeSafetyContext(
   }
 
   for (const event of anatomicalPainEvents) {
+    if (event.intensity <= 0) continue;
     if (['lower_back_lumbar', 'upper_back_thoracic', 'si_joint_pelvis', 'neck_cervical'].includes(event.location)) hasSpineOrBackConcern = true;
     if (['hip', 'groin_adductor', 'glute_piriformis', 'knee', 'hamstring', 'quad', 'calf_achilles', 'ankle_foot'].includes(event.location)) hasKneeOrLowerConcern = true;
     if (['shoulder', 'elbow', 'wrist_hand'].includes(event.location)) hasShoulderOrUpperConcern = true;
