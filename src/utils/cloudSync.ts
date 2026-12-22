@@ -23,12 +23,16 @@ import { db, handleFirestoreError, OperationType } from '../firebase';
 import {
   UserProgression,
   WorkoutLog,
+  ProfileId,
 } from '../types/workout';
 import {
   ALL_VALID_EQUIPMENT_IDS,
   normalizeUserEquipmentInventory,
 } from '../data/exerciseCatalog';
-import { TodayState } from './storage';
+import {
+  clearPendingWorkoutLogDeletion,
+  TodayState,
+} from './storage';
 import { getZagrebDateString } from './dateUtils';
 import { mergeTodayStatesSafely } from './workoutLogging';
 import {
@@ -1552,7 +1556,8 @@ export async function syncAllWithCloud(
   user: User,
   localProgression: UserProgression,
   localLogs: WorkoutLog[],
-  localToday: TodayState
+  localToday: TodayState,
+  localDeletionOutbox?: { profileId: ProfileId; pendingLogs: WorkoutLog[] }
 ): Promise<{
   progression: UserProgression;
   workoutLogs: WorkoutLog[];
@@ -1560,6 +1565,15 @@ export async function syncAllWithCloud(
 }> {
   if (!user.emailVerified) {
     return { progression: localProgression, workoutLogs: localLogs, todayState: localToday };
+  }
+
+  // Drain the local deletion outbox before reading/merging cloud history. This is required
+  // for offline moves: the old identity must be tombstoned before a stale cloud copy is merged.
+  for (const pendingLog of localDeletionOutbox?.pendingLogs || []) {
+    await deleteWorkoutLogFromCloud(user, pendingLog);
+    if (localDeletionOutbox?.profileId) {
+      clearPendingWorkoutLogDeletion(pendingLog, user.uid, localDeletionOutbox.profileId);
+    }
   }
 
   // Never proceed with a partial deletion-ledger read: doing so could resurrect a locally cached log.
@@ -1772,7 +1786,8 @@ export async function loadCloudOnlyForUser(
 export function subscribeToCloudData(
   user: User,
   onProfileUpdate: (progression: Partial<UserProgression>, todayState: Partial<TodayState>) => void,
-  onLogsUpdate: (logs: WorkoutLog[]) => void
+  onLogsUpdate: (logs: WorkoutLog[]) => void,
+  getPendingLocalDeletionLogs?: () => WorkoutLog[]
 ): Unsubscribe {
   if (!user.emailVerified) {
     return () => {};
@@ -1837,6 +1852,9 @@ export function subscribeToCloudData(
     const tombstones = await fetchAllWorkoutLogDeletionTombstones(user.uid);
     if (!active || currentSeq !== logsSeq) return;
     const deletedIdentities = new Set(tombstones.map(item => item.identityKey));
+    const pendingLocalIdentities = new Set(
+      (getPendingLocalDeletionLogs?.() || []).map(log => getCanonicalWorkoutLogIdentity(log))
+    );
     const deletedDocIds = new Set(tombstones.map(item => item.id));
     const activeRawDocs = rawDocs.filter(snap => {
       if (deletedDocIds.has(snap.id)) return false;
@@ -1845,14 +1863,19 @@ export function subscribeToCloudData(
         workoutId: typeof snap.data.workoutId === 'string' ? snap.data.workoutId : '',
         sessionId: typeof snap.data.sessionId === 'string' ? snap.data.sessionId : undefined,
       });
-      return !deletedIdentities.has(identity);
+      return !deletedIdentities.has(identity) && !pendingLocalIdentities.has(identity);
     });
     const hydrated = await hydrateNormalizedWorkoutLogDocs(user.uid, activeRawDocs);
     if (!active || currentSeq !== logsSeq) return;
+    const pendingIdentitiesAtEmit = new Set(
+      (getPendingLocalDeletionLogs?.() || []).map(item => getCanonicalWorkoutLogIdentity(item))
+    );
     const logsForMerge = filterWorkoutLogsByDeletionTombstones([
       ...hydrated.completeLogs,
       ...hydrated.incompleteWritingLogs.map(w => w.incompleteMarkerLog),
-    ], tombstones);
+    ], tombstones).filter(
+      log => !pendingIdentitiesAtEmit.has(getCanonicalWorkoutLogIdentity(log))
+    );
     logsForMerge.sort((a, b) => b.dateKey.localeCompare(a.dateKey));
     onLogsUpdate(logsForMerge);
   };

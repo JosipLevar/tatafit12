@@ -14,6 +14,7 @@ import { DEFAULT_USER_EQUIPMENT, normalizeUserEquipmentInventory } from '../data
 import { getZagrebDateString } from './dateUtils';
 import { mergeTodayStatesSafely } from './workoutLogging';
 import {
+  getCanonicalWorkoutLogIdentity,
   resolveAnyStoredWorkoutSessionId,
   sanitizeExerciseFeedbackMap,
   sanitizeExerciseSetsMap,
@@ -434,6 +435,81 @@ export function saveWorkoutLog(log: WorkoutLog, profileId: ProfileId = 'joza'): 
     console.error('Failed to save workout log:', e);
   }
   return updated;
+}
+
+export function mergePendingWorkoutLogDeletions(
+  existing: WorkoutLog[],
+  incoming: WorkoutLog
+): WorkoutLog[] {
+  const identity = getCanonicalWorkoutLogIdentity(incoming);
+  return [
+    incoming,
+    ...existing.filter(log => getCanonicalWorkoutLogIdentity(log) !== identity),
+  ];
+}
+
+/**
+ * Local durable outbox for deletions that must survive offline moves/restarts.
+ * Invalid data is treated as an integrity error, never as an empty queue.
+ */
+const pendingWorkoutLogDeletionsKey = (profileId: ProfileId, uid: string) =>
+  `tatafit_${profileId}_${uid}_pending_workout_log_deletions_v1`;
+
+export function loadPendingWorkoutLogDeletions(
+  uid: string,
+  profileId: ProfileId = 'joza',
+  storage: BackupStorageLike = localStorage
+): WorkoutLog[] {
+  if (!uid.trim()) throw new Error('A verified account UID is required to read pending WorkoutLog deletions.');
+  const raw = storage.getItem(pendingWorkoutLogDeletionsKey(profileId, uid));
+  if (!raw) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error('Pending WorkoutLog deletion queue is corrupt; refusing cloud sync.');
+  }
+  if (!Array.isArray(parsed)) {
+    throw new Error('Pending WorkoutLog deletion queue has an invalid shape; refusing cloud sync.');
+  }
+  const sanitized = parsed.map(item => sanitizeWorkoutLogForImport(item));
+  if (sanitized.some(item => !item)) {
+    throw new Error('Pending WorkoutLog deletion queue contains an invalid entry; refusing cloud sync.');
+  }
+  return sanitized as WorkoutLog[];
+}
+
+export function queuePendingWorkoutLogDeletion(
+  log: WorkoutLog,
+  uid: string,
+  profileId: ProfileId = 'joza',
+  storage: BackupStorageLike = localStorage
+): WorkoutLog[] {
+  if (!uid.trim()) throw new Error('A verified account UID is required to queue a WorkoutLog deletion.');
+  const current = loadPendingWorkoutLogDeletions(uid, profileId, storage);
+  const next = mergePendingWorkoutLogDeletions(current, log);
+  storage.setItem(
+    pendingWorkoutLogDeletionsKey(profileId, uid),
+    JSON.stringify(next)
+  );
+  return next;
+}
+
+export function clearPendingWorkoutLogDeletion(
+  log: WorkoutLog,
+  uid: string,
+  profileId: ProfileId = 'joza',
+  storage: BackupStorageLike = localStorage
+): WorkoutLog[] {
+  if (!uid.trim()) throw new Error('A verified account UID is required to clear a WorkoutLog deletion.');
+  const identity = getCanonicalWorkoutLogIdentity(log);
+  const next = loadPendingWorkoutLogDeletions(uid, profileId, storage).filter(
+    item => getCanonicalWorkoutLogIdentity(item) !== identity
+  );
+  const key = pendingWorkoutLogDeletionsKey(profileId, uid);
+  if (next.length === 0) storage.removeItem(key);
+  else storage.setItem(key, JSON.stringify(next));
+  return next;
 }
 
 export function replaceWorkoutLogs(logs: WorkoutLog[], profileId: ProfileId = 'joza'): WorkoutLog[] {
