@@ -788,12 +788,16 @@ export function setSectionCompletedStatus(
         nextCompleted.push(id);
       }
     }
+    const nextSkipped = prevSkipped.filter(id => !targetSet.has(id));
     const versions = { ...(current.exerciseStatusVersions || {}) };
     for (const id of exerciseIds) versions[id] = { status: 'completed', updatedAt: nowIso };
     return {
       completedExerciseIds: nextCompleted,
-      skippedExerciseIds: prevSkipped.filter(id => !targetSet.has(id)),
+      skippedExerciseIds: nextSkipped,
       exerciseStatusVersions: versions,
+      deletionLedger: createExerciseStatusDeletionLedger(
+        current.deletionLedger, prevCompleted, prevSkipped, nextCompleted, nextSkipped, nowIso
+      ),
     };
   }
 
@@ -804,10 +808,14 @@ export function setSectionCompletedStatus(
       updatedAt: nowIso,
     };
   }
+  const nextCompleted = prevCompleted.filter(id => !targetSet.has(id));
   return {
-    completedExerciseIds: prevCompleted.filter(id => !targetSet.has(id)),
+    completedExerciseIds: nextCompleted,
     skippedExerciseIds: prevSkipped,
     exerciseStatusVersions: versions,
+    deletionLedger: createExerciseStatusDeletionLedger(
+      current.deletionLedger, prevCompleted, prevSkipped, nextCompleted, prevSkipped, nowIso
+    ),
   };
 }
 
