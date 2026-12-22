@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { useDialogAccessibility } from '../hooks/useDialogAccessibility';
 import {
   X,
   Play,
@@ -138,6 +139,7 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
   todayDateKey,
   onSavePushupCalibration,
 }) => {
+  const dialogRef = useDialogAccessibility(isOpen && Boolean(exercise), onClose);
   const isMaxHoldStopwatch = Boolean(
     exercise?.isTimed &&
       (exercise.id.startsWith('bench_') ||
@@ -594,6 +596,8 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in duration-200">
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby="exercise-modal-title"
