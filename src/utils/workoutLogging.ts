@@ -1040,8 +1040,8 @@ function mergeExerciseFeedbackMaps(
     const deletedAt = timestampMs(deletedFeedback[exId]);
     const latestFeedbackAt = Math.max(timestampMs(lTs), timestampMs(rTs));
     if (deletedAt > 0 && deletedAt >= latestFeedbackAt) continue;
-
     if (!l && !r) continue;
+
     const remoteWinsScalar =
       timestampMs(rTs) === timestampMs(lTs)
         ? preferRemoteOnConflict
@@ -1049,24 +1049,37 @@ function mergeExerciseFeedbackMaps(
     const primary = remoteWinsScalar ? (r || l)! : (l || r)!;
     const secondary = remoteWinsScalar ? l : r;
 
-    const painMap = new Map<string, ExercisePainEvent>();
-    for (const event of [...(secondary?.painEvents || []), ...(primary.painEvents || [])]) {
-      const key = painEventKey(event);
-      const existing = painMap.get(key);
-      if (!existing || timestampMs(event.updatedAt) >= timestampMs(existing.updatedAt)) {
-        painMap.set(key, event);
+    const painMap = new Map<string, { event: ExercisePainEvent; updatedAtMs: number }>();
+    const addEvents = (
+      events: ExercisePainEvent[] | undefined,
+      fallbackAt: string
+    ) => {
+      for (const event of events || []) {
+        const key = painEventKey(event);
+        const updatedAtMs = timestampMs(event.updatedAt || fallbackAt);
+        const existing = painMap.get(key);
+        if (!existing || updatedAtMs >= existing.updatedAtMs) {
+          painMap.set(key, { event, updatedAtMs });
+        }
       }
+    };
+    if (remoteWinsScalar) {
+      addEvents(l?.painEvents, lTs);
+      addEvents(r?.painEvents, rTs);
+    } else {
+      addEvents(r?.painEvents, rTs);
+      addEvents(l?.painEvents, lTs);
     }
+
     const mergedPainEvents = Array.from(painMap.entries())
-      .filter(([key, event]) => {
+      .filter(([key, value]) => {
         const deletedEventAt = timestampMs(deletedPainEvents[exId]?.[key]);
-        return deletedEventAt === 0 || timestampMs(event.updatedAt || (event === primary.painEvents?.find(e => painEventKey(e) === key) ? rTs : lTs)) > deletedEventAt;
+        return deletedEventAt === 0 || value.updatedAtMs > deletedEventAt;
       })
-      .map(([, event]) => event)
+      .map(([, value]) => value.event)
       .slice(0, 20);
 
-    const latestUpdatedAt =
-      timestampMs(lTs) >= timestampMs(rTs) ? lTs : rTs;
+    const latestUpdatedAt = timestampMs(lTs) >= timestampMs(rTs) ? lTs : rTs;
     const hasExerciseInducedPain = mergedPainEvents.some(
       event =>
         (event.onset === 'during_exercise' || event.onset === 'after_exercise') &&
@@ -1074,9 +1087,21 @@ function mergeExerciseFeedbackMaps(
     );
 
     const combined: ExerciseExecutionFeedback = {
-      ...(primary.rpe !== undefined ? { rpe: primary.rpe } : {}),
-      ...(primary.executionQuality !== undefined ? { executionQuality: primary.executionQuality } : {}),
-      ...(primary.painRating !== undefined ? { painRating: primary.painRating } : {}),
+      ...(primary.rpe !== undefined
+        ? { rpe: primary.rpe }
+        : secondary?.rpe !== undefined
+          ? { rpe: secondary.rpe }
+          : {}),
+      ...(primary.executionQuality !== undefined
+        ? { executionQuality: primary.executionQuality }
+        : secondary?.executionQuality !== undefined
+          ? { executionQuality: secondary.executionQuality }
+          : {}),
+      ...(primary.painRating !== undefined
+        ? { painRating: primary.painRating }
+        : secondary?.painRating !== undefined
+          ? { painRating: secondary.painRating }
+          : {}),
       ...(mergedPainEvents.length > 0 ? { painEvents: mergedPainEvents } : {}),
       ...(primary.explicitPainFreeConfirmed === true && !hasExerciseInducedPain
         ? { explicitPainFreeConfirmed: true }
