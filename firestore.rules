@@ -1167,6 +1167,7 @@ service cloud.firestore {
           allow update: if isVerifiedOwner(userId)
             && isValidId(userId)
             && isValidId(logId)
+            && hasNoWorkoutLogDeletionTombstone(userId, logId)
             && isValidWorkoutPerformedExerciseDoc(incoming(), logId)
             && isValidWorkoutPerformedExerciseDocId(docId, incoming().orderIndex)
             && incoming().ownerId == existing().ownerId
@@ -1235,6 +1236,7 @@ service cloud.firestore {
           allow update: if isVerifiedOwner(userId)
             && isValidId(userId)
             && isValidId(logId)
+            && hasNoWorkoutLogDeletionTombstone(userId, logId)
             && isValidWorkoutSetDoc(incoming(), logId)
             && isValidWorkoutSetDocId(docId, incoming().orderIndex, incoming().setNumber)
             && incoming().ownerId == existing().ownerId
@@ -1296,6 +1298,7 @@ service cloud.firestore {
           allow update: if isVerifiedOwner(userId)
             && isValidId(userId)
             && isValidId(logId)
+            && hasNoWorkoutLogDeletionTombstone(userId, logId)
             && isValidWorkoutPainEventDoc(incoming(), logId)
             && isValidWorkoutPainEventDocId(docId, incoming().orderIndex, incoming().eventIndex)
             && incoming().ownerId == existing().ownerId
