@@ -20,6 +20,7 @@ import {
   mergeCloudAndLocalData,
   mergeTodayStateForCloudWrite,
   shouldReplaceTodayPainEventSlot,
+  isTodayStateUpsertBlockedByDeletionLedger,
   sanitizeProgressionForFirestore,
   sanitizeTodayStateForFirestore,
 } from '../src/utils/cloudSync';
@@ -53,6 +54,53 @@ function makeProgression(updatedAt: string, overrides: Record<string, unknown> =
 }
 
 describe('P1.8 TodayState deletion integrity', () => {
+  it('blocks stale child upserts when a matching deletion marker exists in the transaction ledger', () => {
+    const ledger = {
+      'set::squat::2::2026-12-21T15:00:00.000Z': '2026-12-21T15:00:00.000Z',
+      'feedback::squat::2026-12-21T15:00:00.000Z': '2026-12-21T15:00:00.000Z',
+      'pain::squat::knee|left|3|during_exercise|2|::2026-12-21T15:00:00.000Z': '2026-12-21T15:00:00.000Z',
+    };
+
+    assert.equal(isTodayStateUpsertBlockedByDeletionLedger({
+      ownerId: 'user-1', dateKey: DATE, exerciseId: 'squat', setNumber: 2,
+      recordUpdatedAt: '2026-12-21T14:00:00.000Z',
+    }, ledger), true);
+    assert.equal(isTodayStateUpsertBlockedByDeletionLedger({
+      ownerId: 'user-1', dateKey: DATE, exerciseId: 'squat',
+      feedbackUpdatedAt: '2026-12-21T14:00:00.000Z',
+    }, ledger), true);
+    assert.equal(isTodayStateUpsertBlockedByDeletionLedger({
+      ownerId: 'user-1', dateKey: DATE, exerciseId: 'squat',
+      location: 'knee', side: 'left', intensity: 3, onset: 'during_exercise', setNumber: 2,
+      recordUpdatedAt: '2026-12-21T14:00:00.000Z',
+    }, ledger), true);
+  });
+
+  it('allows an explicit recreation only when its mutation version is newer than the tombstone', () => {
+    const ledger = {
+      'set::squat::2::2026-12-21T15:00:00.000Z': '2026-12-21T15:00:00.000Z',
+    };
+    const base = {
+      ownerId: 'user-1', dateKey: DATE, exerciseId: 'squat', setNumber: 2,
+    };
+    assert.equal(isTodayStateUpsertBlockedByDeletionLedger({
+      ...base, recordUpdatedAt: '2026-12-21T15:00:00.001Z',
+    }, ledger), false);
+    assert.equal(isTodayStateUpsertBlockedByDeletionLedger({
+      ...base, recordUpdatedAt: '2026-12-21T14:59:59.999Z',
+    }, ledger), true);
+  });
+
+  it('blocks every stale child record after a date-wide reset marker', () => {
+    const ledger = {
+      'reset::2026-12-21T15:00:00.000Z': '2026-12-21T15:00:00.000Z',
+    };
+    assert.equal(isTodayStateUpsertBlockedByDeletionLedger({
+      ownerId: 'user-1', dateKey: DATE, exerciseId: 'plank', setNumber: 1,
+      recordUpdatedAt: '2026-12-21T14:00:00.000Z',
+    }, ledger), true);
+  });
+
   it('does not resurrect a completed/skipped status removed on the newer device', () => {
     const uncompleted = toggleExerciseCompletedStatus(
       {
