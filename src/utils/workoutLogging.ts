@@ -229,6 +229,69 @@ function mergeTodayStateDeletionTombstones(
   return sanitizeTodayStateDeletionTombstones([...(existing || []), ...additions]);
 }
 
+export function trackTodayStateStatusChanges(
+  previous: TodayState,
+  next: TodayState,
+  nowIso?: string
+): TodayState {
+  const timestamp = nowIso || new Date().toISOString();
+  const previousCompleted = new Set(previous.completedExerciseIds || []);
+  const nextCompleted = new Set(next.completedExerciseIds || []);
+  const previousSkipped = new Set(previous.skippedExerciseIds || []);
+  const nextSkipped = new Set(next.skippedExerciseIds || []);
+  const statusUpdatedAt = mergeExerciseStatusUpdatedAtMaps(
+    previous.statusUpdatedAt,
+    next.statusUpdatedAt
+  );
+  const deletionOps: TodayStateDeletionTombstone[] = [];
+
+  for (const exerciseId of previousCompleted) {
+    if (!nextCompleted.has(exerciseId)) {
+      deletionOps.push({
+        kind: 'exercise_status',
+        exerciseId,
+        workoutId: next.workoutId || previous.workoutId || null,
+        elementId: `completed_${generateWorkoutSessionId(next.dateKey, exerciseId)}`,
+        deletedAt: timestamp,
+      });
+    }
+  }
+  for (const exerciseId of previousSkipped) {
+    if (!nextSkipped.has(exerciseId)) {
+      deletionOps.push({
+        kind: 'exercise_status',
+        exerciseId,
+        workoutId: next.workoutId || previous.workoutId || null,
+        elementId: `skipped_${generateWorkoutSessionId(next.dateKey, exerciseId)}`,
+        deletedAt: timestamp,
+      });
+    }
+  }
+
+  for (const exerciseId of nextCompleted) {
+    if (!previousCompleted.has(exerciseId) || !statusUpdatedAt[exerciseId]?.completed) {
+      statusUpdatedAt[exerciseId] = {
+        ...(statusUpdatedAt[exerciseId] || {}),
+        completed: timestamp,
+      };
+    }
+  }
+  for (const exerciseId of nextSkipped) {
+    if (!previousSkipped.has(exerciseId) || !statusUpdatedAt[exerciseId]?.skipped) {
+      statusUpdatedAt[exerciseId] = {
+        ...(statusUpdatedAt[exerciseId] || {}),
+        skipped: timestamp,
+      };
+    }
+  }
+
+  return {
+    ...next,
+    statusUpdatedAt,
+    deletionTombstones: mergeTodayStateDeletionTombstones(next.deletionTombstones, deletionOps),
+  };
+}
+
 function makeTodayStateDeletionTombstone(
   state: TodayState,
   kind: TodayStateDeletionTombstone['kind'],
