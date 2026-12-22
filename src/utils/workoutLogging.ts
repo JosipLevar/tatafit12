@@ -213,18 +213,18 @@ export function scopeTodayStateToWorkout(
         const setDeletions = { ...(nextDeletedExerciseSets[id] || {}) };
         for (const set of removedSets) {
           setDeletions[String(set.setNumber)] = mutationAt;
-          nextDeletionLedger[`set::${id}::${set.setNumber}`] = mutationAt;
+          nextDeletionLedger[`set::${id}::${set.setNumber}::${mutationAt}`] = mutationAt;
         }
         nextDeletedExerciseSets[id] = setDeletions;
       }
       const removedFeedback = currentFeedback[id];
       if (removedFeedback) {
         nextDeletedExerciseFeedback[id] = mutationAt;
-        nextDeletionLedger[`feedback::${id}`] = mutationAt;
+        nextDeletionLedger[`feedback::${id}::${mutationAt}`] = mutationAt;
         const painDeletions = { ...(nextDeletedPainEvents[id] || {}) };
         for (const event of removedFeedback.painEvents || []) {
           painDeletions[painEventKey(event)] = mutationAt;
-          nextDeletionLedger[`pain::${id}::${painEventKey(event)}`] = mutationAt;
+          nextDeletionLedger[`pain::${id}::${painEventKey(event)}::${mutationAt}`] = mutationAt;
         }
         if (Object.keys(painDeletions).length > 0) nextDeletedPainEvents[id] = painDeletions;
       }
@@ -308,7 +308,7 @@ export function applyExerciseFeedbackToTodayState(
     const key = painEventKey(event);
     if (!nextKeys.has(key)) {
       exercisePainDeletions[key] = mutationAt;
-      deletionLedger[`pain::${exId}::${key}`] = mutationAt;
+      deletionLedger[`pain::${exId}::${key}::${mutationAt}`] = mutationAt;
     }
   }
 
@@ -326,7 +326,7 @@ export function applyExerciseFeedbackToTodayState(
   if (!sanitizedWithoutTimestamp) {
     delete nextMap[exId];
     deletedExerciseFeedback[exId] = mutationAt;
-    deletionLedger[`feedback::${exId}`] = mutationAt;
+    deletionLedger[`feedback::${exId}::${mutationAt}`] = mutationAt;
   } else {
     const comparableFeedback = (value: ExerciseExecutionFeedback) =>
       JSON.stringify({
@@ -1001,33 +1001,41 @@ function expandTodayStateDeletionLedger(
   const exerciseFeedback: Record<string, string> = {};
   const painEvents: Record<string, Record<string, string>> = {};
   const exerciseStatuses: Record<string, string> = {};
+  const keepLatest = (target: Record<string, string>, key: string, value: string) => {
+    if (!target[key] || timestampMs(value) > timestampMs(target[key])) target[key] = value;
+  };
+
   for (const [key, deletedAt] of Object.entries(ledger)) {
     if (key.startsWith('status::')) {
       const rest = key.slice('status::'.length);
       const separator = rest.lastIndexOf('::');
-      if (separator > 0) {
-        const exerciseId = rest.slice(0, separator);
-        const existing = exerciseStatuses[exerciseId];
-        if (!existing || timestampMs(deletedAt) > timestampMs(existing)) exerciseStatuses[exerciseId] = deletedAt;
-      }
+      if (separator > 0) keepLatest(exerciseStatuses, rest.slice(0, separator), deletedAt);
     } else if (key.startsWith('set::')) {
       const rest = key.slice('set::'.length);
-      const separator = rest.lastIndexOf('::');
-      if (separator > 0) {
-        const exerciseId = rest.slice(0, separator);
-        const setNumber = rest.slice(separator + 2);
-        exerciseSets[exerciseId] = { ...(exerciseSets[exerciseId] || {}), [setNumber]: deletedAt };
+      const timestampSeparator = rest.lastIndexOf('::');
+      const identity = timestampSeparator > 0 ? rest.slice(0, timestampSeparator) : '';
+      const setSeparator = identity.lastIndexOf('::');
+      if (setSeparator > 0) {
+        const exerciseId = identity.slice(0, setSeparator);
+        const setNumber = identity.slice(setSeparator + 2);
+        exerciseSets[exerciseId] = { ...(exerciseSets[exerciseId] || {}) };
+        keepLatest(exerciseSets[exerciseId], setNumber, deletedAt);
       }
     } else if (key.startsWith('feedback::')) {
-      const exerciseId = key.slice('feedback::'.length);
-      if (exerciseId) exerciseFeedback[exerciseId] = deletedAt;
+      const rest = key.slice('feedback::'.length);
+      const timestampSeparator = rest.lastIndexOf('::');
+      if (timestampSeparator > 0) {
+        keepLatest(exerciseFeedback, rest.slice(0, timestampSeparator), deletedAt);
+      }
     } else if (key.startsWith('pain::')) {
       const rest = key.slice('pain::'.length);
-      const separator = rest.indexOf('::');
-      if (separator > 0) {
-        const exerciseId = rest.slice(0, separator);
-        const eventKey = rest.slice(separator + 2);
-        painEvents[exerciseId] = { ...(painEvents[exerciseId] || {}), [eventKey]: deletedAt };
+      const eventSeparator = rest.indexOf('::');
+      const timestampSeparator = rest.lastIndexOf('::');
+      if (eventSeparator > 0 && timestampSeparator > eventSeparator) {
+        const exerciseId = rest.slice(0, eventSeparator);
+        const eventKey = rest.slice(eventSeparator + 2, timestampSeparator);
+        painEvents[exerciseId] = { ...(painEvents[exerciseId] || {}) };
+        keepLatest(painEvents[exerciseId], eventKey, deletedAt);
       }
     }
   }
@@ -1561,7 +1569,7 @@ export function applyExerciseSetsToTodayState(
   for (const previous of previousSets) {
     if (!nextByNumber.has(previous.setNumber)) {
       exerciseDeletions[String(previous.setNumber)] = nowIso;
-      deletionLedger[`set::${exerciseId}::${previous.setNumber}`] = nowIso;
+      deletionLedger[`set::${exerciseId}::${previous.setNumber}::${nowIso}`] = nowIso;
     }
   }
 
