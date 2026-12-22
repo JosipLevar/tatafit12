@@ -316,6 +316,8 @@ describe('P1.8 TodayState deletion integrity', () => {
         updatedAt: '2026-12-22T10:00:00.000Z',
       }],
     });
+    assert.equal(reassembled?.exerciseFeedback?.squat?.painEvents?.[0]?.updatedAt, undefined);
+    assert.equal(reassembled?.exerciseSets?.squat?.[0]?.updatedAt, undefined);
     const merged = mergeTodayStatesSafely(root, reassembled, DATE);
     assert.equal(merged.exerciseFeedback?.squat?.painEvents?.length || 0, 0);
     assert.equal(merged.exerciseSets?.squat?.length || 0, 0);
