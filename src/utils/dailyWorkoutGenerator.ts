@@ -234,7 +234,7 @@ export function getAdaptiveDailyPlan(
 
   if (bestType === 'recovery_choice') {
     selectedTemplate = RECOVERY_CHOICE_TEMPLATE;
-  } else if (bestType === 'benchmark') {
+  } else if (!equipmentFallback && bestType === 'benchmark') {
     selectedTemplate = BENCHMARK_WORKOUT_TEMPLATE;
   } else if (bestType === 'back_bulletproof') {
     selectedTemplate =
@@ -271,7 +271,7 @@ export function getAdaptiveDailyPlan(
   let description = equipmentFallback
     ? 'Trening nije moguće sigurno sastaviti s trenutačno dostupnom opremom. Odabrana je opcija oporavka bez gubitka mjesta u redu treninga.'
     : equipmentSafeTemplate.description;
-  if (bestType === 'recovery_choice' && effectiveLevel === 'red') {
+  if (!equipmentFallback && bestType === 'recovery_choice' && effectiveLevel === 'red') {
     description = isHealthProfile
       ? 'Niska spremnost danas — prioritet je smirivanje umora i živčanog sustava. Izaberi laganu mobilnost ili Dan odmora (+25 XP) bez ikakvog gubitka prioriteta u redu.'
       : 'Niska spremnost danas — prioritet je oporavak od iscrpljenosti. Izaberi laganu šetnju, mobilnost ili Dan odmora (+25 XP).';
@@ -281,7 +281,7 @@ export function getAdaptiveDailyPlan(
         ? `Prošlo je ${benchmarkStatus.daysSince} dana od zadnjeg testiranja.`
         : 'Vrijeme je za polazno mjerenje tvoje bazne snage i izdržljivosti.';
     description = `Zelena zona aktivirana — Automatski Mjesečni Benchmark Test! ${sinceLabel} Testiraš 4 usko definirane discipline (Wall Sit, Prednji Plank, Max Sklekovi i Prone W-Hold) s najmanje 3 min odmora između maksimalnih testova. Donosi do 120 XP proporcionalno valjanim testovima (XP Engine Lite).`;
-  } else if (effectiveLevel === 'yellow' || readiness?.isVolumeReduced) {
+  } else if (!equipmentFallback && (effectiveLevel === 'yellow' || readiness?.isVolumeReduced)) {
     description = `${recommendation.explanationHr} ${equipmentSafeTemplate.description}`;
   }
 
