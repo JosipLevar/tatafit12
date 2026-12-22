@@ -649,7 +649,9 @@ export function reassembleTodayStateFromSubcollections(
   for (const raw of subcollections.painEvents) {
     const exerciseId = typeof raw.exerciseId === 'string' ? raw.exerciseId.trim() : '';
     if (!exerciseId) continue;
-    const updatedMs = extractComparableTimestampMs(raw.recordUpdatedAt ?? raw.createdAt ?? raw.updatedAt);
+    // Server-managed createdAt/updatedAt are not mutation versions: a stale offline write
+    // must not appear newer than an immutable deletion marker merely because it re-uploaded.
+    const updatedMs = extractComparableTimestampMs(raw.recordUpdatedAt);
     const cleanEv = sanitizeExercisePainEvent({
       ...raw,
       ...(updatedMs !== null ? { updatedAt: new Date(updatedMs).toISOString() } : {}),
