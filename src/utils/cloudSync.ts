@@ -31,7 +31,6 @@ import {
 } from '../data/exerciseCatalog';
 import {
   clearPendingWorkoutLogDeletion,
-  loadPendingWorkoutLogDeletions,
   TodayState,
 } from './storage';
 import { getZagrebDateString } from './dateUtils';
