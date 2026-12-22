@@ -1473,6 +1473,50 @@ function mergeDeletionLedgerEntries(
   return merged;
 }
 
+export function mergeTodayStateForCloudWrite(
+  localToday: TodayState,
+  remoteRootToday: Partial<TodayState> | null | undefined,
+  remoteSubcollections: {
+    sets: Array<Record<string, unknown>>;
+    feedback: Array<Record<string, unknown>>;
+    painEvents: Array<Record<string, unknown>>;
+  } | null,
+  cloudDeletionLedger: Record<string, string>
+): TodayState {
+  const localWithLedger: TodayState = {
+    ...localToday,
+    deletionLedger: mergeDeletionLedgerEntries(localToday.deletionLedger, cloudDeletionLedger),
+  };
+  if (
+    !remoteRootToday ||
+    remoteRootToday.dateKey !== localToday.dateKey ||
+    !remoteSubcollections
+  ) {
+    return localWithLedger;
+  }
+
+  const reassembledRemote = reassembleTodayStateFromSubcollections(
+    remoteRootToday,
+    remoteSubcollections
+  );
+  if (!reassembledRemote) return localWithLedger;
+
+  const remoteWithLedger: Partial<TodayState> = {
+    ...reassembledRemote,
+    deletionLedger: mergeDeletionLedgerEntries(
+      reassembledRemote.deletionLedger,
+      cloudDeletionLedger
+    ),
+  };
+  const preferRemote = preferRemoteSyncState(localWithLedger, remoteWithLedger, false);
+  return mergeTodayStatesSafely(
+    localWithLedger,
+    remoteWithLedger,
+    localToday.dateKey,
+    preferRemote
+  );
+}
+
 async function loadTodayStateDeletionLedger(
   uid: string,
   dateKey: string
