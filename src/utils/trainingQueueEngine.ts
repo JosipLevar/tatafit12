@@ -643,7 +643,7 @@ export function adaptWorkoutForOwnedEquipment(
 
 function getWorkoutCategories(workout: DailyWorkout, ownedEquipment: EquipmentId[]): BalanceCategory[] {
   const cats = new Set<BalanceCategory>();
-  for (const ex of workout.exercises) {
+  for (const ex of collectWorkoutExerciseVariants(workout)) {
     if (!isExerciseCompatibleWithEquipment(ex, ownedEquipment)) continue;
     const meta = getExerciseMetadata(ex);
     cats.add(meta.primaryCategory);

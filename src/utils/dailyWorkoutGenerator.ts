@@ -2,6 +2,7 @@ import {
   AdaptiveRecommendation,
   DailyReadiness,
   DailyWorkout,
+  ExerciseItem,
   ReadinessLevel,
   TataWorkoutMode,
   UserProgression,
@@ -46,6 +47,44 @@ export interface BenchmarkScheduleStatus {
 }
 
 const BENCHMARK_INTERVAL_DAYS = 28; // cca jednom mjesečno
+
+/**
+ * Equipment-free rest-day fallback. It keeps the rest-day logging action but never
+ * exposes walking or floor-mobility exercises that may require unavailable equipment.
+ */
+export function getEquipmentFreeRestDayWorkout(dateKey: string): DailyWorkout {
+  const restDayExercise: ExerciseItem = RECOVERY_CHOICE_TEMPLATE.exercises.find(
+    exercise => exercise.id === 'rec_rest_day_log'
+  ) || {
+    id: 'rec_rest_day_log',
+    name: 'Potpuni mirni odmor',
+    croatianName: 'Evidentiraj dan odmora',
+    sets: 1,
+    reps: 'Dan odmora',
+    description: 'Evidentiraj dan odmora. Red treninga ostaje sačuvan.',
+    backFriendlyTip: 'Odmor je valjana odluka kada nema sigurne izvedive aktivnosti.',
+    targetMuscles: ['Regeneracija'],
+  };
+  return {
+    ...RECOVERY_CHOICE_TEMPLATE,
+    id: `equipment_free_rest_${dateKey}`,
+    dateKey,
+    title: 'Dan odmora – bez potrebne opreme',
+    tagline: 'Nema sigurne izvedive aktivnosti s trenutačnom opremom',
+    durationMin: 0,
+    exercises: [restDayExercise],
+    sections: undefined,
+    microExercises: [],
+    description: 'Nijedna aktivna varijanta treninga nije potpuno izvediva s trenutačno dostupnom opremom. Evidentiraj dan odmora; red treninga ostaje sačuvan.',
+    dadTip: 'Odmor je bolji izbor od prikazivanja vježbe koju ne možeš sigurno izvesti.',
+    equipmentAdaptation: {
+      isFeasible: true,
+      unresolvedExerciseIds: [],
+      unresolvedExerciseNames: [],
+    },
+  };
+}
+
 
 function diffDaysBetweenDates(laterDateStr: string, earlierDateStr: string): number {
   const [y1, m1, d1] = laterDateStr.split('-').map(Number);
@@ -216,6 +255,9 @@ export function getAdaptiveDailyPlan(
     bestType = 'recovery_choice';
     selectedTemplate = RECOVERY_CHOICE_TEMPLATE;
     equipmentSafeTemplate = adaptWorkoutForOwnedEquipment(selectedTemplate, ownedEquipment, benchmarkScale);
+    if (equipmentSafeTemplate.equipmentAdaptation?.isFeasible === false) {
+      equipmentSafeTemplate = getEquipmentFreeRestDayWorkout(dateStr);
+    }
     finalRecommendation = {
       ...recommendation,
       recommendedWorkoutType: 'recovery_choice',

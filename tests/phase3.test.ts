@@ -36,7 +36,7 @@ import {
   evaluateExerciseProgression,
   extractVerifiedExerciseExposures,
 } from '../src/utils/exerciseProgression';
-import { getAdaptiveDailyPlan } from '../src/utils/dailyWorkoutGenerator';
+import { getAdaptiveDailyPlan, getEquipmentFreeRestDayWorkout } from '../src/utils/dailyWorkoutGenerator';
 import { filterCompatibleExerciseReplacements } from '../src/utils/workoutExecution';
 import { sanitizeWorkoutLogForFirestore } from '../src/utils/workoutLogSanitizer';
 import type { DailyWorkout, EquipmentId, ExerciseItem, WorkoutLog } from '../src/types/workout';
@@ -694,6 +694,13 @@ describe('Phase 3 — 9 & 10: Equipment Compatibility & Strict band_anchor Enfor
       assert.ok((adapted.sections || []).every(section => section.exercises.every(ex => isExerciseCompatibleWithEquipment(ex, []))));
       assert.ok((adapted.microExercises || []).every(ex => isExerciseCompatibleWithEquipment(ex, [])));
     }
+  });
+
+  it('provides an equipment-free rest-day fallback that remains feasible with an empty inventory', () => {
+    const rest = getEquipmentFreeRestDayWorkout('2026-12-22');
+    assert.equal(rest.type, 'recovery_choice');
+    assert.deepEqual(rest.exercises.map(ex => ex.id), ['rec_rest_day_log']);
+    assert.equal(checkWorkoutEquipmentFeasibility(rest, []).isEquipmentFeasible, true);
   });
 
   it('drops stale manual replacements after equipment is removed', () => {

@@ -58,10 +58,10 @@ import {
   PushupRegressionCalibration
 } from './types/workout';
 import { AdaptiveQueueCard } from './components/AdaptiveQueueCard';
-import { getWorkoutDatabase, RECOVERY_CHOICE_TEMPLATE } from './data/workouts';
+import { getWorkoutDatabase } from './data/workouts';
 import { isExerciseCompatibleWithEquipment, normalizeUserEquipmentInventory } from './data/exerciseCatalog';
 import { getZagrebDateString, getZagrebYesterdayDateString } from './utils/dateUtils';
-import { generateDailyWorkout, getAdaptiveDailyPlan } from './utils/dailyWorkoutGenerator';
+import { generateDailyWorkout, getAdaptiveDailyPlan, getEquipmentFreeRestDayWorkout } from './utils/dailyWorkoutGenerator';
 import { adaptWorkoutForOwnedEquipment, checkWorkoutEquipmentFeasibility } from './utils/trainingQueueEngine';
 import { applyTransparentProgressionToWorkout } from './utils/exerciseProgression';
 import {
@@ -811,7 +811,7 @@ function TataFitDashboard({
         activeBenchmarkScaling
       );
       const safeAdapted = adapted.equipmentAdaptation?.isFeasible === false
-        ? adaptWorkoutForOwnedEquipment(RECOVERY_CHOICE_TEMPLATE, ownedEquipment, activeBenchmarkScaling)
+        ? getEquipmentFreeRestDayWorkout(currentDateStr)
         : adapted;
       const priorLogs = workoutLogs.filter(l => l.dateKey < currentDateStr);
       const { workout: progressed } = applyTransparentProgressionToWorkout(
@@ -860,12 +860,12 @@ function TataFitDashboard({
       };
       return checkWorkoutEquipmentFeasibility(updatedWorkout, ownedEquipment).isEquipmentFeasible
         ? updatedWorkout
-        : RECOVERY_CHOICE_TEMPLATE;
+        : getEquipmentFreeRestDayWorkout(currentDateStr);
     }
 
     return checkWorkoutEquipmentFeasibility(baseWorkout, ownedEquipment).isEquipmentFeasible
       ? baseWorkout
-      : RECOVERY_CHOICE_TEMPLATE;
+      : getEquipmentFreeRestDayWorkout(currentDateStr);
   };
 
   const handleManualSwapExercise = (original: ExerciseItem, replacement: ExerciseItem) => {
