@@ -1189,38 +1189,47 @@ export async function saveProfileToCloud(
 
     // Step 2: Write-first upsert of normalized subcollection documents
     const upsertOps: Array<{ ref: ReturnType<typeof doc>; payload: Record<string, unknown> }> = [
-      ...bundle.sets.map(item => {
+      ...bundle.sets.flatMap(item => {
         const prev = existingSetMap.get(item.docId);
-        return {
+        if (!shouldWriteTodayStateRecord(item.data as unknown as Record<string, unknown>, prev, 'recordUpdatedAt')) {
+          return [];
+        }
+        return [{
           ref: doc(db, 'users', user.uid, 'todaySets', item.docId),
           payload: {
             ...item.data,
             createdAt: prev?.createdAt ?? serverTimestamp(),
             updatedAt: serverTimestamp(),
           },
-        };
+        }];
       }),
-      ...bundle.feedback.map(item => {
+      ...bundle.feedback.flatMap(item => {
         const prev = existingFeedbackMap.get(item.docId);
-        return {
+        if (!shouldWriteTodayStateRecord(item.data as unknown as Record<string, unknown>, prev, 'feedbackUpdatedAt')) {
+          return [];
+        }
+        return [{
           ref: doc(db, 'users', user.uid, 'todayExerciseFeedback', item.docId),
           payload: {
             ...item.data,
             createdAt: prev?.createdAt ?? serverTimestamp(),
             updatedAt: serverTimestamp(),
           },
-        };
+        }];
       }),
-      ...bundle.painEvents.map(item => {
+      ...bundle.painEvents.flatMap(item => {
         const prev = existingPainMap.get(item.docId);
-        return {
+        if (!shouldWriteTodayStateRecord(item.data as unknown as Record<string, unknown>, prev, 'recordUpdatedAt')) {
+          return [];
+        }
+        return [{
           ref: doc(db, 'users', user.uid, 'todayPainEvents', item.docId),
           payload: {
             ...item.data,
             createdAt: prev?.createdAt ?? serverTimestamp(),
             updatedAt: serverTimestamp(),
           },
-        };
+        }];
       }),
     ];
     await commitUpsertOpsInBatches(upsertOps);
