@@ -1,6 +1,11 @@
 {
   "firestore": [
     {
+      "database": "(default)",
+      "rules": "firestore.rules",
+      "indexes": "firestore.indexes.json"
+    },
+    {
       "database": "ai-studio-tatafit-e1f312a9-a235-4224-b2bc-edf3b8ba6b55",
       "rules": "firestore.rules",
       "indexes": "firestore.indexes.json"
