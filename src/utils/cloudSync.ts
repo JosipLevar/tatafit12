@@ -1269,7 +1269,7 @@ export async function saveProfileToCloud(
             createdAt: prev?.createdAt ?? serverTimestamp(),
             updatedAt: serverTimestamp(),
           },
-          versionField: 'recordUpdatedAt',
+          versionField: 'recordUpdatedAt' as const,
         }];
       }),
       ...bundle.feedback.flatMap(item => {
@@ -1284,7 +1284,7 @@ export async function saveProfileToCloud(
             createdAt: prev?.createdAt ?? serverTimestamp(),
             updatedAt: serverTimestamp(),
           },
-          versionField: 'feedbackUpdatedAt',
+          versionField: 'feedbackUpdatedAt' as const,
         }];
       }),
       ...bundle.painEvents.flatMap(item => {
@@ -1299,7 +1299,7 @@ export async function saveProfileToCloud(
             createdAt: prev?.createdAt ?? serverTimestamp(),
             updatedAt: serverTimestamp(),
           },
-          versionField: 'recordUpdatedAt',
+          versionField: 'recordUpdatedAt' as const,
         }];
       }),
     ];
