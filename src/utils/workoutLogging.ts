@@ -206,6 +206,9 @@ export function scopeTodayStateToWorkout(
   };
 
   if (isDifferentWorkout) {
+    // A date-wide reset marker also invalidates stale child documents from a previously
+    // selected destination workout, not only the session currently visible on this device.
+    nextDeletionLedger[`reset::${mutationAt}`] = mutationAt;
     // Switching the active workout explicitly discards the previous workout's live execution
     // state. Record durable deletions before clearing it; otherwise switching back on the same
     // date can rehydrate stale sets/feedback from the old session subcollections.
