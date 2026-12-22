@@ -343,7 +343,7 @@ export interface ExercisePainEvent {
   note?: string;
 }
 
-export type TodayStateDeletionKind = 'set' | 'feedback' | 'pain_event';
+export type TodayStateDeletionKind = 'set' | 'feedback' | 'pain_event' | 'exercise_status';
 
 export interface TodayStateDeletionTombstone {
   kind: TodayStateDeletionKind;
