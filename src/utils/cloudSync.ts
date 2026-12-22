@@ -1060,7 +1060,7 @@ async function fetchAllTodayStateDeletionTombstones(
       !/^\d{4}-\d{2}-\d{2}$/.test(data.dateKey) ||
       typeof data.sessionKey !== 'string' ||
       (data.workoutId !== null && typeof data.workoutId !== 'string') ||
-      (data.kind !== 'set' && data.kind !== 'feedback' && data.kind !== 'pain_event') ||
+      (data.kind !== 'set' && data.kind !== 'feedback' && data.kind !== 'pain_event' && data.kind !== 'exercise_status') ||
       typeof data.exerciseId !== 'string' ||
       data.exerciseId.length < 1 ||
       data.exerciseId.length > 120 ||
