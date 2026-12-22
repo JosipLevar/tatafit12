@@ -100,7 +100,12 @@ export const ProfileSelectScreen: React.FC<ProfileSelectScreenProps> = ({
           'Preglednik je blokirao skočni prozor za Google prijavu. Dopusti pop-up i pokušaj ponovno.'
         );
       } else {
-        setErrorMsg('Nije uspjela Google prijava. Provjeri internetsku vezu i pokušaj ponovno.');
+        console.error('Google sign-in failed:', { code, message: err?.message, error: err });
+        setErrorMsg(
+          code
+            ? `Google prijava nije uspjela (\${code}). Provjeri Firebase Authentication postavke i dopuštenu domenu aplikacije.`
+            : 'Google prijava nije uspjela. Provjeri konzolu preglednika za detalje.'
+        );
       }
     } finally {
       setGoogleLoading(false);
