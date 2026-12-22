@@ -970,9 +970,7 @@ function mergeExerciseSetsMaps(
   localSetsRaw: Record<string, PerformedSetRecord[]> | undefined,
   remoteSetsRaw: Record<string, PerformedSetRecord[]> | undefined,
   preferRemoteOnConflict: boolean,
-  deletedSets: Record<string, Record<string, string>>,
-  localUpdatedAt?: string,
-  remoteUpdatedAt?: string
+  deletedSets: Record<string, Record<string, string>>
 ): Record<string, PerformedSetRecord[]> {
   const localSets = sanitizeExerciseSetsMap(localSetsRaw);
   const remoteSets = sanitizeExerciseSetsMap(remoteSetsRaw);
@@ -1023,9 +1021,7 @@ function mergeExerciseFeedbackMaps(
   remoteFbRaw: Record<string, ExerciseExecutionFeedback> | undefined,
   preferRemoteOnConflict: boolean,
   deletedFeedback: Record<string, string>,
-  deletedPainEvents: Record<string, Record<string, string>>,
-  localUpdatedAt?: string,
-  remoteUpdatedAt?: string
+  deletedPainEvents: Record<string, Record<string, string>>
 ): Record<string, ExerciseExecutionFeedback> {
   const localFb = sanitizeExerciseFeedbackMap(localFbRaw);
   const remoteFb = sanitizeExerciseFeedbackMap(remoteFbRaw);
@@ -1278,18 +1274,14 @@ export function mergeTodayStatesSafely(
     localToday.exerciseSets,
     remoteToday.exerciseSets,
     preferRemoteOnConflict,
-    mergedDeletedExerciseSets,
-    localToday.updatedAt,
-    remoteToday.updatedAt
+    mergedDeletedExerciseSets
   );
   const mergedFeedback = mergeExerciseFeedbackMaps(
     localToday.exerciseFeedback,
     remoteToday.exerciseFeedback,
     preferRemoteOnConflict,
     mergedDeletedExerciseFeedback,
-    mergedDeletedPainEvents,
-    localToday.updatedAt,
-    remoteToday.updatedAt
+    mergedDeletedPainEvents
   );
   const mergedStartedAt = pickEarlierSessionStartedAt(
     localToday.sessionStartedAt,
