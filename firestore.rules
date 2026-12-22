@@ -690,6 +690,8 @@ service cloud.firestore {
           'deletionLedger',
           'deletedExerciseSets',
           'deletedExerciseFeedback',
+          'exerciseReplacementVersions',
+          'deletedExerciseReplacements',
           'deletedPainEvents'
         ])
         && ts.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
@@ -704,6 +706,8 @@ service cloud.firestore {
         && (!('deletionLedger' in ts) || (ts.deletionLedger is map && ts.deletionLedger.keys().size() <= 1000))
         && (!('deletedExerciseSets' in ts) || (ts.deletedExerciseSets is map && ts.deletedExerciseSets.keys().size() <= 60))
         && (!('deletedExerciseFeedback' in ts) || (ts.deletedExerciseFeedback is map && ts.deletedExerciseFeedback.keys().size() <= 60))
+        && (!('exerciseReplacementVersions' in ts) || (ts.exerciseReplacementVersions is map && ts.exerciseReplacementVersions.keys().size() <= 30))
+        && (!('deletedExerciseReplacements' in ts) || (ts.deletedExerciseReplacements is map && ts.deletedExerciseReplacements.keys().size() <= 30))
         && (!('deletedPainEvents' in ts) || (ts.deletedPainEvents is map && ts.deletedPainEvents.keys().size() <= 60))
         && (!('sessionStartedAt' in ts) || ts.sessionStartedAt == null || ts.sessionStartedAt.matches('^.{10,40}$'))
         && (!('customWorkoutSwap' in ts) || ts.customWorkoutSwap == null || ts.customWorkoutSwap.matches('^.{0,40}$'))
