@@ -1543,6 +1543,12 @@ export async function syncAllWithCloud(
     return { progression: localProgression, workoutLogs: localLogs, todayState: localToday };
   }
 
+  // Never proceed with a partial deletion-ledger read: doing so could resurrect a locally cached log.
+  const deletionTombstones = await fetchAllWorkoutLogDeletionTombstones(user.uid);
+  const deletedIdentityKeys = new Set(deletionTombstones.map(item => item.identityKey));
+  const deletedDocIds = new Set(deletionTombstones.map(item => item.id));
+  const protectedLocalLogs = filterWorkoutLogsByDeletionTombstones(localLogs, deletionTombstones);
+
   const profilePath = `users/${user.uid}`;
   const logsPath = `users/${user.uid}/workoutLogs`;
   const userRef = doc(db, 'users', user.uid);
@@ -1584,14 +1590,23 @@ export async function syncAllWithCloud(
 
   try {
     const rawCloudLogSnaps = await fetchAllUserWorkoutLogParentSnaps(user.uid);
+    const activeRawCloudLogSnaps = rawCloudLogSnaps.filter(snap => {
+      if (deletedDocIds.has(snap.id)) return false;
+      const identity = getCanonicalWorkoutLogIdentity({
+        dateKey: typeof snap.data.dateKey === 'string' ? snap.data.dateKey : '',
+        workoutId: typeof snap.data.workoutId === 'string' ? snap.data.workoutId : '',
+        sessionId: typeof snap.data.sessionId === 'string' ? snap.data.sessionId : undefined,
+      });
+      return !deletedIdentityKeys.has(identity);
+    });
 
     // Benchmark 2.0: Safe, idempotent, resumable migration of previous-format sessionId docs
     // (`${dateKey}__${cleanWorkout}__${sessionId}`) -> canonical (`${dateKey}__sid__${sessionId}`).
     // Never deletes an old doc unless the new canonical doc is verified complete (`detailsStatus: 'complete'`).
     const migrationReport = await migratePreviousSessionWorkoutLogsWithAdapter({
       ownerId: user.uid,
-      allLogSnapshots: rawCloudLogSnaps,
-      localLogs,
+      allLogSnapshots: activeRawCloudLogSnaps,
+      localLogs: protectedLocalLogs,
       adapter: {
         getParentDoc: async docId => {
           const snap = await getDoc(doc(db, 'users', user.uid, 'workoutLogs', docId));
@@ -1636,7 +1651,7 @@ export async function syncAllWithCloud(
 
   const merged = mergeCloudAndLocalData(
     localProgression,
-    localLogs,
+    protectedLocalLogs,
     localToday,
     cloudProgression,
     cloudLogs,
@@ -1674,7 +1689,7 @@ export async function syncAllWithCloud(
 
   // Phase 5.1.3.1: Safe recovery of cloud logs stuck in `detailsStatus: 'writing'`.
   // Uses ONLY verified complete local logs; defers without destructive ops if none exists.
-  const recoveryPlan = planWritingLogRecoveries(localLogs, incompleteWritingLogs);
+  const recoveryPlan = planWritingLogRecoveries(protectedLocalLogs, incompleteWritingLogs);
   for (const deferred of recoveryPlan.deferred) {
     console.warn(
       `Recovery deferred for incomplete WorkoutLog "${deferred.docId}" (${deferred.logKey}): ${deferred.reason}`
