@@ -350,6 +350,7 @@ function TataFitDashboard({
     : activeRoute.name === 'more' || activeRoute.name.startsWith('more-') ? 'more'
     : 'daily';
   const handleTabChange = (tab: NavTab) => {
+    if (tab === activeTab) return;
     const route: AppRoute = tab === 'daily'
       ? { name: 'today' }
       : tab === 'history'
@@ -2348,6 +2349,8 @@ function TataFitDashboard({
         {(activeTab === 'history' || activeTab === 'progress' || activeTab === 'more') && (
           <ProgressionStats
             view={activeTab === 'history' ? 'diary' : activeTab === 'progress' ? 'progress' : 'more'}
+            selectedDateKey={activeRoute.name === 'diary' ? activeRoute.date || currentDateStr : currentDateStr}
+            onSelectedDateChange={dateKey => navigateToAppRoute({ name: 'diary', date: dateKey })}
             progression={progression}
             logs={workoutLogs}
             todayReadinessLevel={todayReadiness?.level}
