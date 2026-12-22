@@ -1068,6 +1068,22 @@ export function mergeCloudAndLocalData(
 // Cloud Persistence Operations (Architecture 3B)
 // ============================================================================
 
+function shouldWriteTodayStateRecord(
+  incoming: Record<string, unknown>,
+  existing: Record<string, unknown> | undefined,
+  versionField: 'recordUpdatedAt' | 'feedbackUpdatedAt'
+): boolean {
+  if (!existing) return true;
+  const incomingMs = extractComparableTimestampMs(incoming[versionField]);
+  const existingMs = extractComparableTimestampMs(existing[versionField]);
+
+  // A stale or legacy unversioned write must never replace a record that already has
+  // a mutation version. If neither side has one, preserve the existing cloud record.
+  if (existingMs !== null && (incomingMs === null || incomingMs < existingMs)) return false;
+  if (existingMs === null && incomingMs === null) return false;
+  return true;
+}
+
 export async function saveProfileToCloud(
   user: User,
   progression: UserProgression,
