@@ -1450,6 +1450,14 @@ export async function saveProfileToCloud(
       conditionalDeleteOps.push({
         ref: doc(db, 'users', user.uid, 'todayPainEvents', id),
         shouldDelete: current => {
+          // Pain-event content can change while its index-based document ID stays the same.
+          // Re-check identity inside the transaction so a concurrent different event is never deleted.
+          if (
+            current.exerciseId !== exerciseId ||
+            todayPainEventDeletionKey(current) !== eventKey
+          ) {
+            return false;
+          }
           const currentVersionMs = extractComparableTimestampMs(current.recordUpdatedAt) ?? 0;
           if (incomingVersionMs !== undefined && currentVersionMs <= incomingVersionMs) return true;
           return deletedAtMs !== null && currentVersionMs <= deletedAtMs;
