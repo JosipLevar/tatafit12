@@ -672,6 +672,7 @@ service cloud.firestore {
           'warmupCompleted',
           'updatedAt',
           'exerciseStatusVersions',
+          'deletionLedger',
           'deletedExerciseSets',
           'deletedExerciseFeedback',
           'deletedPainEvents'
@@ -685,6 +686,7 @@ service cloud.firestore {
         && ts.get('exerciseSets', {}).keys().size() <= 60
         && ts.get('exerciseFeedback', {}).keys().size() <= 60
         && ts.get('exerciseStatusVersions', {}).keys().size() <= 60
+        && ts.get('deletionLedger', {}).keys().size() <= 300
         && ts.get('deletedExerciseSets', {}).keys().size() <= 60
         && ts.get('deletedExerciseFeedback', {}).keys().size() <= 60
         && ts.get('deletedPainEvents', {}).keys().size() <= 60
@@ -714,6 +716,16 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function hasMonotonicTodayStateDeletionLedger(incomingToday, existingToday) {
+      let incomingLedger = incomingToday.get('deletionLedger', {});
+      let existingLedger = existingToday.get('deletionLedger', {});
+      return incomingLedger is map
+        && existingLedger is map
+        && incomingLedger.keys().hasAll(existingLedger.keys())
+        && incomingLedger.diff(existingLedger).removedKeys().size() == 0
+        && incomingLedger.diff(existingLedger).changedKeys().size() == 0;
+    }
+
     function isValidUserProfileUpdate(inc, ex) {
       return inc.keys().hasOnly([
           'ownerId',
@@ -732,6 +744,7 @@ service cloud.firestore {
         && (inc.progression == ex.progression || isValidProgression(inc.progression))
         && isValidPushupCalibrationOnUpdate(inc.progression, ex.progression)
         && (inc.todayState == ex.todayState || isValidTodayState(inc.todayState))
+        && hasMonotonicTodayStateDeletionLedger(inc.todayState, ex.todayState)
         && (!('exerciseSets' in inc.todayState) || ('exerciseSets' in ex.todayState && inc.todayState.exerciseSets == ex.todayState.exerciseSets))
         && (!('exerciseFeedback' in inc.todayState) || ('exerciseFeedback' in ex.todayState && inc.todayState.exerciseFeedback == ex.todayState.exerciseFeedback));
     }
