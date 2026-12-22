@@ -1104,6 +1104,31 @@ function painEventKey(e: ExercisePainEvent): string {
   return `${e.location}|${e.side}|${e.intensity}|${e.onset}|${e.setNumber ?? ''}|${e.note ?? ''}`;
 }
 
+export function mergeExerciseStatusUpdatedAtMaps(
+  local: Record<string, { completed?: string; skipped?: string }> | undefined,
+  remote: Record<string, { completed?: string; skipped?: string }> | undefined
+): Record<string, { completed?: string; skipped?: string }> {
+  const localClean = sanitizeExerciseStatusUpdatedAtMap(local);
+  const remoteClean = sanitizeExerciseStatusUpdatedAtMap(remote);
+  const result: Record<string, { completed?: string; skipped?: string }> = { ...localClean };
+  for (const [exerciseId, remoteValue] of Object.entries(remoteClean)) {
+    const current = result[exerciseId] || {};
+    const completed =
+      !current.completed || (remoteValue.completed && remoteValue.completed > current.completed)
+        ? remoteValue.completed
+        : current.completed;
+    const skipped =
+      !current.skipped || (remoteValue.skipped && remoteValue.skipped > current.skipped)
+        ? remoteValue.skipped
+        : current.skipped;
+    result[exerciseId] = {
+      ...(completed ? { completed } : {}),
+      ...(skipped ? { skipped } : {}),
+    };
+  }
+  return result;
+}
+
 function mergeExerciseFeedbackMaps(
   localFbRaw: Record<string, ExerciseExecutionFeedback> | undefined,
   remoteFbRaw: Record<string, ExerciseExecutionFeedback> | undefined,
