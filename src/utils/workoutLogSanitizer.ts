@@ -279,6 +279,7 @@ export function sanitizePerformedSetRecord(raw: unknown): PerformedSetRecord | u
   const status = obj.status as SetStatus;
   const load = sanitizePerformedSetLoad(obj.load);
   const completedAt = parseIsoTimestampString(obj.completedAt);
+  const updatedAt = parseIsoTimestampString(obj.updatedAt);
 
   if (status === 'skipped') {
     return stripUndefinedDeep({
@@ -286,6 +287,7 @@ export function sanitizePerformedSetRecord(raw: unknown): PerformedSetRecord | u
       status,
       load,
       completedAt,
+      updatedAt,
     });
   }
 
@@ -321,6 +323,7 @@ export function sanitizePerformedSetRecord(raw: unknown): PerformedSetRecord | u
     rir,
     load,
     completedAt,
+    updatedAt,
   });
 }
 
@@ -385,6 +388,7 @@ export function sanitizeExercisePainEvent(raw: unknown): ExercisePainEvent | und
     typeof obj.note === 'string' && obj.note.trim().length > 0
       ? obj.note.trim().slice(0, MAX_PAIN_NOTE_LENGTH)
       : undefined;
+  const updatedAt = parseIsoTimestampString(obj.updatedAt);
 
   return stripUndefinedDeep({
     location: obj.location as BodyLocationId,
@@ -393,6 +397,7 @@ export function sanitizeExercisePainEvent(raw: unknown): ExercisePainEvent | und
     onset: obj.onset as PainOnset,
     setNumber,
     note,
+    updatedAt,
   });
 }
 
