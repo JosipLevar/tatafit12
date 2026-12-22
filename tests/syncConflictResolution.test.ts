@@ -19,6 +19,7 @@ import {
 import {
   mergeCloudAndLocalData,
   mergeTodayStateForCloudWrite,
+  shouldReplaceTodayPainEventSlot,
   sanitizeProgressionForFirestore,
   sanitizeTodayStateForFirestore,
 } from '../src/utils/cloudSync';
@@ -454,6 +455,35 @@ describe('P1.8 TodayState deletion integrity', () => {
     assert.equal(merged.workoutId, null);
     assert.equal(merged.exerciseSets?.squat?.length || 0, 0);
     assert.equal(merged.exerciseFeedback?.squat, undefined);
+  });
+
+  it('reuses an index-based pain-event slot only when its previous occupant has a deletion marker', () => {
+    const deletedAt = '2026-12-21T15:00:00.000Z';
+    const deletedEvent = {
+      exerciseId: 'squat',
+      location: 'knee',
+      side: 'left',
+      intensity: 3,
+      onset: 'before_exercise',
+      recordUpdatedAt: '2026-12-21T14:00:00.000Z',
+    };
+    const deletionMap = {
+      squat: {
+        'knee|left|3|before_exercise||': deletedAt,
+      },
+    };
+
+    // The surviving event shifts into this same index after the previous event is deleted.
+    assert.equal(shouldReplaceTodayPainEventSlot(deletedEvent, deletionMap), true);
+    assert.equal(shouldReplaceTodayPainEventSlot(deletedEvent, {}), false);
+    assert.equal(
+      shouldReplaceTodayPainEventSlot(
+        deletedEvent,
+        {},
+        '2026-12-21T15:00:00.000Z'
+      ),
+      true
+    );
   });
 
   it('preserves genuinely newer records created after a date-wide reset', () => {
