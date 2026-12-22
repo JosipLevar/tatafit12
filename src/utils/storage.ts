@@ -476,7 +476,7 @@ export interface TodayState {
   /** Pending element-level deletions retained locally until the cloud tombstone ledger is durable. */
   deletionTombstones?: TodayStateDeletionTombstone[];
   /** Per-exercise completion/skipped generation timestamps, used to distinguish re-adds from stale copies. */
-  statusGenerationIds?: Record<string, { completed?: string; skipped?: string }>;
+  statusUpdatedAt?: Record<string, { completed?: string; skipped?: string }>;
   /** Phase 5.1: Optional ISO timestamp when active workout execution started on this dateKey. */
   sessionStartedAt?: string | null;
   customWorkoutSwap?: WorkoutType | null;
@@ -580,7 +580,7 @@ export function loadTodayState(
           exerciseSets: sanitizeExerciseSetsMap(parsed.exerciseSets),
           exerciseFeedback: sanitizeExerciseFeedbackMap(parsed.exerciseFeedback),
           deletionTombstones: sanitizeTodayStateDeletionTombstones(parsed.deletionTombstones),
-          statusGenerationIds: sanitizeExerciseStatusGenerationIdsMap(parsed.statusGenerationIds),
+          statusUpdatedAt: sanitizeExerciseStatusUpdatedAtMap(parsed.statusUpdatedAt),
           sessionStartedAt,
           customWorkoutSwap: parsed.customWorkoutSwap || null,
           customAiWorkout: parsed.customAiWorkout || null,
