@@ -198,6 +198,21 @@ test('responsive navigation and screens stay within mobile and desktop viewports
         .filter(element => {
           const style = window.getComputedStyle(element);
           if (style.display === 'none' || style.visibility === 'hidden') return false;
+
+          // Horizontal scrolling controls (e.g. badge category chips) may intentionally
+          // contain off-screen children; only flag overflow escaping their scroll container.
+          let parent = element.parentElement;
+          while (parent && parent !== document.body) {
+            const parentStyle = window.getComputedStyle(parent);
+            if (
+              (parentStyle.overflowX === 'auto' || parentStyle.overflowX === 'scroll') &&
+              parent.scrollWidth > parent.clientWidth
+            ) {
+              return false;
+            }
+            parent = parent.parentElement;
+          }
+
           const rect = element.getBoundingClientRect();
           return rect.width > 0 && (rect.left < -1 || rect.right > viewportWidth + 1);
         })
