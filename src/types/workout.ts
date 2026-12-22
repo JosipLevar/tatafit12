@@ -328,6 +328,8 @@ export type PainOnset = 'before_exercise' | 'during_exercise' | 'after_exercise'
 export interface ExercisePainEvent {
   /** Stable generation identity used to prevent deleted pain events returning from another device. */
   eventId?: string;
+  /** Stable normalized child slot; preserves the same Firestore path when neighboring events are removed. */
+  eventIndex?: number;
   /** Legacy array position retained only until the first stable event ID is assigned. */
   legacyEventIndex?: number;
   location: BodyLocationId;
