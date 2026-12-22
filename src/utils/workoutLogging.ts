@@ -349,7 +349,7 @@ export function applyExerciseFeedbackToTodayState(
     } else {
       delete nextMap[exId];
       deletedExerciseFeedback[exId] = mutationAt;
-      deletionLedger[`feedback::${exId}`] = mutationAt;
+      deletionLedger[`feedback::${exId}::${mutationAt}`] = mutationAt;
     }
   }
 
