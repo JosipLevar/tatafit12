@@ -175,6 +175,8 @@ export const BadgesLocker: React.FC<BadgesLockerProps> = ({ badges, progression,
         {categories.map(cat => (
           <button
             key={cat.id}
+            type="button"
+            aria-pressed={categoryFilter === cat.id}
             onClick={() => setCategoryFilter(cat.id)}
             className={`px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-all ${
               categoryFilter === cat.id
