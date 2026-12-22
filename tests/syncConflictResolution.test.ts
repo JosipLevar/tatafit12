@@ -54,6 +54,37 @@ function makeProgression(updatedAt: string, overrides: Record<string, unknown> =
 }
 
 describe('P1.8 TodayState deletion integrity', () => {
+  it('applies an explicit same-workout reset even when execution state is otherwise empty', () => {
+    const workout = {
+      id: 'same_workout',
+      dateKey: DATE,
+      exercises: [],
+    } as unknown as DailyWorkout;
+    const today = {
+      ...makeToday('2026-12-21T15:00:00.000Z', 'same_workout'),
+      completedExerciseIds: [],
+      skippedExerciseIds: [],
+      exerciseReps: {},
+      exerciseSets: {},
+      exerciseFeedback: {},
+      warmupCompleted: true,
+      sessionStartedAt: '2026-12-21T14:30:00.000Z',
+    } as TodayState;
+
+    const { scopedState } = scopeTodayStateToWorkout(
+      today,
+      workout,
+      'standard',
+      false,
+      true
+    );
+
+    assert.notEqual(scopedState, today);
+    assert.equal(scopedState.warmupCompleted, false);
+    assert.equal(scopedState.sessionStartedAt, null);
+    assert.ok(Object.keys(scopedState.deletionLedger || {}).some(key => key.startsWith('reset::')));
+  });
+
   it('blocks stale child upserts when a matching deletion marker exists in the transaction ledger', () => {
     const ledger = {
       'set::squat::2': '2026-12-21T15:00:00.000Z',
@@ -360,6 +391,44 @@ describe('P1.8 TodayState deletion integrity', () => {
     );
 
     assert.equal(merged.exerciseSets?.squat?.length || 0, 0);
+  });
+
+  it('applies the local-date deletion ledger when the cloud root belongs to another date', () => {
+    const deletedAt = '2026-12-21T15:00:00.000Z';
+    const local = {
+      ...makeToday('2026-12-21T16:00:00.000Z', 'same_workout'),
+      exerciseSets: {
+        squat: [{
+          setNumber: 1,
+          status: 'completed' as const,
+          reps: 8,
+          updatedAt: '2026-12-21T14:00:00.000Z',
+        }],
+      },
+      deletionLedger: {
+        [`set::squat::1::${deletedAt}`]: deletedAt,
+      },
+    } as unknown as TodayState;
+    const previousDateCloud = {
+      ...makeToday('2026-12-20T20:00:00.000Z', 'yesterday_workout'),
+      dateKey: '2026-12-20',
+    } as unknown as TodayState;
+
+    const merged = mergeCloudAndLocalData(
+      getDefaultProgression('joza'),
+      [],
+      local,
+      null,
+      [],
+      previousDateCloud,
+      { asOfDateKey: DATE }
+    );
+
+    assert.equal(merged.todayState.exerciseSets?.squat?.length || 0, 0);
+    assert.equal(
+      merged.todayState.deletedExerciseSets?.squat?.['1'],
+      deletedAt
+    );
   });
 
   it('allows explicit exercise-status recreation after a newer deletion marker', () => {
