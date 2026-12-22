@@ -10,3 +10,7 @@ user-data-store.json
 user-data-store.json.tmp*
 *.local.json
 
+
+# Playwright browser-test output
+tests/e2e/test-results/
+tests/e2e/playwright-report/

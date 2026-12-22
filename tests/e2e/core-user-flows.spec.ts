@@ -1,0 +1,104 @@
+import { test, expect, type Page } from '@playwright/test';
+
+const TEST_PIN = '4826';
+const TEST_BOOTSTRAP = 'tatafit-playwright-bootstrap-only';
+
+async function signInWithDevelopmentPin(page: Page, initialSetup = false) {
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'TataFit' })).toBeVisible();
+
+  const pinAccess = page.getByRole('button', { name: 'Razvojni lokalni PIN pristup' });
+  const passwordInputs = page.locator('input[type="password"]');
+  await expect.poll(async () =>
+    (await passwordInputs.count()) > 0 || await pinAccess.isVisible()
+  ).toBe(true);
+
+  if (await passwordInputs.count() === 0) {
+    await pinAccess.click();
+  }
+
+  await expect.poll(async () => passwordInputs.count()).toBeGreaterThan(0);
+  const passwordCount = await passwordInputs.count();
+  expect([1, 3]).toContain(passwordCount);
+  if (passwordCount === 3) {
+    await passwordInputs.nth(0).fill(TEST_PIN);
+    await passwordInputs.nth(1).fill(TEST_PIN);
+    await passwordInputs.nth(2).fill(TEST_BOOTSTRAP);
+    await page.getByRole('button', { name: 'Postavi PIN & Uđi' }).click();
+  } else {
+    await passwordInputs.first().fill(TEST_PIN);
+    await page.getByRole('button', { name: 'Otključaj PIN-om' }).click();
+  }
+
+  await expect(page.getByRole('navigation')).toBeVisible({ timeout: 20_000 });
+}
+
+test('development login, readiness, navigation, rest-day logging and re-authentication', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', error => pageErrors.push(error.message));
+
+  // 1. Create an isolated development PIN session using the CI-only bootstrap secret.
+  await signInWithDevelopmentPin(page, true);
+
+  // 2. First-run readiness modal must appear and save the selected red-zone assessment.
+  const readinessHeading = page.getByRole('heading', { name: 'Procjena Spremnosti' });
+  await expect(readinessHeading).toBeVisible({ timeout: 15_000 });
+  await page.getByRole('button', { name: /7\.5h\+/ }).click();
+  await page.getByRole('button', { name: 'Dobro i fokusirano' }).click();
+  await page.getByRole('button', { name: 'Jača bol / flare' }).click();
+  await page.getByRole('button', { name: 'Mišići odmorni' }).click();
+  await expect(page.getByText('Crvena zona')).toBeVisible();
+  await page.getByRole('button', { name: 'Spremi procjenu' }).click();
+  await expect(readinessHeading).toBeHidden();
+
+  // 3. Bottom navigation must switch between all three primary application areas.
+  await page.getByRole('button', { name: 'Bedževi', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Bedževi', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Dnevnik', exact: true }).click();
+  await expect(page.getByText('Tjedni pregled', { exact: false }).first()).toBeVisible();
+  await page.getByRole('button', { name: 'Danas', exact: true }).click();
+
+  // 4. Complete the warm-up transition when the generated workout includes a warm-up.
+  const skipWarmup = page.getByRole('button', { name: 'Preskoči zagrijavanje i prikaži vježbe' });
+  if (await skipWarmup.isVisible().catch(() => false)) {
+    await skipWarmup.click();
+  }
+
+  // 5. Log a rest day and verify the dedicated daily completion state.
+  await page.getByRole('button', { name: 'Pametan Odmor (čuva niz)' }).click();
+  const restDayCard = page.getByTestId('daily-rest-day-card');
+  await expect(restDayCard).toBeVisible();
+  await expect(restDayCard).toContainText('Danas je odabran dan odmora.');
+
+  // 6. Reload must require PIN again (the session token is memory-only), while local activity remains.
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'TataFit' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Otključaj PIN-om' })).toBeVisible();
+  await signInWithDevelopmentPin(page, false);
+  await expect(page.getByTestId('daily-rest-day-card')).toBeVisible();
+
+  // 7. Move the rest-day log to yesterday; today's training slot must become available again.
+  await page.getByRole('button', { name: /Prebaci na/ }).click();
+  await expect(page.getByTestId('daily-rest-day-card')).toBeHidden();
+
+  // 8. Complete a real workout through the completion modal, explicitly confirming the session.
+  const skipWarmupAfterMove = page.getByRole('button', { name: 'Preskoči zagrijavanje i prikaži vježbe' });
+  if (await skipWarmupAfterMove.isVisible().catch(() => false)) {
+    await skipWarmupAfterMove.click();
+  }
+  await page.getByRole('button', { name: 'Završi & Spremi Trening' }).click();
+  await expect(page.getByRole('heading', { name: /Trening Odrađen/ })).toBeVisible();
+  await page.getByTestId('confirm-whole-session-checkbox').check();
+  await page.getByTestId('session-rpe-6').click();
+  await page.getByRole('button', { name: 'Taman', exact: true }).click();
+  await page.getByRole('button', { name: '1', exact: true }).last().click();
+  await page.getByRole('button', { name: 'Spremi Trening & Preuzmi XP' }).click();
+  await expect(page.getByTestId('daily-completion-card')).toBeVisible();
+  await expect(page.getByTestId('daily-completion-card')).toContainText('Današnja aktivnost je završena');
+
+  // 9. History must render after the completed activity has been persisted.
+  await page.getByRole('button', { name: 'Dnevnik' }).click();
+  await expect(page.getByRole('region', { name: 'Tjedni pregled' })).toBeVisible();
+
+  expect(pageErrors).toEqual([]);
+});
