@@ -1094,12 +1094,89 @@ interface TodayStateVersionedUpsertOp {
   allowReplaceIfDeleted?: (existing: Record<string, unknown>) => boolean;
 }
 
+/**
+ * Checks whether a pending child upsert has been invalidated by a durable deletion marker.
+ * This is intentionally evaluated from the marker documents READ INSIDE the same Firestore
+ * transaction as the child write. A ledger fetched before the transaction is not sufficient:
+ * another device may commit a tombstone between that fetch and this upsert.
+ */
+export function isTodayStateUpsertBlockedByDeletionLedger(
+  payload: Record<string, unknown>,
+  ledger: Record<string, string>
+): boolean {
+  const dateKey = typeof payload.dateKey === 'string' ? payload.dateKey : '';
+  const exerciseId = typeof payload.exerciseId === 'string' ? payload.exerciseId : '';
+  const versionField = typeof payload.feedbackUpdatedAt === 'string'
+    ? 'feedbackUpdatedAt'
+    : 'recordUpdatedAt';
+  const incomingVersion = extractComparableTimestampMs(payload[versionField]) ?? 0;
+  if (!dateKey || !exerciseId || incomingVersion <= 0) return false;
+
+  for (const [key, deletedAt] of Object.entries(ledger)) {
+    const deletedMs = extractComparableTimestampMs(deletedAt) ?? 0;
+    if (deletedMs <= 0 || deletedMs < incomingVersion) continue;
+    if (key.startsWith('reset::')) return true;
+
+    const parts = key.split('::');
+    if (parts[0] === 'set' && parts.length === 4) {
+      if (
+        payload.setNumber !== undefined &&
+        parts[1] === exerciseId &&
+        parts[2] === String(payload.setNumber)
+      ) return true;
+    } else if (parts[0] === 'feedback' && parts.length === 3) {
+      if (parts[1] === exerciseId && versionField === 'feedbackUpdatedAt') return true;
+    } else if (parts[0] === 'pain' && parts.length === 4) {
+      if (
+        parts[1] === exerciseId &&
+        versionField === 'recordUpdatedAt' &&
+        parts[2] === todayPainEventDeletionKey(payload)
+      ) return true;
+    }
+  }
+  return false;
+}
+
 async function commitVersionAwareTodayStateUpserts(
   ops: TodayStateVersionedUpsertOp[]
 ): Promise<void> {
-  for (let offset = 0; offset < ops.length; offset += MAX_FIRESTORE_BATCH_OPS) {
+  for ( (let offset = 0; offset < ops.length; offset += MAX_FIRESTORE_BATCH_OPS) {
     const chunk = ops.slice(offset, offset + MAX_FIRESTORE_BATCH_OPS);
+    if (chunk.length === 0) continue;
+    const firstPayload = chunk[0].payload;
+    const ownerId = typeof firstPayload.ownerId === 'string' ? firstPayload.ownerId : '';
+    const dateKey = typeof firstPayload.dateKey === 'string' ? firstPayload.dateKey : '';
+    if (!ownerId || !dateKey || chunk.some(op =>
+      op.payload.ownerId !== ownerId || op.payload.dateKey !== dateKey
+    )) {
+      throw new Error('TodayState upsert transaction requires one ownerId/dateKey per chunk.');
+    }
+    const deletionCollection = collection(db, 'users', ownerId, 'todayStateDeletions', dateKey, 'items');
+    const deletionQuery = query(
+      deletionCollection,
+      where('ownerId', '==', ownerId),
+      where('dateKey', '==', dateKey)
+    );
+
     await runTransaction(db, async transaction => {
+      // Read the complete date-scoped deletion ledger transactionally. Firestore retries this
+      // transaction if a concurrent marker write conflicts with the query read.
+      const deletionSnapshot = await transaction.get(deletionQuery);
+      const ledger: Record<string, string> = {};
+      for (const marker of deletionSnapshot.docs) {
+        const data = marker.data();
+        if (
+          typeof data.deletionKey === 'string' &&
+          typeof data.deletedAt === 'string' &&
+          Number.isFinite(Date.parse(data.deletedAt))
+        ) {
+          const previous = ledger[data.deletionKey];
+          if (!previous || Date.parse(data.deletedAt) > Date.parse(previous)) {
+            ledger[data.deletionKey] = data.deletedAt;
+          }
+        }
+      }
+
       const snapshots = await Promise.all(chunk.map(op => transaction.get(op.ref)));
       for (let index = 0; index < chunk.length; index += 1) {
         const op = chunk[index];
@@ -1107,6 +1184,7 @@ async function commitVersionAwareTodayStateUpserts(
         const existing = snapshot.exists()
           ? (snapshot.data() as Record<string, unknown>)
           : undefined;
+        if (isTodayStateUpsertBlockedByDeletionLedger(op.payload, ledger)) continue;
         if (
           !shouldWriteTodayStateRecord(op.payload, existing, op.versionField) &&
           !(existing && op.allowReplaceIfDeleted?.(existing))
