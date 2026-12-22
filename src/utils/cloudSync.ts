@@ -349,6 +349,56 @@ export function sanitizeProgressionForFirestore(
  * - Strictly omits `exerciseSets` and `exerciseFeedback` (persisted in normalized subcollections
  *   `todaySets`, `todayExerciseFeedback`, `todayPainEvents`)
  */
+function sanitizeIsoVersionMap(raw: unknown, maxEntries = 60): Record<string, string> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const result: Record<string, string> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>).slice(0, maxEntries)) {
+    if (
+      key.length > 120 ||
+      typeof value !== 'string' ||
+      value.length < 10 ||
+      value.length > 40 ||
+      !Number.isFinite(Date.parse(value))
+    ) continue;
+    result[key] = value;
+  }
+  return result;
+}
+
+function sanitizeNestedIsoVersionMap(
+  raw: unknown,
+  maxOuter = 60,
+  maxInner = 30
+): Record<string, Record<string, string>> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const result: Record<string, Record<string, string>> = {};
+  for (const [outerKey, nested] of Object.entries(raw as Record<string, unknown>).slice(0, maxOuter)) {
+    const clean = sanitizeIsoVersionMap(nested, maxInner);
+    if (outerKey.length <= 120 && Object.keys(clean).length > 0) result[outerKey] = clean;
+  }
+  return result;
+}
+
+function sanitizeExerciseStatusVersionMap(
+  raw: unknown
+): Record<string, { status: 'completed' | 'skipped' | 'unconfirmed'; updatedAt: string }> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const result: Record<string, { status: 'completed' | 'skipped' | 'unconfirmed'; updatedAt: string }> = {};
+  for (const [exerciseId, value] of Object.entries(raw as Record<string, unknown>).slice(0, 60)) {
+    if (!value || typeof value !== 'object' || Array.isArray(value) || exerciseId.length > 120) continue;
+    const entry = value as Record<string, unknown>;
+    if (
+      (entry.status !== 'completed' && entry.status !== 'skipped' && entry.status !== 'unconfirmed') ||
+      typeof entry.updatedAt !== 'string' ||
+      entry.updatedAt.length < 10 ||
+      entry.updatedAt.length > 40 ||
+      !Number.isFinite(Date.parse(entry.updatedAt))
+    ) continue;
+    result[exerciseId] = { status: entry.status, updatedAt: entry.updatedAt };
+  }
+  return result;
+}
+
 export function sanitizeTodayStateForFirestore(ts: TodayState): Record<string, unknown> {
   const dateKey = /^\d{4}-\d{2}-\d{2}$/.test(ts.dateKey) ? ts.dateKey : getZagrebDateString();
   const workoutId = normalizeWorkoutId(ts.workoutId);
@@ -422,6 +472,18 @@ export function sanitizeTodayStateForFirestore(ts: TodayState): Record<string, u
         ts.updatedAt.length <= 40 &&
         Number.isFinite(Date.parse(ts.updatedAt))
       ? { updatedAt: ts.updatedAt }
+      : {}),
+    ...(Object.keys(sanitizeExerciseStatusVersionMap(ts.exerciseStatusVersions)).length > 0
+      ? { exerciseStatusVersions: sanitizeExerciseStatusVersionMap(ts.exerciseStatusVersions) }
+      : {}),
+    ...(Object.keys(sanitizeNestedIsoVersionMap(ts.deletedExerciseSets)).length > 0
+      ? { deletedExerciseSets: sanitizeNestedIsoVersionMap(ts.deletedExerciseSets) }
+      : {}),
+    ...(Object.keys(sanitizeIsoVersionMap(ts.deletedExerciseFeedback)).length > 0
+      ? { deletedExerciseFeedback: sanitizeIsoVersionMap(ts.deletedExerciseFeedback) }
+      : {}),
+    ...(Object.keys(sanitizeNestedIsoVersionMap(ts.deletedPainEvents, 60, 20)).length > 0
+      ? { deletedPainEvents: sanitizeNestedIsoVersionMap(ts.deletedPainEvents, 60, 20) }
       : {}),
   };
 }
