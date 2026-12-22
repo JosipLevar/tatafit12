@@ -1,4 +1,5 @@
 import React, { useRef, useState } from 'react';
+import { useDialogAccessibility } from '../hooks/useDialogAccessibility';
 import { 
   X, 
   Coins, 
@@ -31,6 +32,7 @@ export const XpStoreModal: React.FC<XpStoreModalProps> = ({
   progression,
   onUpdateProgression
 }) => {
+  const dialogRef = useDialogAccessibility(isOpen, onClose);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isRedeeming, setIsRedeeming] = useState<boolean>(false);
@@ -83,6 +85,8 @@ export const XpStoreModal: React.FC<XpStoreModalProps> = ({
 
   return (
     <div
+      ref={dialogRef}
+      tabIndex={-1}
       role="dialog"
       aria-modal="true"
       aria-labelledby="xp-store-title"
