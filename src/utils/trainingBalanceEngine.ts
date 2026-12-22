@@ -5,6 +5,7 @@ import {
   CategoryGroupKey,
   DevelopmentDomain,
   DomainBalanceSummary,
+  ExercisePainEvent,
   EquipmentId,
   EquipmentLimitationNotice,
   ExerciseMetadata,
@@ -23,6 +24,7 @@ import {
   normalizeUserEquipmentInventory,
 } from '../data/exerciseCatalog';
 import { dedupeWorkoutLogsByCanonicalIdentity } from './workoutLogSanitizer';
+import { getBalanceCategoriesForBodyLocation, mapPainIntensityToLegacyRating } from './anatomicalSafetyEngine';
 
 export interface BalanceCategoryConfig {
   category: BalanceCategory;
@@ -134,6 +136,7 @@ export interface ExtractedExerciseExecution {
   measuredRpe: number | null;
   /** Explicit exercise-level pain rating (1–5); null when not entered. */
   measuredPainRating?: number | null;
+  painEvents?: ExercisePainEvent[];
 }
 
 export interface AnalyzedLogExecution {
@@ -432,6 +435,7 @@ export function analyzeCompletedLogExecution(
           typeof pe.painRating === 'number' && Number.isFinite(pe.painRating)
             ? pe.painRating
             : null,
+        painEvents: Array.isArray(pe.painEvents) ? pe.painEvents : [],
       });
     }
   } else if (Array.isArray(log.completedExerciseIds) && log.completedExerciseIds.length > 0) {
@@ -793,6 +797,15 @@ export function computeTrainingBalance(
 
     for (const ex of exercises) {
       const { meta, doseFactor, actualCount, measuredRpe } = ex;
+      if (in7d && ex.painEvents?.length) {
+        for (const event of ex.painEvents) {
+          for (const category of getBalanceCategoriesForBodyLocation(event.location)) {
+            const values = exercisePainByCategory.get(category) || [];
+            values.push(mapPainIntensityToLegacyRating(event.intensity));
+            exercisePainByCategory.set(category, values);
+          }
+        }
+      }
       const isTruePull = isPullingStrengthExercise(meta);
       const isScapular = isScapularControlExercise(meta);
 
@@ -875,7 +888,8 @@ export function computeTrainingBalance(
     }
 
     if (in7d) {
-      for (const cat of touchedCategoriesInSession) {
+      const painAwareCategories = new Set<BalanceCategory>([...touchedCategoriesInSession, ...exercisePainByCategory.keys()]);
+      for (const cat of painAwareCategories) {
         const bucket = accMap[cat];
         const perExRpes = exerciseRpeByCategory.get(cat);
         if (perExRpes && perExRpes.length > 0) {
@@ -886,7 +900,7 @@ export function computeTrainingBalance(
         const perExercisePain = exercisePainByCategory.get(cat);
         if (perExercisePain && perExercisePain.length > 0) {
           bucket.painValues7d.push(...perExercisePain);
-        } else if (typeof log.painRating === 'number') {
+        } else if (touchedCategoriesInSession.has(cat) && typeof log.painRating === 'number') {
           bucket.painValues7d.push(log.painRating);
         }
         if (log.difficultyFeedback) {

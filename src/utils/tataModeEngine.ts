@@ -14,6 +14,7 @@ import {
   TrainingBalanceReport,
   UserProgression,
   WorkoutLog,
+  ExercisePainEvent,
 } from '../types/workout';
 import {
   DEFAULT_USER_EQUIPMENT,
@@ -32,6 +33,7 @@ import {
   enforceBenchmarkPushupConstraintsOnExercise,
   isHorizontalPushupExercise,
 } from './benchmarkProgression';
+import { assessExerciseAnatomicalSafety } from './anatomicalSafetyEngine';
 
 // ============================================================================
 // TATAFIT 2.0 – PHASE 4 (KORAK 2): TATA MODE ENGINE
@@ -548,6 +550,7 @@ export interface TataModeSafetyContext {
   hasKneeOrLowerConcern: boolean;
   hasShoulderOrUpperConcern: boolean;
   painfulExerciseIds: Set<string>;
+  anatomicalPainEvents: ExercisePainEvent[];
   conservativeGuardActive: boolean;
   safetyNoteHr?: string;
 }
@@ -574,6 +577,7 @@ export function extractTataModeSafetyContext(
   let hasShoulderOrUpperConcern = false;
   let recentHighSessionPain = false;
   const painfulExerciseIds = new Set<string>();
+  const anatomicalPainEvents: ExercisePainEvent[] = [];
 
   for (const log of workoutLogs) {
     if (log.status !== 'completed') continue;
@@ -621,6 +625,7 @@ export function extractTataModeSafetyContext(
 
     for (const rec of log.performedExercises || []) {
       if (rec.status !== 'completed') continue;
+      if (Array.isArray(rec.painEvents)) anatomicalPainEvents.push(...rec.painEvents);
       if (typeof rec.painRating === 'number' && rec.painRating >= 2) {
         painfulExerciseIds.add(rec.exerciseId);
         const meta = getExerciseMetadata(rec.exerciseId);
@@ -646,12 +651,18 @@ export function extractTataModeSafetyContext(
     }
   }
 
+  for (const event of anatomicalPainEvents) {
+    if (['lower_back_lumbar', 'upper_back_thoracic', 'si_joint_pelvis', 'neck_cervical'].includes(event.location)) hasSpineOrBackConcern = true;
+    if (['hip', 'groin_adductor', 'glute_piriformis', 'knee', 'hamstring', 'quad', 'calf_achilles', 'ankle_foot'].includes(event.location)) hasKneeOrLowerConcern = true;
+    if (['shoulder', 'elbow', 'wrist_hand'].includes(event.location)) hasShoulderOrUpperConcern = true;
+  }
+
   const conservativeGuardActive =
     isRedReadiness ||
     isYellowReadiness ||
     hasSpineOrBackConcern ||
     recentHighSessionPain ||
-    painfulExerciseIds.size > 0;
+    painfulExerciseIds.size > 0 || anatomicalPainEvents.some(event => event.intensity >= 2);
 
   let safetyNoteHr: string | undefined;
   if (isRedReadiness) {
@@ -675,6 +686,7 @@ export function extractTataModeSafetyContext(
     hasKneeOrLowerConcern,
     hasShoulderOrUpperConcern,
     painfulExerciseIds,
+    anatomicalPainEvents,
     conservativeGuardActive,
     safetyNoteHr,
   };
@@ -703,6 +715,7 @@ function isExerciseAllowedUnderSafety(
   }
 
   const meta = getExerciseMetadata(exerciseId);
+  if (assessExerciseAnatomicalSafety(meta, safety.anatomicalPainEvents).blocked) return false;
 
   if (safety.hasSpineOrBackConcern && meta.conservativeProgression === true) {
     return false;
@@ -852,6 +865,13 @@ export function getRecommendedTataModeCategory(
         ? 'Crvena spremnost: kratki Spine & Hip Reset nježno rasterećuje tijelo bez umora.'
         : 'Zabilježena je osjetljivost leđa: Spine & Hip Reset donosi sigurno rasterećenje.',
     };
+  }
+
+  if (safety.hasKneeOrLowerConcern) {
+    return { categoryId: 'mobility_reset', reasonHr: 'Zabilježena je bol u području nogu/stopala: nećemo birati donji trening samo zato što je volumen tog područja nizak.' };
+  }
+  if (safety.hasShoulderOrUpperConcern) {
+    return { categoryId: 'mobility_reset', reasonHr: 'Zabilježena je bol u gornjem dijelu tijela: prednost ima lagani reset, a ne dodatno opterećenje ramena i ruku.' };
   }
 
   const hipStatus = balance.categories.hip_mobility?.status;
@@ -1197,7 +1217,7 @@ export function buildTataModeSession(options: BuildTataModeSessionOptions): Tata
     const filterReasons: string[] = [];
     if (safety.isRedReadiness) filterReasons.push('crvene spremnosti');
     if (safety.hasSpineOrBackConcern) filterReasons.push('osjetljivosti leđa/zglobova');
-    if (safety.painfulExerciseIds.size > 0) filterReasons.push('nedavno prijavljene boli u vježbama');
+    if (safety.painfulExerciseIds.size > 0 || safety.anatomicalPainEvents.length > 0) filterReasons.push('nedavno prijavljene anatomske boli');
     if (safety.hasShoulderOrUpperConcern && categoryId === 'upper_micro') {
       filterReasons.push('osjetljivosti ramena/gornjeg dijela');
     }

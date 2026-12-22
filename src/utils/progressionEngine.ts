@@ -167,6 +167,11 @@ export function processWorkoutCompletion(
     ? classifyActualStrengthSlot(analyzedCurrentSession)
     : null;
   const isVerifiedStrengthSession = verifiedStrengthSlot !== null;
+  const hasProvokedAnatomicalPain = Boolean(currentSessionLog?.performedExercises?.some(record =>
+    record.status === 'completed' && record.painEvents?.some(event =>
+      event.onset !== 'before_exercise' && event.intensity >= 3
+    )
+  ));
 
   if (!alreadyCountedSession) {
   // Global workout-level progression is reserved for standard/full sessions.
@@ -174,6 +179,7 @@ export function processWorkoutCompletion(
   // next full program level from a deliberately abbreviated exposure.
   if (
     modeUsed !== 'micro' &&
+    !hasProvokedAnatomicalPain &&
     typeof painRating === 'number' &&
     painRating >= 1 &&
     painRating <= 3
