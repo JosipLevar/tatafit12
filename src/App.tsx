@@ -75,6 +75,7 @@ import {
   resolveControlledSelectedExercise,
   setSectionCompletedStatus,
   createExerciseStatusVersions,
+  createExerciseStatusDeletionLedger,
   summarizeResolvedWorkoutExecution,
   toggleExerciseCompletedStatus,
   toggleExerciseSkippedStatus,
@@ -878,6 +879,14 @@ function TataFitDashboard({
         new Date().toISOString(),
         base.exerciseStatusVersions
       ),
+      deletionLedger: createExerciseStatusDeletionLedger(
+        base.deletionLedger,
+        base.completedExerciseIds,
+        base.skippedExerciseIds || [],
+        base.completedExerciseIds.filter(id => id !== original.id),
+        (base.skippedExerciseIds || []).filter(id => id !== original.id),
+        new Date().toISOString()
+      ),
       exerciseReplacements: updated,
     };
     todayStateRef.current = updatedState;
@@ -912,6 +921,14 @@ function TataFitDashboard({
         (base.skippedExerciseIds || []).filter(id => !removedIds.has(id)),
         new Date().toISOString(),
         base.exerciseStatusVersions
+      ),
+      deletionLedger: createExerciseStatusDeletionLedger(
+        base.deletionLedger,
+        base.completedExerciseIds,
+        base.skippedExerciseIds || [],
+        base.completedExerciseIds.filter(id => !removedIds.has(id)),
+        (base.skippedExerciseIds || []).filter(id => !removedIds.has(id)),
+        new Date().toISOString()
       ),
       exerciseReplacements: copy,
     };
@@ -1719,6 +1736,14 @@ function TataFitDashboard({
           benchmarkLog.skippedExerciseIds || [],
           new Date().toISOString(),
           todayStateRef.current.exerciseStatusVersions
+        ),
+        deletionLedger: createExerciseStatusDeletionLedger(
+          todayStateRef.current.deletionLedger,
+          todayStateRef.current.completedExerciseIds,
+          todayStateRef.current.skippedExerciseIds || [],
+          benchmarkLog.completedExerciseIds,
+          benchmarkLog.skippedExerciseIds || [],
+          new Date().toISOString()
         ),
       };
       todayStateRef.current = nextTodayState;
