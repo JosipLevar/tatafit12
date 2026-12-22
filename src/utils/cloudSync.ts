@@ -1399,6 +1399,127 @@ async function fetchAllUserWorkoutLogParentSnaps(
   return allLogSnaps.docs;
 }
 
+interface TodayStateDeletionDocSnapshot {
+  id: string;
+  data: Record<string, unknown>;
+}
+
+async function fetchAllTodayStateDeletionDocs(
+  uid: string,
+  dateKey: string
+): Promise<TodayStateDeletionDocSnapshot[]> {
+  const collectionRef = collection(db, 'users', uid, 'todayStateDeletions', dateKey, 'items');
+  const result = await readAllPagesWithCursor<
+    TodayStateDeletionDocSnapshot,
+    QueryDocumentSnapshot
+  >(
+    async (cursor, pageSize) => {
+      const q = cursor
+        ? query(
+            collectionRef,
+            where('ownerId', '==', uid),
+            orderBy(documentId(), 'asc'),
+            startAfter(cursor),
+            limit(pageSize)
+          )
+        : query(
+            collectionRef,
+            where('ownerId', '==', uid),
+            orderBy(documentId(), 'asc'),
+            limit(pageSize)
+          );
+      const snap = await getDocs(q);
+      const docs = snap.docs.map(d => ({
+        id: d.id,
+        data: d.data() as Record<string, unknown>,
+      }));
+      return {
+        docs,
+        lastCursor: snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null,
+      };
+    },
+    {
+      pageSize: DEFAULT_SESSION_READ_PAGE_SIZE,
+      maxPages: DEFAULT_SESSION_READ_MAX_PAGES,
+      collectionName: `users/${uid}/todayStateDeletions/${dateKey}/items`,
+    }
+  );
+  return result.docs;
+}
+
+function mergeDeletionLedgerEntries(
+  local: Record<string, string> | undefined,
+  remote: Record<string, string> | undefined
+): Record<string, string> {
+  const merged: Record<string, string> = { ...(local || {}) };
+  for (const [key, remoteAt] of Object.entries(remote || {})) {
+    const localAt = merged[key];
+    if (!localAt || Date.parse(remoteAt) > Date.parse(localAt)) merged[key] = remoteAt;
+  }
+  return merged;
+}
+
+async function loadTodayStateDeletionLedger(
+  uid: string,
+  dateKey: string
+): Promise<Record<string, string>> {
+  const docs = await fetchAllTodayStateDeletionDocs(uid, dateKey);
+  const ledger: Record<string, string> = {};
+  for (const snapshot of docs) {
+    const key = snapshot.data.deletionKey;
+    const deletedAt = snapshot.data.deletedAt;
+    if (typeof key !== 'string' || typeof deletedAt !== 'string' || !Number.isFinite(Date.parse(deletedAt))) {
+      continue;
+    }
+    const previous = ledger[key];
+    if (!previous || Date.parse(deletedAt) > Date.parse(previous)) ledger[key] = deletedAt;
+  }
+  return ledger;
+}
+
+async function persistTodayStateDeletionLedger(
+  uid: string,
+  dateKey: string,
+  ledger: Record<string, string>
+): Promise<void> {
+  const entries = Object.entries(ledger);
+  if (entries.length === 0) return;
+  const existingDocs = await fetchAllTodayStateDeletionDocs(uid, dateKey);
+  const existingIds = new Set(existingDocs.map(item => item.id));
+  const pending = entries
+    .filter(([key, deletedAt]) => typeof key === 'string' && typeof deletedAt === 'string' && Number.isFinite(Date.parse(deletedAt)))
+    .map(([deletionKey, deletedAt]) => ({
+      id: sha256Hex128(`${dateKey}|${deletionKey}|${deletedAt}`),
+      payload: {
+        ownerId: uid,
+        dateKey,
+        deletionKey,
+        deletedAt,
+        createdAt: serverTimestamp(),
+      },
+    }))
+    .filter(item => !existingIds.has(item.id));
+
+  for (let offset = 0; offset < pending.length; offset += 450) {
+    const chunk = pending.slice(offset, offset + 450);
+    const batch = writeBatch(db);
+    for (const item of chunk) {
+      batch.set(
+        doc(db, 'users', uid, 'todayStateDeletions', dateKey, 'items', item.id),
+        item.payload
+      );
+    }
+    try {
+      await batch.commit();
+    } catch (error) {
+      // Concurrent devices may create the same deterministic immutable marker.
+      const refreshed = await fetchAllTodayStateDeletionDocs(uid, dateKey);
+      const refreshedIds = new Set(refreshed.map(item => item.id));
+      if (chunk.some(item => !refreshedIds.has(item.id))) throw error;
+    }
+  }
+}
+
 export interface SaveWorkoutLogOptions {
   sourceProvenance?: WorkoutLogSourceProvenance;
   preservedTimestamps?: PreservedMigrationTimestamps;
