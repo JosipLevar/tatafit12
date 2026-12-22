@@ -1681,7 +1681,11 @@ export function mergeTodayStatesSafely(
       : { ...(remoteToday.exerciseReplacements || {}), ...(localToday.exerciseReplacements || {}) },
     ...(Object.keys(mergedSets).length > 0 ? { exerciseSets: mergedSets } : {}),
     ...(Object.keys(mergedFeedback).length > 0 ? { exerciseFeedback: mergedFeedback } : {}),
-    ...(mergedStartedAt !== null ? { sessionStartedAt: mergedStartedAt } : {}),
+    ...(globalResetAtMs > 0
+      ? { sessionStartedAt: mergedStartedAt }
+      : mergedStartedAt !== null
+        ? { sessionStartedAt: mergedStartedAt }
+        : {}),
     customWorkoutSwap: localSwap || remoteSwap || null,
     customAiWorkout: localToday.customAiWorkout || remoteToday.customAiWorkout || null,
     warmupCompleted: mergedWarmupCompleted,
