@@ -340,6 +340,7 @@ export interface TodaySetDocData {
   rir?: number;
   load?: PerformedSetLoad;
   completedAt?: string;
+  recordUpdatedAt?: string;
 }
 
 export interface TodayExerciseFeedbackDocData {
@@ -368,6 +369,7 @@ export interface TodayPainEventDocData {
   onset: PainOnset;
   setNumber?: number;
   note?: string;
+  recordUpdatedAt?: string;
 }
 
 export interface NormalizedTodayStateBundle {
@@ -499,6 +501,7 @@ export function buildNormalizedTodayStateBundle(
         ...(s.rir !== undefined ? { rir: s.rir } : {}),
         ...(s.load !== undefined ? { load: s.load } : {}),
         ...(s.completedAt !== undefined ? { completedAt: s.completedAt } : {}),
+        recordUpdatedAt: s.updatedAt || ts.updatedAt || '1970-01-01T00:00:00.000Z',
       };
       sets.push({ docId, data });
     }
@@ -551,6 +554,7 @@ export function buildNormalizedTodayStateBundle(
           onset: ev.onset,
           ...(ev.setNumber !== undefined ? { setNumber: ev.setNumber } : {}),
           ...(ev.note !== undefined ? { note: ev.note } : {}),
+          recordUpdatedAt: ev.updatedAt || fb.updatedAt || ts.updatedAt || '1970-01-01T00:00:00.000Z',
         };
         painEvents.push({ docId: painDocId, data: painData });
       }
@@ -581,7 +585,7 @@ export function reassembleTodayStateFromSubcollections(
   for (const raw of subcollections.sets) {
     const exerciseId = typeof raw.exerciseId === 'string' ? raw.exerciseId.trim() : '';
     if (!exerciseId) continue;
-    const updatedMs = extractComparableTimestampMs(raw.updatedAt);
+    const updatedMs = extractComparableTimestampMs(raw.recordUpdatedAt ?? raw.createdAt ?? raw.updatedAt);
     const clean = sanitizePerformedSetRecord({
       ...raw,
       ...(updatedMs !== null ? { updatedAt: new Date(updatedMs).toISOString() } : {}),
