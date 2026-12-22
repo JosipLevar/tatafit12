@@ -646,6 +646,23 @@ export interface ExerciseStatusSelection {
   completedExerciseIds: string[];
   skippedExerciseIds: string[];
   exerciseStatusVersions?: Record<string, ExerciseStatusVersion>;
+  deletionLedger?: Record<string, string>;
+}
+
+export function createExerciseStatusDeletionLedger(
+  previousLedger: Record<string, string> = {},
+  previousCompleted: readonly string[],
+  previousSkipped: readonly string[],
+  nextCompleted: readonly string[],
+  nextSkipped: readonly string[],
+  nowIso = new Date().toISOString()
+): Record<string, string> {
+  const next = new Set([...nextCompleted, ...nextSkipped]);
+  const result = { ...previousLedger };
+  for (const id of new Set([...previousCompleted, ...previousSkipped])) {
+    if (!next.has(id)) result[`status::${id}::${nowIso}`] = nowIso;
+  }
+  return result;
 }
 
 export function createExerciseStatusVersions(
