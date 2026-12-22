@@ -1430,6 +1430,7 @@ async function fetchAllTodayStateDeletionDocs(
         ? query(
             collectionRef,
             where('ownerId', '==', uid),
+            where('dateKey', '==', dateKey),
             orderBy(documentId(), 'asc'),
             startAfter(cursor),
             limit(pageSize)
@@ -1437,6 +1438,7 @@ async function fetchAllTodayStateDeletionDocs(
         : query(
             collectionRef,
             where('ownerId', '==', uid),
+            where('dateKey', '==', dateKey),
             orderBy(documentId(), 'asc'),
             limit(pageSize)
           );
