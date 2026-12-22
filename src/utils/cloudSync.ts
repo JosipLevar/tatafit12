@@ -1327,11 +1327,54 @@ export async function saveProfileToCloud(
         }
       : safeProg;
 
-    await updateDoc(ref, {
-      progression: safeProgForUpdate,
-      todayState: safeToday,
-      updatedAt: serverTimestamp(),
+    const transactionResult = await runTransaction(db, async transaction => {
+      const latestProfile = await transaction.get(ref);
+      if (!latestProfile.exists()) {
+        throw new Error('Cloud profile disappeared during TodayState reconciliation.');
+      }
+      const latestData = latestProfile.data();
+      const latestProgression =
+        (latestData.progression as Partial<UserProgression> | undefined) || undefined;
+      const cloudProgressionIsNewerNow = preferRemoteSyncState(
+        progression,
+        latestProgression,
+        false
+      );
+      const mergedProgressionForWrite = cloudProgressionIsNewerNow
+        ? { ...safeProgForUpdate, ...(latestProgression || {}) }
+        : { ...(latestProgression || {}), ...safeProgForUpdate };
+      const safeMergedProgression = sanitizeProgressionForFirestore(
+        mergedProgressionForWrite as UserProgression
+      );
+      const latestLegacyCalibration = latestProgression?.pushupRegressionCalibration;
+      if (
+        !incomingHasConfirmedCal &&
+        parseLegacyUnconfirmedPushupCalibration(latestLegacyCalibration)
+      ) {
+        safeMergedProgression.pushupRegressionCalibration = latestLegacyCalibration;
+      }
+
+      const latestRootToday =
+        (latestData.todayState as Partial<TodayState> | undefined) || undefined;
+      const cloudTodayIsNewerNow = preferRemoteSyncState(
+        mergedToday,
+        latestRootToday,
+        cloudProgressionIsNewerNow
+      );
+      const transactionToday = mergeTodayStatesSafely(
+        mergedToday,
+        latestRootToday || null,
+        bundle.dateKey,
+        cloudTodayIsNewerNow
+      );
+      transaction.update(ref, {
+        progression: safeMergedProgression,
+        todayState: sanitizeTodayStateForFirestore(transactionToday),
+        updatedAt: serverTimestamp(),
+      });
+      return { previousRootToday: latestRootToday };
     });
+    const rootTodayAtWrite = transactionResult.previousRootToday;
 
     // Step 4: Targeted diff-delete ONLY within active (ownerId, dateKey, sessionKey),
     // guarded strictly by `complete === true` from all 3 paginated reads.
@@ -1421,8 +1464,8 @@ export async function saveProfileToCloud(
     // Step 5: Safe handoff cleanup if today's session transitioned from unassigned ('__unassigned__')
     // to a concrete workoutId (bound docs are already safely committed in Step 2).
     if (
-      existingRootToday?.dateKey === bundle.dateKey &&
-      normalizeWorkoutId(existingRootToday.workoutId) === null &&
+      rootTodayAtWrite?.dateKey === bundle.dateKey &&
+      normalizeWorkoutId(rootTodayAtWrite.workoutId) === null &&
       bundle.workoutId !== null
     ) {
       const unassignedSub = await fetchAllActiveTodaySessionSubcollections(
