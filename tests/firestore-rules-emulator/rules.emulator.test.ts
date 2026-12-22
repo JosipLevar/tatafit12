@@ -304,7 +304,8 @@ describe('P1.8 TodayState deletion ledger security', () => {
     await assertSucceeds(
       getDocs(query(
         collection(db, 'users', OWNER_UID, 'todayStateDeletions', dateKey, 'items'),
-        where('ownerId', '==', OWNER_UID)
+        where('ownerId', '==', OWNER_UID),
+        where('dateKey', '==', dateKey)
       ))
     );
 
