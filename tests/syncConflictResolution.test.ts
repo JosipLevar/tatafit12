@@ -1085,8 +1085,10 @@ describe('C6.3 cross-device sync conflict resolution', () => {
     const localRecreated = {
       ...makeToday('2026-12-21T16:00:00.000Z', 'same_workout'),
       exerciseReplacements: { pushup: newReplacement },
-      deletionLedger: { 'replacement::pushup::active::2026-12-21T16:00:00.000Z': '2026-12-21T16:00:00.000Z' },
-      deletionLedger: { 'replacement::pushup::deleted::2026-12-21T15:00:00.000Z': '2026-12-21T15:00:00.000Z' },
+      deletionLedger: {
+        'replacement::pushup::active::2026-12-21T16:00:00.000Z': '2026-12-21T16:00:00.000Z',
+        'replacement::pushup::deleted::2026-12-21T15:00:00.000Z': '2026-12-21T15:00:00.000Z',
+      },
     } as TodayState;
     const staleRemote = {
       ...makeToday('2026-12-21T14:00:00.000Z', 'same_workout'),
