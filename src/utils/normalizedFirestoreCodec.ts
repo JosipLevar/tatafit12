@@ -543,16 +543,22 @@ export function buildNormalizedTodayStateBundle(
 
     if (Array.isArray(fb.painEvents) && fb.painEvents.length > 0) {
       const boundedEvents = fb.painEvents.slice(0, MAX_PAIN_EVENTS_PER_EXERCISE_SUBCOLLECTION);
+      const usedEventIndexes = new Set<number>();
       for (let eventIndex = 0; eventIndex < boundedEvents.length; eventIndex += 1) {
         const ev = boundedEvents[eventIndex];
-        const painDocId = makeTodayPainEventDocId(dateKey, sessionKey, exerciseId, eventIndex);
+        const stableEventIndex = ev.eventIndex ?? ev.legacyEventIndex ?? eventIndex;
+        if (usedEventIndexes.has(stableEventIndex)) {
+          throw new Error(`Duplicate TodayState pain-event slot ${stableEventIndex} for exercise "${exerciseId}".`);
+        }
+        usedEventIndexes.add(stableEventIndex);
+        const painDocId = makeTodayPainEventDocId(dateKey, sessionKey, exerciseId, stableEventIndex);
         const painData: TodayPainEventDocData = {
           ownerId,
           dateKey,
           workoutId,
           sessionKey,
           exerciseId,
-          eventIndex,
+          eventIndex: stableEventIndex,
           ...(ev.eventId ? { eventId: ev.eventId } : {}),
           location: ev.location,
           side: ev.side,
@@ -655,7 +661,9 @@ export function reassembleTodayStateFromSubcollections(
     if (!cleanEv) continue;
     const eventIndex =
       typeof raw.eventIndex === 'number' && Number.isInteger(raw.eventIndex) ? raw.eventIndex : 0;
-    const event = cleanEv.eventId ? cleanEv : { ...cleanEv, legacyEventIndex: eventIndex };
+    const event = cleanEv.eventId
+      ? { ...cleanEv, eventIndex }
+      : { ...cleanEv, eventIndex, legacyEventIndex: eventIndex };
     const list = painByEx.get(exerciseId) || [];
     list.push({ eventIndex, event });
     painByEx.set(exerciseId, list);
