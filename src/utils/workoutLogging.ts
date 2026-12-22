@@ -279,7 +279,6 @@ export function scopeTodayStateToWorkout(
   }
 
   const didStripStaleIds =
-    forceWorkoutSwitch ||
     uniqueStripped.length > 0 ||
     nextCompleted.length !== currentCompleted.length ||
     nextSkipped.length !== currentSkipped.length ||
@@ -287,7 +286,7 @@ export function scopeTodayStateToWorkout(
     Object.keys(nextSets).length !== Object.keys(currentSets).length ||
     Object.keys(nextFeedback).length !== Object.keys(currentFeedback).length;
 
-  if (!didStripStaleIds && !needsWorkoutIdBind) {
+  if (!didStripStaleIds && !needsWorkoutIdBind && !forceWorkoutSwitch) {
     return {
       scopedState: todayState,
       didStripStaleIds: false,
