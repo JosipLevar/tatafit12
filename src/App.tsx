@@ -871,7 +871,7 @@ function TataFitDashboard({
     const updatedState: TodayState = {
       ...base,
       dateKey: currentDateStr,
-      updatedAt: new Date().toISOString(),
+      updatedAt: mutationAt,
       workoutId: plannedBaseWorkout.id,
       completedExerciseIds: base.completedExerciseIds.filter(id => id !== original.id),
       skippedExerciseIds: (base.skippedExerciseIds || []).filter(id => id !== original.id),
