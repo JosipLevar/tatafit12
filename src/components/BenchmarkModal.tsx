@@ -489,7 +489,7 @@ export const BenchmarkModal: React.FC<BenchmarkModalProps> = ({
       className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/85 backdrop-blur-sm overflow-y-auto"
       role="dialog"
       aria-modal="true"
-      aria-label="Benchmark 2.0 unos rezultata"
+      aria-labelledby="benchmark-modal-title"
     >
       <div className="bg-slate-900 border border-amber-500/40 rounded-3xl max-w-2xl w-full shadow-2xl overflow-hidden my-4">
         {/* Header */}
@@ -499,7 +499,7 @@ export const BenchmarkModal: React.FC<BenchmarkModalProps> = ({
               <Trophy className="w-6 h-6" />
             </div>
             <div className="min-w-0">
-              <h2 className="text-lg font-black text-white leading-tight">
+              <h2 id="benchmark-modal-title" className="text-lg font-black text-white leading-tight">
                 {draft.isEditingExisting
                   ? `Uredi Benchmark (${formatZagrebDateNice(effectiveDateKey)})`
                   : isRetroactive
