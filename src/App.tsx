@@ -1152,21 +1152,20 @@ function TataFitDashboard({
     setProgression(reconciledProgression);
     saveProgression(reconciledProgression, profileId);
 
-    // Free up today's workout state so today immediately gets a fresh workout for the afternoon
+    // Free up today's workout state. Use the same durable tombstone path as an explicit
+    // workout switch so the old normalized session cannot rehydrate after this reset.
+    const { scopedState } = scopeTodayStateToWorkout(
+      todayStateRef.current,
+      { ...displayedWorkout, id: '', exercises: [] } as DailyWorkout,
+      tataWorkoutMode,
+      !!todayReadiness?.isVolumeReduced,
+      true
+    );
     const freshTodayState: TodayState = {
+      ...scopedState,
       dateKey: currentDateStr,
       workoutId: null,
-      completedExerciseIds: [],
-      skippedExerciseIds: [],
-      exerciseStatusVersions: {},
-      deletedExerciseSets: {},
-      deletedExerciseFeedback: {},
-      deletedPainEvents: {},
-      exerciseReps: {},
       exerciseReplacements: {},
-      exerciseSets: {},
-      exerciseFeedback: {},
-      sessionStartedAt: null,
       customWorkoutSwap: null,
       customAiWorkout: null,
       warmupCompleted: false,
@@ -1565,17 +1564,18 @@ function TataFitDashboard({
         todayReadiness?.level
       );
       if (nextGeneratedForToday.id !== generatedWorkout.id) {
+        const { scopedState } = scopeTodayStateToWorkout(
+          todayStateRef.current,
+          nextGeneratedForToday,
+          tataWorkoutMode,
+          !!todayReadiness?.isVolumeReduced,
+          true
+        );
         nextTodayState = {
-          ...todayStateRef.current,
+          ...scopedState,
           workoutId: nextGeneratedForToday.id,
           warmupCompleted: false,
-          completedExerciseIds: [],
-          skippedExerciseIds: [],
-          exerciseReps: {},
           exerciseReplacements: {},
-          exerciseSets: {},
-          exerciseFeedback: {},
-          sessionStartedAt: null,
         };
         todayStateRef.current = nextTodayState;
         setTodayState(nextTodayState);
