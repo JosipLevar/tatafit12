@@ -680,7 +680,9 @@ export function buildReliableWorkoutLog(params: BuildReliableWorkoutLogParams): 
             );
             const painEventsToMerge = hasExplicitPainEvents
               ? sanitizeExercisePainEvents((rawFeedback as ExerciseExecutionFeedback).painEvents) || []
-              : sanitizeExercisePainEvents(row.painEvents) || [];
+              : feedbackDeletedAtMs > 0
+                ? []
+                : sanitizeExercisePainEvents(row.painEvents) || [];
             const nextPainEvents = feedbackWasDeleted
               ? []
               : painEventsToMerge.filter(event => {
@@ -691,13 +693,13 @@ export function buildReliableWorkoutLog(params: BuildReliableWorkoutLogParams): 
                   return deletedAtMs === 0 || timestampMs(event.updatedAt) > deletedAtMs;
                 });
 
-            const nextRpe = feedbackWasDeleted ? undefined : explicitFb?.rpe ?? row.rpe;
-            const nextQuality = feedbackWasDeleted
-              ? undefined
-              : explicitFb?.executionQuality ?? row.executionQuality;
+            const nextRpe = explicitFb?.rpe ?? (feedbackDeletedAtMs > 0 ? undefined : row.rpe);
+            const nextQuality =
+              explicitFb?.executionQuality ??
+              (feedbackDeletedAtMs > 0 ? undefined : row.executionQuality);
 
-            let nextPainRating = feedbackWasDeleted ? undefined : row.painRating;
-            let nextPainSource = feedbackWasDeleted ? undefined : row.painRatingSource;
+            let nextPainRating = feedbackDeletedAtMs > 0 ? undefined : row.painRating;
+            let nextPainSource = feedbackDeletedAtMs > 0 ? undefined : row.painRatingSource;
             if (!feedbackWasDeleted && explicitFb) {
               if (explicitFb.painRating !== undefined) {
                 nextPainRating = Math.round(explicitFb.painRating);
