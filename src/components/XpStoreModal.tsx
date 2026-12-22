@@ -82,7 +82,12 @@ export const XpStoreModal: React.FC<XpStoreModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-md overflow-y-auto animate-in fade-in duration-200">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="xp-store-title"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-md overflow-y-auto animate-in fade-in duration-200"
+    >
       <div className="relative w-full max-w-xl bg-slate-900 border border-slate-800 rounded-3xl p-6 md:p-8 shadow-2xl text-slate-100 my-8">
         
         {/* Header */}
@@ -92,14 +97,16 @@ export const XpStoreModal: React.FC<XpStoreModalProps> = ({
               <ShoppingBag className="w-5 h-5" />
             </div>
             <div>
-              <h2 className="text-xl font-bold tracking-tight text-white flex items-center gap-2">
+              <h2 id="xp-store-title" className="text-xl font-bold tracking-tight text-white flex items-center gap-2">
                 Tata Trgovina Nagrada
               </h2>
               <p className="text-xs text-slate-400">Zaradi bodove disciplinom, zamijeni ih za zaslužene nagrade</p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
+            aria-label="Zatvori trgovinu"
             className="p-2 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
           >
             <X className="w-5 h-5" />
@@ -222,6 +229,7 @@ export const XpStoreModal: React.FC<XpStoreModalProps> = ({
         <div className="mt-6 pt-4 border-t border-slate-800 flex items-center justify-between gap-2 text-xs text-slate-400">
           <span>Snaga = 120 XP · Tata Mode = 20–75 XP · Tjedni bonusi = +140 XP</span>
           <button
+            type="button"
             onClick={onClose}
             className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-medium transition-colors shrink-0"
           >
