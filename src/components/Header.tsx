@@ -78,7 +78,7 @@ export const Header: React.FC<HeaderProps> = ({
                 onClick={onOpenReadinessModal}
                 aria-label={zoneMeta.label}
                 title={zoneMeta.label}
-                className="min-w-[36px] min-h-[36px] sm:min-w-[40px] sm:min-h-[40px] flex items-center justify-center rounded-full hover:bg-slate-900/90 transition-colors cursor-pointer"
+                className="hidden sm:flex min-w-[36px] min-h-[36px] sm:min-w-[40px] sm:min-h-[40px] items-center justify-center rounded-full hover:bg-slate-900/90 transition-colors cursor-pointer"
               >
                 <span className={`w-3.5 h-3.5 rounded-full transition-all ${zoneMeta.dotClass}`} />
               </button>
@@ -186,6 +186,11 @@ export const Header: React.FC<HeaderProps> = ({
             </button>
             {isQuickMenuOpen && (
               <div role="menu" aria-label="Ostale opcije" className="absolute right-0 top-full mt-2 w-56 rounded-xl border border-slate-700 bg-slate-900 p-2 shadow-xl z-50">
+                {onOpenReadinessModal && (
+                  <button type="button" role="menuitem" onClick={() => { setIsQuickMenuOpen(false); onOpenReadinessModal(); }} className="w-full min-h-11 rounded-lg px-3 text-left text-sm text-slate-200 hover:bg-slate-800 flex items-center gap-2">
+                    <span className={`h-2.5 w-2.5 rounded-full ${zoneMeta.dotClass.split(' ')[0]}`} /> Procjena spremnosti
+                  </button>
+                )}
                 {onOpenBackupSync && (
                   <button type="button" role="menuitem" onClick={() => { setIsQuickMenuOpen(false); onOpenBackupSync(); }} className="w-full min-h-11 rounded-lg px-3 text-left text-sm text-slate-200 hover:bg-slate-800 flex items-center gap-2">
                     <Cloud className="w-4 h-4" /> Sigurnosna kopija i sinkronizacija
