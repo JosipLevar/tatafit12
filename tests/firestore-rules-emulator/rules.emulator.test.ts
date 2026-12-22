@@ -376,6 +376,65 @@ describe('Phase 5.1.3 Emulator – allow list, sigurnost upita, negativni payloa
     );
   });
 
+  it('allows recordUpdatedAt mutations for normalized TodayState sets and pain events', async () => {
+    await seedOwnerProfile();
+    const db = ownerDb();
+    const setRef = doc(
+      db,
+      'users',
+      OWNER_UID,
+      'todaySets',
+      makeTodaySetDocId(DATE_KEY, 'workout_morning_a', 'legs_box_squat', 1)
+    );
+    const painRef = doc(
+      db,
+      'users',
+      OWNER_UID,
+      'todayPainEvents',
+      makeTodayPainEventDocId(DATE_KEY, 'workout_morning_a', 'legs_box_squat', 0)
+    );
+
+    await assertSucceeds(setDoc(setRef, {
+      ownerId: OWNER_UID,
+      dateKey: DATE_KEY,
+      workoutId: 'workout_morning_a',
+      sessionKey: 'workout_morning_a',
+      exerciseId: 'legs_box_squat',
+      setNumber: 1,
+      status: 'completed',
+      reps: 10,
+      recordUpdatedAt: '2026-12-21T10:00:00.000Z',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }));
+    await assertSucceeds(updateDoc(setRef, {
+      reps: 12,
+      recordUpdatedAt: '2026-12-21T10:05:00.000Z',
+      updatedAt: serverTimestamp(),
+    }));
+
+    await assertSucceeds(setDoc(painRef, {
+      ownerId: OWNER_UID,
+      dateKey: DATE_KEY,
+      workoutId: 'workout_morning_a',
+      sessionKey: 'workout_morning_a',
+      exerciseId: 'legs_box_squat',
+      eventIndex: 0,
+      location: 'knee',
+      side: 'left',
+      intensity: 3,
+      onset: 'during_exercise',
+      recordUpdatedAt: '2026-12-21T10:00:00.000Z',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }));
+    await assertSucceeds(updateDoc(painRef, {
+      intensity: 4,
+      recordUpdatedAt: '2026-12-21T10:05:00.000Z',
+      updatedAt: serverTimestamp(),
+    }));
+  });
+
   it('odbija neispravne enumove, raspone, ghost polja, neispravan docId format i izmjenu nepromjenjivih ključeva', async () => {
     await seedOwnerProfile();
     const db = ownerDb();
