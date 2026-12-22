@@ -648,6 +648,28 @@ export interface ExerciseStatusSelection {
   exerciseStatusVersions?: Record<string, ExerciseStatusVersion>;
 }
 
+export function createExerciseStatusVersions(
+  completedExerciseIds: readonly string[],
+  skippedExerciseIds: readonly string[],
+  nowIso = new Date().toISOString(),
+  previous: Record<string, ExerciseStatusVersion> = {}
+): Record<string, ExerciseStatusVersion> {
+  const completed = new Set(completedExerciseIds);
+  const skipped = new Set(skippedExerciseIds);
+  const result: Record<string, ExerciseStatusVersion> = { ...previous };
+  for (const id of new Set([
+    ...Object.keys(previous),
+    ...completedExerciseIds,
+    ...skippedExerciseIds,
+  ])) {
+    result[id] = {
+      status: completed.has(id) ? 'completed' : skipped.has(id) ? 'skipped' : 'unconfirmed',
+      updatedAt: nowIso,
+    };
+  }
+  return result;
+}
+
 /**
  * Mutually-exclusive toggle for marking/unmarking an exercise as completed.
  * - Marking completed removes the exercise from `skippedExerciseIds`.
