@@ -255,6 +255,29 @@ export function filterTodayStateElementsByTombstones<T extends Partial<TodayStat
   const setTombstones = relevant.filter(item => item.kind === 'set');
   const feedbackTombstones = relevant.filter(item => item.kind === 'feedback');
   const painTombstones = relevant.filter(item => item.kind === 'pain_event');
+  const statusTombstones = relevant.filter(item => item.kind === 'exercise_status');
+  const statusUpdatedAt = sanitizeExerciseStatusUpdatedAtMap(state.statusUpdatedAt);
+  const completedDeletes = new Map<string, string>();
+  const skippedDeletes = new Map<string, string>();
+  for (const item of statusTombstones) {
+    if (item.legacyKey === 'completed') {
+      const previous = completedDeletes.get(item.exerciseId);
+      if (!previous || item.deletedAt > previous) completedDeletes.set(item.exerciseId, item.deletedAt);
+    } else if (item.legacyKey === 'skipped') {
+      const previous = skippedDeletes.get(item.exerciseId);
+      if (!previous || item.deletedAt > previous) skippedDeletes.set(item.exerciseId, item.deletedAt);
+    }
+  }
+  const completedExerciseIds = (state.completedExerciseIds || []).filter(id => {
+    const deletedAt = completedDeletes.get(id);
+    const updatedAt = statusUpdatedAt[id]?.completed;
+    return !deletedAt || Boolean(updatedAt && updatedAt > deletedAt);
+  });
+  const skippedExerciseIds = (state.skippedExerciseIds || []).filter(id => {
+    const deletedAt = skippedDeletes.get(id);
+    const updatedAt = statusUpdatedAt[id]?.skipped;
+    return !deletedAt || Boolean(updatedAt && updatedAt > deletedAt);
+  });
 
   const exerciseSets = sanitizeExerciseSetsMap(state.exerciseSets);
   for (const [exerciseId, sets] of Object.entries(exerciseSets)) {
@@ -301,6 +324,9 @@ export function filterTodayStateElementsByTombstones<T extends Partial<TodayStat
 
   return {
     ...state,
+    ...(state.completedExerciseIds !== undefined || completedDeletes.size > 0 ? { completedExerciseIds } : {}),
+    ...(state.skippedExerciseIds !== undefined || skippedDeletes.size > 0 ? { skippedExerciseIds } : {}),
+    ...(state.statusUpdatedAt !== undefined ? { statusUpdatedAt } : {}),
     ...(state.exerciseSets !== undefined ? { exerciseSets } : {}),
     ...(state.exerciseFeedback !== undefined ? { exerciseFeedback } : {}),
   } as T;
@@ -1306,15 +1332,15 @@ export function mergeTodayStatesSafely(
 
   const mergedCompleted = Array.from(
     new Set([
-      ...(localToday.completedExerciseIds || []),
-      ...(remoteToday.completedExerciseIds || []),
+      ...(filteredLocal.completedExerciseIds || []),
+      ...(filteredRemote.completedExerciseIds || []),
     ])
   );
   const completedSet = new Set(mergedCompleted);
   const mergedSkipped = Array.from(
     new Set([
-      ...(localToday.skippedExerciseIds || []),
-      ...(remoteToday.skippedExerciseIds || []),
+      ...(filteredLocal.skippedExerciseIds || []),
+      ...(filteredRemote.skippedExerciseIds || []),
     ])
   ).filter(id => !completedSet.has(id));
 
@@ -1328,6 +1354,10 @@ export function mergeTodayStatesSafely(
     filteredRemote.exerciseFeedback,
     preferRemoteOnConflict
   );
+  const mergedStatusUpdatedAt = mergeExerciseStatusUpdatedAtMaps(
+    filteredLocal.statusUpdatedAt,
+    filteredRemote.statusUpdatedAt
+  );
   const mergedStartedAt = pickEarlierSessionStartedAt(
     localToday.sessionStartedAt,
     remoteToday.sessionStartedAt
@@ -1337,6 +1367,7 @@ export function mergeTodayStatesSafely(
     dateKey: currentZagrebDate,
     ...(mergedUpdatedAt ? { updatedAt: mergedUpdatedAt } : {}),
     deletionTombstones: mergedTombstones,
+    statusUpdatedAt: mergedStatusUpdatedAt,
     workoutId: localWid || remoteWid || null,
     completedExerciseIds: mergedCompleted,
     skippedExerciseIds: mergedSkipped,
