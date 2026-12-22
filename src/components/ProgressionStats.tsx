@@ -106,7 +106,7 @@ export const ProgressionStats: React.FC<ProgressionStatsProps> = ({
 
   return (
     <div className="space-y-6">
-      {view === 'progress' && progressSection === 'weekly' && (
+      {view === 'progress' && (
         <nav aria-label="Navigacija napretka" className="grid grid-cols-2 sm:grid-cols-4 gap-2">
           {([
             { id: 'overview', label: 'Pregled' },
