@@ -1867,13 +1867,14 @@ export function subscribeToCloudData(
     });
     const hydrated = await hydrateNormalizedWorkoutLogDocs(user.uid, activeRawDocs);
     if (!active || currentSeq !== logsSeq) return;
+    const pendingIdentitiesAtEmit = new Set(
+      (getPendingLocalDeletionLogs?.() || []).map(item => getCanonicalWorkoutLogIdentity(item))
+    );
     const logsForMerge = filterWorkoutLogsByDeletionTombstones([
       ...hydrated.completeLogs,
       ...hydrated.incompleteWritingLogs.map(w => w.incompleteMarkerLog),
     ], tombstones).filter(
-      log => !new Set((getPendingLocalDeletionLogs?.() || []).map(item => getCanonicalWorkoutLogIdentity(item))).has(
-        getCanonicalWorkoutLogIdentity(log)
-      )
+      log => !pendingIdentitiesAtEmit.has(getCanonicalWorkoutLogIdentity(log))
     );
     logsForMerge.sort((a, b) => b.dateKey.localeCompare(a.dateKey));
     onLogsUpdate(logsForMerge);
