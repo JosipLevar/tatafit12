@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { useDialogAccessibility } from '../hooks/useDialogAccessibility';
 import confetti from 'canvas-confetti';
 import {
   Trophy,
@@ -145,6 +146,7 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
   onClose,
   onSubmitLog,
 }) => {
+  const dialogRef = useDialogAccessibility(isOpen, onClose);
   const [difficulty, setDifficulty] = useState<'too_easy' | 'just_right' | 'too_hard' | undefined>(undefined);
   const [painRating, setPainRating] = useState<number | undefined>(undefined);
   const [notes, setNotes] = useState<string>('');
@@ -416,6 +418,8 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-md animate-in fade-in duration-200">
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby="workout-completion-title"
