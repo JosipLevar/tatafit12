@@ -279,6 +279,7 @@ export function scopeTodayStateToWorkout(
   }
 
   const didStripStaleIds =
+    forceWorkoutSwitch ||
     uniqueStripped.length > 0 ||
     nextCompleted.length !== currentCompleted.length ||
     nextSkipped.length !== currentSkipped.length ||
