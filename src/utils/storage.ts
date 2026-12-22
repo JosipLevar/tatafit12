@@ -6,6 +6,7 @@ import {
   ExerciseExecutionFeedback,
   DailyWorkout,
   PerformedSetRecord,
+  TodayStateDeletionTombstone,
   WorkoutType,
   ProfileId,
 } from '../types/workout';
@@ -17,6 +18,7 @@ import {
   resolveAnyStoredWorkoutSessionId,
   sanitizeExerciseFeedbackMap,
   sanitizeExerciseSetsMap,
+  sanitizeTodayStateDeletionTombstones,
   sanitizeWorkoutLogForImport,
 } from './workoutLogSanitizer';
 import { getWorkoutLogEffectiveRecencyMs, getWorkoutLogKey } from './normalizedFirestoreCodec';
@@ -471,6 +473,8 @@ export interface TodayState {
   exerciseSets?: Record<string, PerformedSetRecord[]>;
   /** Phase 5.1: Structured per-exercise live feedback (explicit RPE, quality, legacy pain, 0–10 painEvents). */
   exerciseFeedback?: Record<string, ExerciseExecutionFeedback>;
+  /** Pending element-level deletions retained locally until the cloud tombstone ledger is durable. */
+  deletionTombstones?: TodayStateDeletionTombstone[];
   /** Phase 5.1: Optional ISO timestamp when active workout execution started on this dateKey. */
   sessionStartedAt?: string | null;
   customWorkoutSwap?: WorkoutType | null;
@@ -572,6 +576,7 @@ export function loadTodayState(
           exerciseReplacements: parsed.exerciseReplacements || {},
           exerciseSets: sanitizeExerciseSetsMap(parsed.exerciseSets),
           exerciseFeedback: sanitizeExerciseFeedbackMap(parsed.exerciseFeedback),
+          deletionTombstones: sanitizeTodayStateDeletionTombstones(parsed.deletionTombstones),
           sessionStartedAt,
           customWorkoutSwap: parsed.customWorkoutSwap || null,
           customAiWorkout: parsed.customAiWorkout || null,
