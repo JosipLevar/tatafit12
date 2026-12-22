@@ -53,7 +53,7 @@ test('development login, readiness, navigation, rest-day logging and re-authenti
 
   // 3. Bottom navigation must switch between all three primary application areas.
   await page.getByRole('button', { name: 'Bedževi', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Bedževi' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Bedževi', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Dnevnik', exact: true }).click();
   await expect(page.getByText('Tjedni pregled', { exact: false }).first()).toBeVisible();
   await page.getByRole('button', { name: 'Danas', exact: true }).click();
