@@ -1052,22 +1052,31 @@ function resolveExerciseStatusSnapshot(state: TodayState): ExerciseStatusMergeRe
   const versions: Record<string, ExerciseStatusVersion> = {
     ...(state.exerciseStatusVersions || {}),
   };
+  const statusDeletions = expandTodayStateDeletionLedger(state.deletionLedger || {}).exerciseStatuses;
   const completed = new Set<string>();
   const skipped = new Set<string>();
   const allIds = new Set([
     ...Object.keys(versions),
+    ...Object.keys(statusDeletions),
     ...(state.completedExerciseIds || []),
     ...(state.skippedExerciseIds || []),
   ]);
   for (const id of allIds) {
-    const status = versions[id]?.status ||
-      ((state.completedExerciseIds || []).includes(id)
-        ? 'completed'
+    const version = versions[id] || (
+      (state.completedExerciseIds || []).includes(id)
+        ? { status: 'completed' as const, updatedAt: '1970-01-01T00:00:00.000Z' }
         : (state.skippedExerciseIds || []).includes(id)
-          ? 'skipped'
-          : 'unconfirmed');
-    if (status === 'completed') completed.add(id);
-    if (status === 'skipped') skipped.add(id);
+          ? { status: 'skipped' as const, updatedAt: '1970-01-01T00:00:00.000Z' }
+          : undefined
+    );
+    const deletedAt = statusDeletions[id];
+    const effectiveVersion =
+      deletedAt && timestampMs(deletedAt) >= timestampMs(version?.updatedAt)
+        ? { status: 'unconfirmed' as const, updatedAt: deletedAt }
+        : version;
+    if (effectiveVersion) versions[id] = effectiveVersion;
+    if (effectiveVersion?.status === 'completed') completed.add(id);
+    if (effectiveVersion?.status === 'skipped') skipped.add(id);
   }
   return {
     versions,
@@ -1090,8 +1099,6 @@ function mergeExerciseStatusVersions(
   } as TodayState;
   const localSnapshot = resolveExerciseStatusSnapshot(localToday);
   const remoteSnapshot = resolveExerciseStatusSnapshot(remoteState);
-  const localExplicit = localToday.exerciseStatusVersions || {};
-  const remoteExplicit = remoteToday.exerciseStatusVersions || {};
   const versions: Record<string, ExerciseStatusVersion> = {};
   const completed = new Set<string>();
   const skipped = new Set<string>();
@@ -1130,7 +1137,7 @@ function mergeExerciseStatusVersions(
     }
     if (!winner) continue;
 
-    const hasExplicitVersion = Boolean(localExplicit[id] || remoteExplicit[id]);
+    const hasExplicitVersion = Boolean(localSnapshot.versions[id] || remoteSnapshot.versions[id]);
     if (!hasExplicitVersion) {
       // Preserve the legacy rule: completed wins over skipped when neither side has versions.
       if (
