@@ -287,7 +287,7 @@ export function filterTodayStateElementsByTombstones<T extends Partial<TodayStat
     if (painDeletes.length > 0 && feedback.painEvents?.length) {
       const keptEvents = feedback.painEvents.filter((event, index) => {
         if (event.eventId) return !painDeletes.some(item => item.elementId === event.eventId);
-        const legacyIndex = event.eventIndex ?? event.eventIndex ?? event.legacyEventIndex ?? index;
+        const legacyIndex = event.eventIndex ?? event.legacyEventIndex ?? index;
         return !painDeletes.some(item => item.legacyKey === `eventIndex:${legacyIndex}`);
       });
       const cleaned = sanitizeExerciseExecutionFeedback({
@@ -336,7 +336,7 @@ export function applyExerciseFeedbackToTodayState(
           state, 'pain_event', exId,
           event.eventId
             ? { elementId: event.eventId }
-            : { legacyKey: `eventIndex:${event.eventIndex ?? event.eventIndex ?? event.legacyEventIndex ?? index}` },
+            : { legacyKey: `eventIndex:${event.eventIndex ?? event.legacyEventIndex ?? index}` },
           timestamp
         ));
       });
@@ -400,7 +400,7 @@ export function applyExerciseFeedbackToTodayState(
       state, 'pain_event', exId,
       event.eventId
         ? { elementId: event.eventId }
-        : { legacyKey: `eventIndex:${event.eventIndex ?? event.eventIndex ?? event.legacyEventIndex ?? index}` },
+        : { legacyKey: `eventIndex:${event.eventIndex ?? event.legacyEventIndex ?? index}` },
       timestamp
     ));
   });
