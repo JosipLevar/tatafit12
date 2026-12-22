@@ -1354,12 +1354,69 @@ export async function saveProfileToCloud(
       'todayPainEvents'
     );
 
-    const deleteRefs: Array<ReturnType<typeof doc>> = [
-      ...deleteSetIds.map(id => doc(db, 'users', user.uid, 'todaySets', id)),
-      ...deleteFeedbackIds.map(id => doc(db, 'users', user.uid, 'todayExerciseFeedback', id)),
-      ...deletePainIds.map(id => doc(db, 'users', user.uid, 'todayPainEvents', id)),
-    ];
-    await commitDeleteRefsInBatches(deleteRefs);
+    const conditionalDeleteOps: TodayStateConditionalDeleteOp[] = [];
+
+    for (const id of deleteSetIds) {
+      const existing = existingSetMap.get(id);
+      if (!existing) continue;
+      const exerciseId = typeof existing.exerciseId === 'string' ? existing.exerciseId : '';
+      const setNumber = typeof existing.setNumber === 'number' ? String(existing.setNumber) : '';
+      const deletedAt = mergedToday.deletedExerciseSets?.[exerciseId]?.[setNumber];
+      const deletedAtMs = extractComparableTimestampMs(deletedAt);
+      if (!exerciseId || !setNumber || deletedAtMs === null) continue;
+      conditionalDeleteOps.push({
+        ref: doc(db, 'users', user.uid, 'todaySets', id),
+        shouldDelete: current =>
+          (extractComparableTimestampMs(current.recordUpdatedAt) ?? 0) <= deletedAtMs,
+      });
+    }
+
+    for (const id of deleteFeedbackIds) {
+      const existing = existingFeedbackMap.get(id);
+      if (!existing) continue;
+      const exerciseId = typeof existing.exerciseId === 'string' ? existing.exerciseId : '';
+      const deletedAtMs = extractComparableTimestampMs(
+        mergedToday.deletedExerciseFeedback?.[exerciseId]
+      );
+      if (!exerciseId || deletedAtMs === null) continue;
+      conditionalDeleteOps.push({
+        ref: doc(db, 'users', user.uid, 'todayExerciseFeedback', id),
+        shouldDelete: current =>
+          (extractComparableTimestampMs(current.feedbackUpdatedAt) ?? 0) <= deletedAtMs,
+      });
+    }
+
+    const incomingPainVersions = new Map<string, number>();
+    for (const item of bundle.painEvents) {
+      const raw = item.data as unknown as Record<string, unknown>;
+      const key = `${String(raw.exerciseId || '')}::${todayPainEventDeletionKey(raw)}`;
+      const versionMs = extractComparableTimestampMs(raw.recordUpdatedAt) ?? 0;
+      incomingPainVersions.set(key, Math.max(incomingPainVersions.get(key) ?? 0, versionMs));
+    }
+    for (const id of deletePainIds) {
+      const existing = existingPainMap.get(id);
+      if (!existing) continue;
+      const exerciseId = typeof existing.exerciseId === 'string' ? existing.exerciseId : '';
+      const eventKey = todayPainEventDeletionKey(existing);
+      const identity = `${exerciseId}::${eventKey}`;
+      const deletedAtMs = extractComparableTimestampMs(
+        mergedToday.deletedPainEvents?.[exerciseId]?.[eventKey]
+      );
+      const incomingVersionMs = incomingPainVersions.get(identity);
+      if (deletedAtMs === null && incomingVersionMs === undefined) continue;
+      conditionalDeleteOps.push({
+        ref: doc(db, 'users', user.uid, 'todayPainEvents', id),
+        shouldDelete: current => {
+          const currentVersionMs = extractComparableTimestampMs(current.recordUpdatedAt) ?? 0;
+          if (incomingVersionMs !== undefined && currentVersionMs <= incomingVersionMs) return true;
+          return deletedAtMs !== null && currentVersionMs <= deletedAtMs;
+        },
+      });
+    }
+
+    // Re-check each candidate in a transaction. A concurrent device may have recreated or
+    // updated an element after our paginated read; never delete a version newer than its marker.
+    await commitConditionalTodayStateDeletes(conditionalDeleteOps);
 
     // Step 5: Safe handoff cleanup if today's session transitioned from unassigned ('__unassigned__')
     // to a concrete workoutId (bound docs are already safely committed in Step 2).
