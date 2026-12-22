@@ -357,7 +357,7 @@ export function applyExerciseFeedbackToTodayState(
     const oldEvent = previousEvents.find(candidate => painEventKey(candidate) === painEventKey(event));
     const updatedAt = oldEvent
       ? oldEvent.updatedAt
-      : event.updatedAt || sanitizedWithoutTimestamp?.updatedAt || mutationAt;
+      : mutationAt;
     return {
       ...event,
       ...(updatedAt ? { updatedAt } : {}),
