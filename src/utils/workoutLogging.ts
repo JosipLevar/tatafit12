@@ -258,10 +258,21 @@ export function applyExerciseFeedbackToTodayState(
     delete nextMap[exId];
     deletedExerciseFeedback[exId] = mutationAt;
   } else {
+    const comparableFeedback = (value: ExerciseExecutionFeedback) =>
+      JSON.stringify({
+        ...value,
+        updatedAt: undefined,
+        painEvents: (value.painEvents || []).map(({ updatedAt: _updatedAt, ...event }) => event),
+      });
+    const feedbackChanged =
+      !previous || comparableFeedback(previous) !== comparableFeedback(sanitizedWithoutTimestamp);
+    const feedbackUpdatedAt = feedbackChanged
+      ? mutationAt
+      : previous.updatedAt || sanitizedWithoutTimestamp.updatedAt;
     const withTimestamp = sanitizeExerciseExecutionFeedback({
       ...sanitizedWithoutTimestamp,
       painEvents: nextEvents,
-      updatedAt: mutationAt,
+      ...(feedbackUpdatedAt ? { updatedAt: feedbackUpdatedAt } : {}),
     });
     if (withTimestamp) {
       nextMap[exId] = withTimestamp;
