@@ -1645,15 +1645,8 @@ export function mergeTodayStatesSafely(
     remoteToday.exerciseReplacementVersions
   );
   const mergedDeletedExerciseReplacements = mergeDeletionTimestampMaps(
-    mergeDeletionTimestampMaps(
-      localToday.deletedExerciseReplacements,
-      remoteToday.deletedExerciseReplacements
-    ),
-    Object.fromEntries(
-      Object.entries(mergedDeletionLedger)
-        .filter(([key]) => key.startsWith('reset::'))
-        .map(([key, value]) => [key, value])
-    )
+    localToday.deletedExerciseReplacements,
+    remoteToday.deletedExerciseReplacements
   );
   const replacementIds = new Set([
     ...Object.keys(localToday.exerciseReplacements || {}),
