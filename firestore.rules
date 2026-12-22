@@ -719,11 +719,15 @@ service cloud.firestore {
     function hasMonotonicTodayStateDeletionLedger(incomingToday, existingToday) {
       let incomingLedger = incomingToday.get('deletionLedger', {});
       let existingLedger = existingToday.get('deletionLedger', {});
-      return incomingLedger is map
-        && existingLedger is map
-        && incomingLedger.keys().hasAll(existingLedger.keys())
-        && incomingLedger.diff(existingLedger).removedKeys().size() == 0
-        && incomingLedger.diff(existingLedger).changedKeys().size() == 0;
+      return incomingToday.dateKey != existingToday.dateKey
+        || incomingToday.get('workoutId', null) != existingToday.get('workoutId', null)
+        || (
+          incomingLedger is map
+          && existingLedger is map
+          && incomingLedger.keys().hasAll(existingLedger.keys())
+          && incomingLedger.diff(existingLedger).removedKeys().size() == 0
+          && incomingLedger.diff(existingLedger).changedKeys().size() == 0
+        );
     }
 
     function isValidUserProfileUpdate(inc, ex) {
