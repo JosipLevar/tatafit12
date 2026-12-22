@@ -52,6 +52,7 @@ import {
 } from '../../src/utils/normalizedFirestoreCodec';
 
 const PROJECT_ID = 'tatafit-phase513-rules-test';
+const DATABASE_ID = 'ai-studio-tatafit-e1f312a9-a235-4224-b2bc-edf3b8ba6b55';
 const OWNER_UID = 'owner_joza_001';
 const OTHER_UID = 'other_user_999';
 const DATE_KEY = '2026-12-18';
@@ -128,7 +129,7 @@ function makeBaseWorkoutLogDoc(
 
 async function seedOwnerProfile(todayOverrides: Record<string, unknown> = {}) {
   await testEnv.withSecurityRulesDisabled(async ctx => {
-    const adminDb = ctx.firestore();
+    const adminDb = ctx.firestore(DATABASE_ID);
     const now = Timestamp.fromDate(new Date('2026-12-18T08:00:00.000Z'));
     await setDoc(doc(adminDb, 'users', OWNER_UID), {
       ownerId: OWNER_UID,
@@ -144,19 +145,19 @@ async function seedOwnerProfile(todayOverrides: Record<string, unknown> = {}) {
 function ownerDb() {
   return testEnv
     .authenticatedContext(OWNER_UID, { email: 'joza@example.com', email_verified: true })
-    .firestore();
+    .firestore(DATABASE_ID);
 }
 
 function unverifiedOwnerDb() {
   return testEnv
     .authenticatedContext(OWNER_UID, { email: 'joza@example.com', email_verified: false })
-    .firestore();
+    .firestore(DATABASE_ID);
 }
 
 function otherUserDb() {
   return testEnv
     .authenticatedContext(OTHER_UID, { email: 'other@example.com', email_verified: true })
-    .firestore();
+    .firestore(DATABASE_ID);
 }
 
 before(async () => {
@@ -1406,7 +1407,7 @@ describe('Benchmark 2.0 Emulator – Eksplicitna potvrda hadExercisePain === fal
 
     // Seed pre-existing legacy user document bypassing rules (simulating historical production doc)
     await testEnv.withSecurityRulesDisabled(async context => {
-      await setDoc(doc(context.firestore(), 'users', OWNER_UID), {
+      await setDoc(doc(context.firestore(DATABASE_ID), 'users', OWNER_UID), {
         ownerId: OWNER_UID,
         displayName: 'Joza',
         progression: legacyProg,
@@ -1756,7 +1757,7 @@ describe('Benchmark 2.0 Emulator – Eksplicitna potvrda hadExercisePain === fal
     const historicalSessionId = `hist_${'a'.repeat(80)}`; // 85 chars (65..128)
     const historicalDocId = `${DATE_KEY}__workout_challenge__${historicalSessionId}`.slice(0, 128);
     await testEnv.withSecurityRulesDisabled(async ctx => {
-      await setDoc(doc(ctx.firestore(), 'users', OWNER_UID, 'workoutLogs', historicalDocId), {
+      await setDoc(doc(ctx.firestore(DATABASE_ID), 'users', OWNER_UID, 'workoutLogs', historicalDocId), {
         ownerId: OWNER_UID,
         sessionId: historicalSessionId,
         dateKey: DATE_KEY,
@@ -1823,7 +1824,7 @@ describe('Benchmark 2.0 Emulator – Eksplicitna potvrda hadExercisePain === fal
 
     // Seed pre-existing historical v1 completed WorkoutLog bypassing rules
     await testEnv.withSecurityRulesDisabled(async ctx => {
-      await setDoc(doc(ctx.firestore(), 'users', OWNER_UID, 'workoutLogs', logId), {
+      await setDoc(doc(ctx.firestore(DATABASE_ID), 'users', OWNER_UID, 'workoutLogs', logId), {
         ownerId: OWNER_UID,
         dateKey: DATE_KEY,
         workoutId: 'workout_benchmark',
