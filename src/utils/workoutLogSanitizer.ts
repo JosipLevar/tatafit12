@@ -533,7 +533,7 @@ export function sanitizeExerciseFeedbackMap(
  * Sanitizes pending TodayState element deletions retained locally until the cloud ledger
  * has durably accepted them. Missing stable IDs are represented by a legacy semantic key.
  */
-export function sanitizeExerciseStatusGenerationIdsMap(
+export function sanitizeExerciseStatusUpdatedAtMap(
   raw: unknown
 ): Record<string, { completed?: string; skipped?: string }> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
@@ -541,14 +541,8 @@ export function sanitizeExerciseStatusGenerationIdsMap(
   for (const [exerciseId, value] of Object.entries(raw as Record<string, unknown>)) {
     if (!exerciseId || exerciseId.length > 120 || !value || typeof value !== 'object' || Array.isArray(value)) continue;
     const item = value as Record<string, unknown>;
-    const completed =
-      typeof item.completed === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(item.completed)
-        ? item.completed
-        : undefined;
-    const skipped =
-      typeof item.skipped === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(item.skipped)
-        ? item.skipped
-        : undefined;
+    const completed = parseIsoTimestampString(item.completed);
+    const skipped = parseIsoTimestampString(item.skipped);
     if (completed || skipped) {
       result[exerciseId] = {
         ...(completed ? { completed } : {}),
