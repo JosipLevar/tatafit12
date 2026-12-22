@@ -1811,6 +1811,31 @@ export function subscribeToCloudData(
     }
   );
 
+  const emitFilteredCloudLogs = async (
+    rawDocs: Array<{ id: string; data: Record<string, unknown> }>
+  ): Promise<void> => {
+    const currentSeq = ++logsSeq;
+    const [hydrated, tombstones] = await Promise.all([
+      hydrateNormalizedWorkoutLogDocs(user.uid, rawDocs),
+      fetchAllWorkoutLogDeletionTombstones(user.uid),
+    ]);
+    if (!active || currentSeq !== logsSeq) return;
+    const logsForMerge = filterWorkoutLogsByDeletionTombstones([
+      ...hydrated.completeLogs,
+      ...hydrated.incompleteWritingLogs.map(w => w.incompleteMarkerLog),
+    ], tombstones);
+    logsForMerge.sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+    onLogsUpdate(logsForMerge);
+  };
+
+  const handleLogReadError = (error: unknown) => {
+    try {
+      handleFirestoreError(error, OperationType.LIST, logsPath);
+    } catch {
+      // Logged structured error; never emit an unfiltered/partial history.
+    }
+  };
+
   const logsQuery = query(
     collection(db, 'users', user.uid, 'workoutLogs'),
     where('ownerId', '==', user.uid)
@@ -1819,47 +1844,35 @@ export function subscribeToCloudData(
   const unsubLogs = onSnapshot(
     logsQuery,
     snapshot => {
-      const currentSeq = ++logsSeq;
       const rawDocs = snapshot.docs.map(docSnap => ({
         id: docSnap.id,
         data: docSnap.data() as Record<string, unknown>,
       }));
-
-      void hydrateNormalizedWorkoutLogDocs(user.uid, rawDocs)
-        .then(async hydrated => {
-          if (!active || currentSeq !== logsSeq) return;
-          // A cloud log snapshot is not authoritative until the deletion ledger is read successfully.
-          const tombstones = await fetchAllWorkoutLogDeletionTombstones(user.uid);
-          if (!active || currentSeq !== logsSeq) return;
-          // Include incomplete markers only after applying the same durable deletion filter.
-          const logsForMerge = filterWorkoutLogsByDeletionTombstones([
-            ...hydrated.completeLogs,
-            ...hydrated.incompleteWritingLogs.map(w => w.incompleteMarkerLog),
-          ], tombstones);
-          logsForMerge.sort((a, b) => b.dateKey.localeCompare(a.dateKey));
-          onLogsUpdate(logsForMerge);
-        })
-        .catch(error => {
-          // Operational Rule #1: Abort without emitting partial workout logs on read failure
-          try {
-            handleFirestoreError(error, OperationType.LIST, logsPath);
-          } catch {
-            // Logged structured error
-          }
-        });
+      void emitFilteredCloudLogs(rawDocs).catch(handleLogReadError);
     },
-    error => {
-      try {
-        handleFirestoreError(error, OperationType.LIST, logsPath);
-      } catch {
-        // Logged structured error
-      }
-    }
+    handleLogReadError
+  );
+
+  // Listen to the deletion ledger independently: a tombstone must remove a stale local
+  // copy even when the deleted WorkoutLog had no cloud parent to trigger logsQuery.
+  const deletionsQuery = query(
+    collection(db, 'users', user.uid, 'workoutLogDeletions'),
+    where('ownerId', '==', user.uid)
+  );
+  const unsubDeletions = onSnapshot(
+    deletionsQuery,
+    () => {
+      void fetchAllUserWorkoutLogParentSnaps(user.uid)
+        .then(rawDocs => emitFilteredCloudLogs(rawDocs))
+        .catch(handleLogReadError);
+    },
+    handleLogReadError
   );
 
   return () => {
     active = false;
     unsubProfile();
     unsubLogs();
+    unsubDeletions();
   };
 }
