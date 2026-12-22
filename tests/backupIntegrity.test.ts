@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getDefaultProgression, importBackupJSON, exportBackupJSON, recoverPendingBackupImport } from '../src/utils/storage';
+import { getDefaultProgression, importBackupJSON, exportBackupJSON, recoverPendingBackupImport, loadWorkoutLogs } from '../src/utils/storage';
 import { getZagrebDateString } from '../src/utils/dateUtils';
 
 type Store = {
@@ -23,6 +23,7 @@ function makeStorage(): Store {
 const keys = {
   progression: 'tatafit_joza_progression_v1',
   logs: 'tatafit_joza_logs_v1',
+  quarantine: 'tatafit_joza_logs_quarantine_v1',
   today: 'tatafit_joza_today_v1',
 };
 
@@ -186,6 +187,49 @@ test('C6.2: export emits a versioned backup with the active profile and all thre
     assert.ok(parsed.progression);
     assert.ok(Array.isArray(parsed.workoutLogs));
     assert.equal(parsed.todayState.dateKey, todayDate);
+  } finally {
+    if (descriptor) Object.defineProperty(globalThis, 'localStorage', descriptor);
+    else delete (globalThis as { localStorage?: unknown }).localStorage;
+  }
+});
+
+
+test('C6.2: local log loading keeps valid history and quarantines the untouched mixed payload', () => {
+  const storage = makeStorage();
+  const valid = validLog();
+  const invalid = { ...validLog(), dateKey: '2026-02-30', workoutId: 'invalid-date' };
+  const raw = JSON.stringify([valid, invalid]);
+  storage.setItem(keys.logs, raw);
+  storage.setItem('tatafit_joza_seed_v1', 'true');
+  storage.setItem('tatafit_joza_back_2026_11_13_v1', 'true');
+
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage });
+  try {
+    const logs = loadWorkoutLogs('joza');
+    assert.equal(logs.length, 1);
+    assert.equal(logs[0].workoutId, valid.workoutId);
+    assert.equal(storage.getItem(keys.quarantine), raw);
+    assert.equal(storage.getItem(keys.logs), raw);
+  } finally {
+    if (descriptor) Object.defineProperty(globalThis, 'localStorage', descriptor);
+    else delete (globalThis as { localStorage?: unknown }).localStorage;
+  }
+});
+
+test('C6.2: corrupt local WorkoutLog JSON is quarantined byte-for-byte', () => {
+  const storage = makeStorage();
+  const raw = '[{"dateKey":';
+  storage.setItem(keys.logs, raw);
+  storage.setItem('tatafit_joza_seed_v1', 'true');
+  storage.setItem('tatafit_joza_back_2026_11_13_v1', 'true');
+
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage });
+  try {
+    assert.deepEqual(loadWorkoutLogs('joza'), []);
+    assert.equal(storage.getItem(keys.quarantine), raw);
+    assert.equal(storage.getItem(keys.logs), raw);
   } finally {
     if (descriptor) Object.defineProperty(globalThis, 'localStorage', descriptor);
     else delete (globalThis as { localStorage?: unknown }).localStorage;
