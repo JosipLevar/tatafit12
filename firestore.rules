@@ -240,7 +240,11 @@ service cloud.firestore {
           'equipmentInventory',
           'challengeState',
           'preferences',
-          'updatedAt'
+          'updatedAt',
+          'exerciseStatusVersions',
+          'deletedExerciseSets',
+          'deletedExerciseFeedback',
+          'deletedPainEvents'
         ])
         && prog.calisthenicsLevel >= 1 && prog.calisthenicsLevel <= 100
         && prog.totalWorkoutsCompleted >= 0 && prog.totalWorkoutsCompleted <= 100000
@@ -676,6 +680,10 @@ service cloud.firestore {
         && ts.get('exerciseReplacements', {}).keys().size() <= 30
         && ts.get('exerciseSets', {}).keys().size() <= 60
         && ts.get('exerciseFeedback', {}).keys().size() <= 60
+        && ts.get('exerciseStatusVersions', {}).keys().size() <= 60
+        && ts.get('deletedExerciseSets', {}).keys().size() <= 60
+        && ts.get('deletedExerciseFeedback', {}).keys().size() <= 60
+        && ts.get('deletedPainEvents', {}).keys().size() <= 60
         && (!('sessionStartedAt' in ts) || ts.sessionStartedAt == null || ts.sessionStartedAt.matches('^.{10,40}$'))
         && (!('customWorkoutSwap' in ts) || ts.customWorkoutSwap == null || ts.customWorkoutSwap.matches('^.{0,40}$'))
         && (!('customAiWorkout' in ts) || ts.customAiWorkout == null || ts.customAiWorkout.keys().size() <= 20)
