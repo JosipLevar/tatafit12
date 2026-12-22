@@ -307,7 +307,18 @@ describe('P1.8 TodayState deletion ledger security', () => {
       })
     );
 
-    // A new date starts a new active TodayState and may reset its session-scoped ledger.
+    // A same-day workout switch must still preserve the active date's ledger.
+    await assertFails(
+      updateDoc(profileRef, {
+        todayState: makeBaseTodayState({
+          workoutId: 'workout_same_day_switch',
+          deletionLedger: {},
+        }),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // A later date starts a new active TodayState and may reset its ledger.
     await assertSucceeds(
       updateDoc(profileRef, {
         todayState: makeBaseTodayState({
