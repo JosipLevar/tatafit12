@@ -18,6 +18,7 @@ import {
 } from '../src/utils/normalizedFirestoreCodec';
 import {
   mergeCloudAndLocalData,
+  mergeTodayStateForCloudWrite,
   sanitizeProgressionForFirestore,
   sanitizeTodayStateForFirestore,
 } from '../src/utils/cloudSync';
@@ -240,6 +241,58 @@ describe('P1.8 TodayState deletion integrity', () => {
     assert.equal(reassembled?.exerciseFeedback?.squat?.painEvents?.[0]?.updatedAt, painUpdatedAt);
     assert.deepEqual(reassembled?.deletedExerciseSets, today.deletedExerciseSets);
     assert.deepEqual(reassembled?.deletionLedger, today.deletionLedger);
+  });
+
+  it('preserves newer cloud child records when a stale device saves an unrelated profile change', () => {
+    const local = {
+      ...makeToday('2026-12-21T15:00:00.000Z', 'same_workout'),
+      exerciseSets: {
+        squat: [{ setNumber: 1, status: 'completed', reps: 8, updatedAt: '2026-12-21T14:00:00.000Z' }],
+      },
+    } as unknown as TodayState;
+    const remoteRoot = makeToday('2026-12-21T16:00:00.000Z', 'same_workout');
+    const merged = mergeTodayStateForCloudWrite(
+      local,
+      remoteRoot,
+      {
+        sets: [{
+          exerciseId: 'squat',
+          setNumber: 1,
+          status: 'completed',
+          reps: 10,
+          recordUpdatedAt: '2026-12-21T16:00:00.000Z',
+        }],
+        feedback: [],
+        painEvents: [],
+      },
+      {}
+    );
+
+    assert.equal(merged.exerciseSets?.squat?.[0]?.reps, 10);
+    assert.equal(merged.exerciseSets?.squat?.[0]?.updatedAt, '2026-12-21T16:00:00.000Z');
+  });
+
+  it('applies cloud deletion markers before a stale device attempts to save', () => {
+    const deletedAt = '2026-12-21T15:00:00.000Z';
+    const local = {
+      ...makeToday('2026-12-21T14:00:00.000Z', 'same_workout'),
+      exerciseSets: {
+        squat: [{ setNumber: 1, status: 'completed', reps: 8, updatedAt: '2026-12-21T14:00:00.000Z' }],
+      },
+    } as unknown as TodayState;
+    const remoteRoot = makeToday('2026-12-21T16:00:00.000Z', 'same_workout');
+    const merged = mergeTodayStateForCloudWrite(
+      local,
+      remoteRoot,
+      { sets: [], feedback: [], painEvents: [] },
+      { 'set::squat::1::2026-12-21T15:00:00.000Z': deletedAt }
+    );
+
+    assert.equal(merged.exerciseSets?.squat?.length || 0, 0);
+    assert.equal(
+      merged.deletedExerciseSets?.squat?.['1'],
+      deletedAt
+    );
   });
 
   it('allows explicit exercise-status recreation after a newer deletion marker', () => {
