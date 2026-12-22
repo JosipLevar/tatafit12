@@ -261,6 +261,7 @@ export function scopeTodayStateToWorkout(
       completedExerciseIds: nextCompleted,
       skippedExerciseIds: nextSkipped,
       exerciseStatusVersions: nextStatusVersions,
+      deletionLedger: nextDeletionLedger,
       deletedExerciseSets: nextDeletedExerciseSets,
       deletedExerciseFeedback: nextDeletedExerciseFeedback,
       deletedPainEvents: nextDeletedPainEvents,
