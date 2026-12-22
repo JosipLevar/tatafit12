@@ -870,3 +870,17 @@ These items must be resolved during UX-0 before coding:
 - 2026-12-22: Model C hybrid navigation explicitly approved by product owner.
 - 2026-12-22: This document records the complete target UX/UI specification and phased implementation plan.
 - 2026-12-22: No application UI implementation is included in this commit.
+
+
+## 14. Specification cross-check against current implementation
+
+A final targeted check against the current `main` source and package manifest adds these implementation constraints:
+
+- The package manifest currently has no dedicated client-side routing dependency. Route implementation must therefore select and justify a compatible lightweight solution (or a deliberately small custom History API adapter) before UX-1; do not assume React Router is already installed.
+- The current `activeTab` is local state in `App.tsx` with values `daily | badges | history`. The current `BottomNav` is a three-item navigation component. The five-destination model therefore requires a deliberate migration of navigation identifiers and active-tab ownership, not a superficial label replacement.
+- `App.tsx` owns substantial workout state, including `todayState`, completed/skipped exercise IDs, reps, sets, replacements, feedback, and warm-up completion. This is a useful starting point for preserving the active workout, but route changes must be proven not to remount or reset the state owner.
+- Existing `todayState` is loaded through the current date/profile persistence path. Do not infer that every transient UI state (for example, open modal, focused exercise, timer display, unsaved input) is persisted merely because workout state is persisted.
+- The current `BottomNav` does not use its `unlockedBadgeCount` prop and has no explicit navigation label or `aria-current`. The redesigned navigation must decide whether to show a meaningful unread/unlocked count; if no clear user benefit exists, remove the unused prop rather than displaying a misleading badge.
+- The current app uses React 19, Vite 8, and Tailwind 4. Any routing or layout implementation must be compatible with this stack and must not introduce a heavyweight dependency without a concrete requirement.
+
+This cross-check does not authorize implementation. It narrows the technical choices to be resolved in UX-0.
