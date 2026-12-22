@@ -247,7 +247,9 @@ export function applyExerciseFeedbackToTodayState(
 
   const nextEvents = nextEventsRaw.map(event => {
     const oldEvent = previousEvents.find(candidate => painEventKey(candidate) === painEventKey(event));
-    const updatedAt = oldEvent ? oldEvent.updatedAt : event.updatedAt || mutationAt;
+    const updatedAt = oldEvent
+      ? oldEvent.updatedAt
+      : event.updatedAt || sanitizedWithoutTimestamp?.updatedAt || mutationAt;
     return {
       ...event,
       ...(updatedAt ? { updatedAt } : {}),
@@ -267,7 +269,7 @@ export function applyExerciseFeedbackToTodayState(
     const feedbackChanged =
       !previous || comparableFeedback(previous) !== comparableFeedback(sanitizedWithoutTimestamp);
     const feedbackUpdatedAt = feedbackChanged
-      ? mutationAt
+      ? (!previous && sanitizedWithoutTimestamp.updatedAt ? sanitizedWithoutTimestamp.updatedAt : mutationAt)
       : previous.updatedAt || sanitizedWithoutTimestamp.updatedAt;
     const withTimestamp = sanitizeExerciseExecutionFeedback({
       ...sanitizedWithoutTimestamp,
