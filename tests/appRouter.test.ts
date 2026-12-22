@@ -23,6 +23,9 @@ describe('app route parsing', () => {
   it('parses dated diary routes and rejects malformed dates', () => {
     assert.deepEqual(parseAppRoute('/diary/2026-12-22'), { name: 'diary', date: '2026-12-22' });
     assert.deepEqual(parseAppRoute('/diary/not-a-date'), { name: 'today' });
+    assert.deepEqual(parseAppRoute('/diary/2026-02-30'), { name: 'today' });
+    assert.deepEqual(parseAppRoute('/diary/2026-13-01'), { name: 'today' });
+    assert.equal(getAppRoutePath({ name: 'diary', date: '2026-02-30' }), '/diary');
   });
 
   it('parses nested destinations', () => {
