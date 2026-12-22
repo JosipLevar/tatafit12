@@ -2073,6 +2073,42 @@ export function subscribeToCloudData(
   let profileSeq = 0;
   let logsSeq = 0;
 
+  const handleProfileReadError = (error: unknown) => {
+    try {
+      handleFirestoreError(error, OperationType.LIST, `${profilePath}/todaySets`);
+    } catch {
+      // Logged structured error; never emit a partial TodayState.
+    }
+  };
+
+  const emitProfileState = async (
+    progression: Partial<UserProgression>,
+    rootToday: Partial<TodayState>,
+    currentSeq: number
+  ): Promise<void> => {
+    const ledger = await fetchAllTodayStateDeletionTombstones(user.uid);
+    let hydratedToday: Partial<TodayState> = rootToday;
+    if (
+      typeof rootToday.dateKey === 'string' &&
+      /^\\d{4}-\\d{2}-\\d{2}$/.test(rootToday.dateKey)
+    ) {
+      const { sessionKey } = resolveSessionIdentity(rootToday.workoutId);
+      const sub = await fetchAllActiveTodaySessionSubcollections(
+        user.uid,
+        rootToday.dateKey,
+        sessionKey
+      );
+      hydratedToday = reassembleTodayStateFromSubcollections(rootToday, {
+        sets: sub.sets.docs.map(d => d.data),
+        feedback: sub.feedback.docs.map(d => d.data),
+        painEvents: sub.painEvents.docs.map(d => d.data),
+      }) || rootToday;
+    }
+    if (!active || currentSeq !== profileSeq) return;
+    const filteredToday = attachTodayStateDeletionTombstones(hydratedToday, ledger);
+    onProfileUpdate(progression, filteredToday || hydratedToday);
+  };
+
   const unsubProfile = onSnapshot(
     doc(db, 'users', user.uid),
     snapshot => {
@@ -2081,34 +2117,7 @@ export function subscribeToCloudData(
       const data = snapshot.data();
       const progression = (data.progression as Partial<UserProgression>) || {};
       const rootToday = (data.todayState as Partial<TodayState>) || {};
-
-      if (
-        typeof rootToday.dateKey === 'string' &&
-        /^\d{4}-\d{2}-\d{2}$/.test(rootToday.dateKey)
-      ) {
-        const { sessionKey } = resolveSessionIdentity(rootToday.workoutId);
-        void fetchAllActiveTodaySessionSubcollections(user.uid, rootToday.dateKey, sessionKey)
-          .then(sub => {
-            if (!active || currentSeq !== profileSeq) return;
-            const hydratedToday =
-              reassembleTodayStateFromSubcollections(rootToday, {
-                sets: sub.sets.docs.map(d => d.data),
-                feedback: sub.feedback.docs.map(d => d.data),
-                painEvents: sub.painEvents.docs.map(d => d.data),
-              }) || rootToday;
-            onProfileUpdate(progression, hydratedToday);
-          })
-          .catch(error => {
-            // Operational Rule #1: Never overwrite local TodayState with partial subcollection data
-            try {
-              handleFirestoreError(error, OperationType.LIST, `${profilePath}/todaySets`);
-            } catch {
-              // Logged structured error; aborted cleanly without emitting partial update
-            }
-          });
-      } else {
-        onProfileUpdate(progression, rootToday);
-      }
+      void emitProfileState(progression, rootToday, currentSeq).catch(handleProfileReadError);
     },
     error => {
       try {
@@ -2117,6 +2126,29 @@ export function subscribeToCloudData(
         // Logged structured error
       }
     }
+  );
+
+  // A deletion marker may commit even if a later child batch fails before the profile root
+  // is updated. Listen to the ledger independently so stale local elements are filtered.
+  const todayDeletionQuery = query(
+    collection(db, 'users', user.uid, 'todayStateDeletions'),
+    where('ownerId', '==', user.uid)
+  );
+  const unsubTodayDeletions = onSnapshot(
+    todayDeletionQuery,
+    () => {
+      const currentSeq = ++profileSeq;
+      void getDoc(doc(db, 'users', user.uid))
+        .then(snapshot => {
+          if (!snapshot.exists() || !active || currentSeq !== profileSeq) return;
+          const data = snapshot.data();
+          const progression = (data.progression as Partial<UserProgression>) || {};
+          const rootToday = (data.todayState as Partial<TodayState>) || {};
+          return emitProfileState(progression, rootToday, currentSeq);
+        })
+        .catch(handleProfileReadError);
+    },
+    handleProfileReadError
   );
 
   const emitFilteredCloudLogs = async (
@@ -2190,6 +2222,7 @@ export function subscribeToCloudData(
   return () => {
     active = false;
     unsubProfile();
+    unsubTodayDeletions();
     unsubLogs();
     unsubDeletions();
   };
