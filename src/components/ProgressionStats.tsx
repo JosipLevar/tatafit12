@@ -97,6 +97,7 @@ export const ProgressionStats: React.FC<ProgressionStatsProps> = ({
   return (
     <div className="space-y-6">
       {view === 'progress' && (
+        <>
       {/* TataFit 2.0 Korak 3B.3: Weekly Review (last 7 days vs previous 7 days) */}
       <WeeklyReviewCard
         progression={progression}
@@ -104,9 +105,11 @@ export const ProgressionStats: React.FC<ProgressionStatsProps> = ({
         asOfDateKey={todayStr}
       />
 
+        </>
       )}
 
       {view === 'diary' && (
+        <>
       {/* Interactive Monthly Calendar & Day Workout Inspector */}
       <WorkoutCalendar
         progression={progression}
@@ -120,9 +123,11 @@ export const ProgressionStats: React.FC<ProgressionStatsProps> = ({
         onMoveTodayLogToYesterday={onMoveTodayLogToYesterday}
       />
 
+        </>
       )}
 
       {view === 'progress' && (
+        <>
       {/* Active 72h Overload & Joint-Reaction Monitor Banner */}
       {loadAnalysis.activeWatchEvents.length > 0 && (
         <div className="bg-slate-900 border border-sky-500/35 rounded-3xl p-5 space-y-3">
@@ -174,9 +179,11 @@ export const ProgressionStats: React.FC<ProgressionStatsProps> = ({
         </div>
       )}
 
+        </>
       )}
 
       {view === 'more' && (
+        <>
       {/* Integrated Tata Vodič Banner */}
       <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 flex flex-col sm:flex-row items-center justify-between gap-4">
         <div className="flex items-center gap-3">
@@ -200,9 +207,11 @@ export const ProgressionStats: React.FC<ProgressionStatsProps> = ({
         )}
       </div>
 
+        </>
       )}
 
       {view === 'more' && (
+        <>
       {/* Cloud Sync & Backup Banner */}
       <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 flex flex-col sm:flex-row items-center justify-between gap-4">
         <div className="flex items-center gap-3">
@@ -231,9 +240,11 @@ export const ProgressionStats: React.FC<ProgressionStatsProps> = ({
         )}
       </div>
 
+        </>
       )}
 
       {view === 'more' && (
+        <>
       {/* Moja Oprema (Phase 1 Equipment Inventory) */}
       <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 space-y-3.5">
         <div className="flex items-start justify-between gap-3 flex-wrap">
@@ -289,9 +300,11 @@ export const ProgressionStats: React.FC<ProgressionStatsProps> = ({
         </div>
       </div>
 
+        </>
       )}
 
       {view === 'progress' && (
+        <>
       {/* Overview Stat Cards Grid */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4">
@@ -341,9 +354,11 @@ export const ProgressionStats: React.FC<ProgressionStatsProps> = ({
         </div>
       </div>
 
+        </>
       )}
 
       {view === 'progress' && (
+        <>
       {/* Progressive Levels Overview */}
       <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5">
         <h3 className="text-base font-bold text-white mb-4 flex items-center gap-2">
@@ -415,9 +430,11 @@ export const ProgressionStats: React.FC<ProgressionStatsProps> = ({
         </div>
       </div>
 
+        </>
       )}
 
       {view === 'progress' && (
+        <>
       {/* Monthly Benchmark History & Active Scaling */}
       <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 space-y-4">
         <div>
@@ -568,9 +585,11 @@ export const ProgressionStats: React.FC<ProgressionStatsProps> = ({
         )}
       </div>
 
+        </>
       )}
 
       {view === 'diary' && (
+        <>
       {/* Workout Logs History & Pain Tracker */}
       <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5">
         <h3 className="text-base font-bold text-white mb-4 flex items-center gap-2">
@@ -704,6 +723,7 @@ export const ProgressionStats: React.FC<ProgressionStatsProps> = ({
           </div>
         )}
       </div>
+        </>
       )}
 
     </div>
