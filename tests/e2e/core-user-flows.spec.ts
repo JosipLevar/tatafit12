@@ -178,7 +178,7 @@ test('development login, readiness, navigation, rest-day logging and re-authenti
 });
 
 
-test('mobile layouts stay within narrow device viewports', async ({ page }) => {
+test('responsive navigation and screens stay within mobile and desktop viewports', async ({ page }) => {
   await signInWithDevelopmentPin(page, true);
 
   const readinessHeading = page.getByRole('heading', { name: 'Procjena Spremnosti' });
@@ -191,10 +191,7 @@ test('mobile layouts stay within narrow device viewports', async ({ page }) => {
     await expect(readinessHeading).toBeHidden();
   }
 
-  for (const width of [320, 360, 375, 390, 430]) {
-    await page.setViewportSize({ width, height: 844 });
-    await expect(page.getByRole('navigation', { name: 'Glavna navigacija' })).toBeVisible();
-
+  const checkNoHorizontalOverflow = async (width: number) => {
     const overflow = await page.evaluate(() => {
       const viewportWidth = document.documentElement.clientWidth;
       return Array.from(document.body.querySelectorAll<HTMLElement>('*'))
@@ -213,7 +210,30 @@ test('mobile layouts stay within narrow device viewports', async ({ page }) => {
           width: Math.round(element.getBoundingClientRect().width),
         }));
     });
-
     expect(overflow, `Horizontal overflow at viewport width ${width}px`).toEqual([]);
+  };
+
+  for (const width of [320, 360, 375, 390, 430]) {
+    await page.setViewportSize({ width, height: 844 });
+    await expect(page.locator('nav.fixed[aria-label="Glavna navigacija"]')).toBeVisible();
+
+    for (const destination of ['Danas', 'Dnevnik', 'Napredak', 'Nagrade', 'Više']) {
+      await page.getByRole('button', { name: destination, exact: true }).click();
+      await checkNoHorizontalOverflow(width);
+    }
+  }
+
+  for (const width of [600, 768, 899]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(page.locator('nav.fixed[aria-label="Glavna navigacija"]')).toBeVisible();
+    await expect(page.locator('aside nav[aria-label="Glavna navigacija"]')).toBeHidden();
+    await checkNoHorizontalOverflow(width);
+  }
+
+  for (const width of [1024, 1280, 1920]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(page.locator('aside nav[aria-label="Glavna navigacija"]')).toBeVisible();
+    await expect(page.locator('nav.fixed[aria-label="Glavna navigacija"]')).toBeHidden();
+    await checkNoHorizontalOverflow(width);
   }
 });
