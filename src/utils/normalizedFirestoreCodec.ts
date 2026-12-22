@@ -706,15 +706,34 @@ export function reassembleTodayStateFromSubcollections(
     const eventKey = (event: ExercisePainEvent) =>
       `${event.location}|${event.side}|${event.intensity}|${event.onset}|${event.setNumber ?? ''}|${event.note ?? ''}`;
     const eventsByKey = new Map<string, ExercisePainEvent>();
-    for (const event of legacyEntry.painEvents || []) eventsByKey.set(eventKey(event), event);
+    const legacyEventKeys = new Set<string>();
+    for (const event of legacyEntry.painEvents || []) {
+      const key = eventKey(event);
+      legacyEventKeys.add(key);
+      eventsByKey.set(key, event);
+    }
+    const normalizedEventKeys: string[] = [];
     for (const event of normalizedEntry.painEvents || []) {
       const key = eventKey(event);
+      if (!eventsByKey.has(key)) normalizedEventKeys.push(key);
       const previous = eventsByKey.get(key);
       const previousMs = previous?.updatedAt ? Date.parse(previous.updatedAt) : 0;
       const nextMs = event.updatedAt ? Date.parse(event.updatedAt) : 0;
       if (!previous || nextMs >= previousMs) eventsByKey.set(key, event);
     }
-    const mergedEvents = Array.from(eventsByKey.values()).slice(0, MAX_PAIN_EVENTS_PER_EXERCISE_SUBCOLLECTION);
+    // Keep normalized event order first so a full legacy list cannot crowd out newly
+    // normalized events when enforcing the per-exercise cap.
+    const orderedEventKeys = [
+      ...normalizedEventKeys,
+      ...(normalizedEntry.painEvents || []).map(eventKey).filter((key, index, all) =>
+        !normalizedEventKeys.includes(key) && all.indexOf(key) === index
+      ),
+      ...Array.from(legacyEventKeys).filter(key => !normalizedEventKeys.includes(key)),
+    ];
+    const mergedEvents = orderedEventKeys
+      .map(key => eventsByKey.get(key))
+      .filter((event): event is ExercisePainEvent => Boolean(event))
+      .slice(0, MAX_PAIN_EVENTS_PER_EXERCISE_SUBCOLLECTION);
     if (mergedEvents.length > 0) mergedEntry.painEvents = mergedEvents;
     else delete mergedEntry.painEvents;
 
