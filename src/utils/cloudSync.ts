@@ -1077,14 +1077,14 @@ export async function saveProfileToCloud(
   const profilePath = `users/${user.uid}`;
   const ref = doc(db, 'users', user.uid);
   const safeProg = sanitizeProgressionForFirestore(progression);
-  const safeToday = sanitizeTodayStateForFirestore(todayState);
-  const bundle = buildNormalizedTodayStateBundle(todayState, user.uid);
   const displayName = (user.displayName || 'Joža').slice(0, 80);
 
   try {
     const snap = await getDoc(ref);
 
     if (!snap.exists()) {
+      const safeToday = sanitizeTodayStateForFirestore(todayState);
+      const bundle = buildNormalizedTodayStateBundle(todayState, user.uid);
       // Master Gate: create parent user profile first (without inline exerciseSets/exerciseFeedback)
       await setDoc(ref, {
         ownerId: user.uid,
@@ -1118,22 +1118,54 @@ export async function saveProfileToCloud(
       return;
     }
 
-    // Persist immutable deletion markers before any normalized child writes.
+    // Read the cloud deletion ledger and the currently active cloud session before writing anything.
+    // Profile saves are also triggered by unrelated progression changes, so incoming TodayState may
+    // be stale. Merge first to prevent an old device from overwriting or diff-deleting newer cloud data.
+    const existingRootToday =
+      (snap.data()?.todayState as Partial<TodayState> | undefined) || undefined;
+    const cloudDeletionLedger = await loadTodayStateDeletionLedger(user.uid, todayState.dateKey);
+    let remoteSessionKey: string | null = null;
+    let remoteSub: Awaited<ReturnType<typeof fetchAllActiveTodaySessionSubcollections>> | null = null;
+    if (existingRootToday?.dateKey === todayState.dateKey) {
+      remoteSessionKey = resolveSessionIdentity(existingRootToday.workoutId).sessionKey;
+      remoteSub = await fetchAllActiveTodaySessionSubcollections(
+        user.uid,
+        todayState.dateKey,
+        remoteSessionKey
+      );
+    }
+    const mergedToday = mergeTodayStateForCloudWrite(
+      todayState,
+      existingRootToday,
+      remoteSub
+        ? {
+            sets: remoteSub.sets.docs.map(d => d.data),
+            feedback: remoteSub.feedback.docs.map(d => d.data),
+            painEvents: remoteSub.painEvents.docs.map(d => d.data),
+          }
+        : null,
+      cloudDeletionLedger
+    );
+    const safeToday = sanitizeTodayStateForFirestore(mergedToday);
+    const bundle = buildNormalizedTodayStateBundle(mergedToday, user.uid);
+
+    // Persist the complete merged deletion ledger before any normalized child writes.
     await persistTodayStateDeletionLedger(
       user.uid,
       safeToday.dateKey as string,
-      todayState.deletionLedger || {}
+      mergedToday.deletionLedger || {}
     );
 
-    // Existing profile:
-    // Step 1: Exhaustive cursor-paginated read of ALL 3 active session subcollections scoped strictly to
-    // (ownerId, dateKey, sessionKey). If ANY collection fails to complete reading, abort immediately:
-    // NO diff-delete, NO stripping of legacy inline fields.
-    const existingSub = await fetchAllActiveTodaySessionSubcollections(
-      user.uid,
-      bundle.dateKey,
-      bundle.sessionKey
-    );
+    // Exhaustively read the destination session before diff-delete. Reuse the remote read
+    // when it is already the active destination; otherwise fetch the destination independently.
+    const existingSub =
+      remoteSub && remoteSessionKey === bundle.sessionKey
+        ? remoteSub
+        : await fetchAllActiveTodaySessionSubcollections(
+            user.uid,
+            bundle.dateKey,
+            bundle.sessionKey
+          );
 
     const existingSetMap = new Map(existingSub.sets.docs.map(d => [d.id, d.data]));
     const existingFeedbackMap = new Map(existingSub.feedback.docs.map(d => [d.id, d.data]));
@@ -1235,7 +1267,6 @@ export async function saveProfileToCloud(
 
     // Step 5: Safe handoff cleanup if today's session transitioned from unassigned ('__unassigned__')
     // to a concrete workoutId (bound docs are already safely committed in Step 2).
-    const existingRootToday = (snap.data()?.todayState as Partial<TodayState> | undefined) || undefined;
     if (
       existingRootToday?.dateKey === bundle.dateKey &&
       normalizeWorkoutId(existingRootToday.workoutId) === null &&
