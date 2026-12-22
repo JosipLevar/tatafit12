@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Flame, Clock, Zap, Info, Cloud, Lock } from 'lucide-react';
+import { Flame, Clock, Zap, Info, Cloud, Lock, MoreHorizontal } from 'lucide-react';
 import { getTimeUntilZagrebMidnight } from '../utils/dateUtils';
 import { getLevelInfo } from '../utils/xpEngine';
 import { DailyReadiness, ProfileId, UserProgression } from '../types/workout';
@@ -27,6 +27,7 @@ export const Header: React.FC<HeaderProps> = ({
   onSwitchProfile,
 }) => {
   const [countdown, setCountdown] = useState(getTimeUntilZagrebMidnight());
+  const [isQuickMenuOpen, setIsQuickMenuOpen] = useState(false);
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -136,7 +137,7 @@ export const Header: React.FC<HeaderProps> = ({
           {onOpenBackupSync && (
             <button
               onClick={onOpenBackupSync}
-              className={`w-9 h-9 rounded-xl border flex items-center justify-center transition-colors shrink-0 cursor-pointer ${
+              className={`hidden sm:flex w-9 h-9 rounded-xl border items-center justify-center transition-colors shrink-0 cursor-pointer ${
                 cloudUserEmail
                   ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-400 hover:bg-emerald-500/25'
                   : 'bg-slate-900 border-slate-800 hover:border-sky-500/40 text-sky-400 hover:text-sky-300'
@@ -154,7 +155,7 @@ export const Header: React.FC<HeaderProps> = ({
           {/* Dad Guide (Info) */}
           <button
             onClick={onOpenDadGuide}
-            className="w-9 h-9 rounded-xl bg-slate-900 border border-slate-800 hover:border-slate-700 flex items-center justify-center text-slate-300 hover:text-white transition-colors shrink-0 cursor-pointer"
+            className="hidden sm:flex w-9 h-9 rounded-xl bg-slate-900 border border-slate-800 hover:border-slate-700 items-center justify-center text-slate-300 hover:text-white transition-colors shrink-0 cursor-pointer"
             title="Vodič kroz aplikaciju"
           >
             <Info className="w-4 h-4 text-emerald-400" />
@@ -164,12 +165,43 @@ export const Header: React.FC<HeaderProps> = ({
           {onSwitchProfile && (
             <button
               onClick={onSwitchProfile}
-              className="w-9 h-9 rounded-xl bg-slate-900 border border-slate-800 hover:border-amber-500/40 flex items-center justify-center text-slate-300 hover:text-amber-300 transition-colors shrink-0 cursor-pointer"
+              className="hidden sm:flex w-9 h-9 rounded-xl bg-slate-900 border border-slate-800 hover:border-amber-500/40 items-center justify-center text-slate-300 hover:text-amber-300 transition-colors shrink-0 cursor-pointer"
               title="Zaključaj profil (Google prijava ostaje aktivna)"
             >
               <Lock className="w-3.5 h-3.5 text-amber-400" />
             </button>
           )}
+
+          {/* Compact mobile overflow for secondary global actions */}
+          <div className="relative sm:hidden">
+            <button
+              type="button"
+              aria-label="Ostale opcije"
+              aria-haspopup="menu"
+              aria-expanded={isQuickMenuOpen}
+              onClick={() => setIsQuickMenuOpen(open => !open)}
+              className="w-9 h-9 rounded-xl border border-slate-800 bg-slate-900 flex items-center justify-center text-slate-300"
+            >
+              <MoreHorizontal className="w-4 h-4" />
+            </button>
+            {isQuickMenuOpen && (
+              <div role="menu" aria-label="Ostale opcije" className="absolute right-0 top-full mt-2 w-56 rounded-xl border border-slate-700 bg-slate-900 p-2 shadow-xl z-50">
+                {onOpenBackupSync && (
+                  <button type="button" role="menuitem" onClick={() => { setIsQuickMenuOpen(false); onOpenBackupSync(); }} className="w-full min-h-11 rounded-lg px-3 text-left text-sm text-slate-200 hover:bg-slate-800 flex items-center gap-2">
+                    <Cloud className="w-4 h-4" /> Sigurnosna kopija i sinkronizacija
+                  </button>
+                )}
+                <button type="button" role="menuitem" onClick={() => { setIsQuickMenuOpen(false); onOpenDadGuide(); }} className="w-full min-h-11 rounded-lg px-3 text-left text-sm text-slate-200 hover:bg-slate-800 flex items-center gap-2">
+                  <Info className="w-4 h-4" /> Vodič kroz aplikaciju
+                </button>
+                {onSwitchProfile && (
+                  <button type="button" role="menuitem" onClick={() => { setIsQuickMenuOpen(false); onSwitchProfile(); }} className="w-full min-h-11 rounded-lg px-3 text-left text-sm text-slate-200 hover:bg-slate-800 flex items-center gap-2">
+                    <Lock className="w-4 h-4" /> Zaključaj profil
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       </div>
     </header>
