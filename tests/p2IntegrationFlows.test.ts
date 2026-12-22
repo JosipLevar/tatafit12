@@ -4,7 +4,7 @@ import type { DailyReadiness, WorkoutLog } from '../src/types/workout';
 import { getDefaultProgression } from '../src/utils/storage';
 import type { TodayState } from '../src/utils/storage';
 import { mergeCloudAndLocalData } from '../src/utils/cloudSync';
-import { getDailyActivityStatus } from '../src/utils/dailyActivityStatus';
+import { getDailyActivityStatus, getMovableMainSlotLog } from '../src/utils/dailyActivityStatus';
 import { generateWorkoutForDate } from '../src/utils/dailyWorkoutGenerator';
 import { computeXpReconciliation } from '../src/utils/xpEngine';
 import { getCanonicalWorkoutLogIdentity } from '../src/utils/workoutLogSanitizer';
@@ -113,6 +113,8 @@ describe('P2 – Integracijski tokovi aplikacije', () => {
       getCanonicalWorkoutLogIdentity(reverseStatus.primaryLog!)
     );
     assert.equal(forwardStatus.primaryLog?.sessionId, 'session_evening_2');
+    assert.equal(getMovableMainSlotLog(merged.workoutLogs, TODAY)?.sessionId, 'session_evening_2');
+    assert.equal(getMovableMainSlotLog([...merged.workoutLogs].reverse(), TODAY)?.sessionId, 'session_evening_2');
 
     const historicalWorkout = generateWorkoutForDate(
       TODAY,
