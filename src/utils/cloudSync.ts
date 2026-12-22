@@ -2090,7 +2090,7 @@ export function subscribeToCloudData(
     let hydratedToday: Partial<TodayState> = rootToday;
     if (
       typeof rootToday.dateKey === 'string' &&
-      /^\\d{4}-\\d{2}-\\d{2}$/.test(rootToday.dateKey)
+      /^\d{4}-\d{2}-\d{2}$/.test(rootToday.dateKey)
     ) {
       const { sessionKey } = resolveSessionIdentity(rootToday.workoutId);
       const sub = await fetchAllActiveTodaySessionSubcollections(
