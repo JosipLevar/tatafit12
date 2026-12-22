@@ -17,12 +17,18 @@ export type AppRouteName = AppRoute['name'];
 
 const DATE_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
+function isValidDateKey(value: string): boolean {
+  if (!DATE_KEY_PATTERN.test(value)) return false;
+  const date = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
 export function parseAppRoute(pathname: string): AppRoute {
   const path = pathname.replace(/\/+$/, '') || '/';
   if (path === '/' || path === '/today') return { name: 'today' };
   if (path === '/diary') return { name: 'diary' };
   const diaryDate = path.match(/^\/diary\/(\d{4}-\d{2}-\d{2})$/);
-  if (diaryDate && DATE_KEY_PATTERN.test(diaryDate[1])) {
+  if (diaryDate && isValidDateKey(diaryDate[1])) {
     return { name: 'diary', date: diaryDate[1] };
   }
   if (path === '/progress') return { name: 'progress' };
@@ -42,7 +48,7 @@ export function parseAppRoute(pathname: string): AppRoute {
 export function getAppRoutePath(route: AppRoute): string {
   switch (route.name) {
     case 'today': return '/today';
-    case 'diary': return route.date && DATE_KEY_PATTERN.test(route.date) ? `/diary/${route.date}` : '/diary';
+    case 'diary': return route.date && isValidDateKey(route.date) ? `/diary/${route.date}` : '/diary';
     case 'progress': return '/progress';
     case 'progress-weekly': return '/progress/weekly';
     case 'progress-benchmarks': return '/progress/benchmarks';
