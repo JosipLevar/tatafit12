@@ -886,8 +886,10 @@ export function computeAdaptiveRecommendation(
       balanceReport.categories.horizontal_push.daysSinceLastTrained <= 2) ||
     queueState.lastCompletedSlot === 'B';
 
-  const yesterdayLog = priorLogs.find(
-    l => l.status === 'completed' && diffDaysBetweenDateKeys(dateKey, l.dateKey) === 1
+  const yesterdayCompletedTypes = new Set(
+    priorLogs
+      .filter(l => l.status === 'completed' && diffDaysBetweenDateKeys(dateKey, l.dateKey) === 1)
+      .map(l => l.type)
   );
 
   for (const wType of candidateTypes) {
@@ -931,7 +933,7 @@ export function computeAdaptiveRecommendation(
     }
 
     // Avoid repeating identical workout type back-to-back
-    const sameTypeYesterdayPenalty = yesterdayLog?.type === wType ? 24 : 0;
+    const sameTypeYesterdayPenalty = yesterdayCompletedTypes.has(wType) ? 24 : 0;
 
     // 3. Rolling Queue slot alignment
     // Phase 3.1 (Korekcija B): Optional Trening D is eligible ONLY when >= 3 verified A/B/C main

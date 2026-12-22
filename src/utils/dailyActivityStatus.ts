@@ -77,7 +77,8 @@ function compareCompletedLogsPriority(a: WorkoutLog, b: WorkoutLog): number {
   if (aTime !== bTime) {
     return bTime.localeCompare(aTime);
   }
-  return a.workoutId.localeCompare(b.workoutId);
+  // Canonical identity resolves equal timestamps and equal workout IDs across distinct sessions.
+  return getCanonicalWorkoutLogIdentity(a).localeCompare(getCanonicalWorkoutLogIdentity(b));
 }
 
 /**
@@ -148,7 +149,7 @@ export function getDailyActivityStatus(
     };
   }
 
-  const restDayLog = logsForDate.find(l => l.status === 'rest_day') || null;
+  const restDayLog = logsForDate.filter(l => l.status === 'rest_day').sort(compareCompletedLogsPriority)[0] || null;
   if (restDayLog) {
     return {
       dateKey,
@@ -165,7 +166,7 @@ export function getDailyActivityStatus(
     };
   }
 
-  const skippedLog = logsForDate.find(l => l.status === 'skipped') || null;
+  const skippedLog = logsForDate.filter(l => l.status === 'skipped').sort(compareCompletedLogsPriority)[0] || null;
   if (skippedLog) {
     return {
       dateKey,

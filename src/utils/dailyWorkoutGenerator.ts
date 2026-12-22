@@ -19,6 +19,7 @@ import {
   normalizeUserEquipmentInventory,
 } from '../data/exerciseCatalog';
 import { getZagrebYesterdayDateString } from './dateUtils';
+import { getDailyActivityStatus } from './dailyActivityStatus';
 import {
   adaptWorkoutForOwnedEquipment,
   computeAdaptiveRecommendation,
@@ -328,9 +329,8 @@ export function generateWorkoutForDate(
   todayReadinessLevel?: ReadinessLevel
 ): DailyWorkout {
   const database = getWorkoutDatabase(progression, workoutLogs, targetDateStr);
-  const completedLog = workoutLogs.find(
-    l => l.dateKey === targetDateStr && l.status === 'completed'
-  );
+  const dailyStatus = getDailyActivityStatus(workoutLogs, targetDateStr);
+  const completedLog = dailyStatus.primaryLog?.status === 'completed' ? dailyStatus.primaryLog : null;
 
   if (completedLog) {
     let matched: DailyWorkout | undefined;
