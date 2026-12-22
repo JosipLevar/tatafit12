@@ -140,6 +140,7 @@ import {
   resolveExistingLogForEditTarget,
 } from './utils/dailyActivityStatus';
 import { Sparkles, Trophy, Zap } from 'lucide-react';
+import { getCurrentAppRoute, navigateToAppRoute, subscribeToAppRoute, AppRoute, AppRouteName } from './utils/appRouter';
 
 let postProfileDataDisabled = false;
 
@@ -331,7 +332,20 @@ function TataFitDashboard({
   );
   const todayStateRef = useRef<TodayState>(todayState);
   todayStateRef.current = todayState;
-  const [activeTab, setActiveTab] = useState<NavTab>('daily');
+  const [activeRoute, setActiveRoute] = useState<AppRoute>(() => getCurrentAppRoute());
+  useEffect(() => subscribeToAppRoute(() => setActiveRoute(getCurrentAppRoute())), []);
+  const activeTab: NavTab =
+    activeRoute.name === 'today' ? 'daily'
+    : activeRoute.name === 'rewards' || activeRoute.name === 'rewards-store' ? 'badges'
+    : 'history';
+  const handleTabChange = (tab: NavTab) => {
+    const route: AppRoute = tab === 'daily'
+      ? { name: 'today' }
+      : tab === 'badges'
+      ? { name: 'rewards' }
+      : { name: 'diary' };
+    navigateToAppRoute(route);
+  };
   const [customWorkoutSwap, setCustomWorkoutSwap] = useState<WorkoutType | null>(todayState.customWorkoutSwap || null);
   const [exerciseReplacements, setExerciseReplacements] = useState<Record<string, ExerciseItem>>(todayState.exerciseReplacements || {});
   const exerciseFeedback: Record<string, ExerciseExecutionFeedback> = todayState.exerciseFeedback || {};
@@ -2330,7 +2344,7 @@ function TataFitDashboard({
       {/* Bottom Thumb Navigation */}
       <BottomNav
         activeTab={activeTab}
-        onTabChange={setActiveTab}
+        onTabChange={handleTabChange}
         unlockedBadgeCount={unlockedBadgeCount}
       />
 
