@@ -1632,7 +1632,7 @@ export function mergeTodayStatesSafely(
     ledgerDeletions.globalResetAt
   );
   const globalResetAtMs = timestampMs(ledgerDeletions.globalResetAt);
-  const getReplacementActiveVersion = (state: TodayState, originalId: string): number => {
+  const getReplacementActiveVersion = (state: Partial<TodayState>, originalId: string): number => {
     const prefix = `replacement::${originalId}::active::`;
     let latest = 0;
     for (const [key, value] of Object.entries(state.deletionLedger || {})) {
