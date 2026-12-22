@@ -295,6 +295,24 @@ describe('P1.8 TodayState deletion integrity', () => {
     );
   });
 
+  it('applies durable deletion markers even when the cloud root has moved to another date', () => {
+    const deletedAt = '2026-12-21T15:00:00.000Z';
+    const local = {
+      ...makeToday('2026-12-21T14:00:00.000Z', 'same_workout'),
+      exerciseSets: {
+        squat: [{ setNumber: 1, status: 'completed', reps: 8, updatedAt: '2026-12-21T14:00:00.000Z' }],
+      },
+    } as unknown as TodayState;
+    const merged = mergeTodayStateForCloudWrite(
+      local,
+      makeToday('2026-12-20T20:00:00.000Z', 'yesterday_workout'),
+      null,
+      { 'set::squat::1::2026-12-21T15:00:00.000Z': deletedAt }
+    );
+
+    assert.equal(merged.exerciseSets?.squat?.length || 0, 0);
+  });
+
   it('allows explicit exercise-status recreation after a newer deletion marker', () => {
     const markedCompleted = toggleExerciseCompletedStatus(
       {
