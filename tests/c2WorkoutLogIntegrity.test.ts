@@ -201,6 +201,45 @@ describe('C2 WorkoutLog integrity', () => {
     assert.deepEqual(deletedAfterFailure, []);
   });
 
+  it('re-scans parents after tombstone creation to catch a save that raced the first scan', async () => {
+    const log = makeRunningLog('tombstone_race_session');
+    const lateParent = {
+      id: 'late_parent_path',
+      data: { sessionId: log.sessionId, dateKey: log.dateKey },
+    };
+    let scanCount = 0;
+    let beforeDeleteCount = 0;
+    const events: string[] = [];
+
+    const result = await deleteWorkoutLogWithAdapter({
+      log,
+      adapter: {
+        getParentDoc: async () => null,
+        listAllParentDocs: async () => {
+          scanCount += 1;
+          return scanCount === 1 ? [] : [lateParent];
+        },
+        beforeDelete: async ids => {
+          beforeDeleteCount += 1;
+          events.push(`tombstones:${ids.join(',')}`);
+        },
+        deleteDocAndChildren: async id => {
+          events.push(`delete:${id}`);
+          return { deletedChildCount: 0, deletedParent: true };
+        },
+      },
+    });
+
+    assert.equal(scanCount, 2);
+    assert.equal(beforeDeleteCount, 2);
+    assert.deepEqual(events, [
+      'tombstones:',
+      'tombstones:late_parent_path',
+      'delete:late_parent_path',
+    ]);
+    assert.deepEqual(result.deletedDocIds, ['late_parent_path']);
+  });
+
   it('does not reintroduce a deleted session from a stale local copy while preserving other sessions and legacy logs', () => {
     const deleted = makeRunningLog('tombstoned_session');
     const sameDayDifferentSession = makeRunningLog('surviving_session', {
