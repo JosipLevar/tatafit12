@@ -1371,6 +1371,111 @@ export async function saveWorkoutLogToCloud(
   }
 }
 
+interface WorkoutLogDeletionTombstone {
+  id: string;
+  identityKey: string;
+  dateKey: string;
+  workoutId: string;
+  sessionId?: string;
+}
+
+async function fetchAllWorkoutLogDeletionTombstones(
+  uid: string
+): Promise<WorkoutLogDeletionTombstone[]> {
+  const path = `users/${uid}/workoutLogDeletions`;
+  const colRef = collection(db, 'users', uid, 'workoutLogDeletions');
+  const result = await readAllPagesWithCursor<
+    { id: string; data: Record<string, unknown> },
+    QueryDocumentSnapshot
+  >(
+    async (cursor, pageSize) => {
+      const q = cursor
+        ? query(colRef, where('ownerId', '==', uid), orderBy(documentId(), 'asc'), startAfter(cursor), limit(pageSize))
+        : query(colRef, where('ownerId', '==', uid), orderBy(documentId(), 'asc'), limit(pageSize));
+      const snap = await getDocs(q);
+      const docs = snap.docs.map(d => ({ id: d.id, data: d.data() as Record<string, unknown> }));
+      return { docs, lastCursor: snap.docs.length ? snap.docs[snap.docs.length - 1] : null };
+    },
+    {
+      pageSize: DEFAULT_SESSION_READ_PAGE_SIZE,
+      maxPages: DEFAULT_SESSION_READ_MAX_PAGES,
+      collectionName: path,
+    }
+  );
+
+  return result.docs.flatMap(({ id, data }) => {
+    if (
+      data.ownerId !== uid ||
+      typeof data.identityKey !== 'string' ||
+      typeof data.dateKey !== 'string' ||
+      typeof data.workoutId !== 'string'
+    ) return [];
+    return [{
+      id,
+      identityKey: data.identityKey,
+      dateKey: data.dateKey,
+      workoutId: data.workoutId,
+      ...(typeof data.sessionId === 'string' ? { sessionId: data.sessionId } : {}),
+    }];
+  });
+}
+
+function filterWorkoutLogsByDeletionTombstones(
+  logs: WorkoutLog[],
+  tombstones: WorkoutLogDeletionTombstone[]
+): WorkoutLog[] {
+  const deletedIdentities = new Set(tombstones.map(item => item.identityKey));
+  const deletedDocIds = new Set(tombstones.map(item => item.id));
+  return logs.filter(log =>
+    !deletedIdentities.has(getCanonicalWorkoutLogIdentity(log)) &&
+    !deletedDocIds.has(makeSafeLogDocId(log))
+  );
+}
+
+async function ensureWorkoutLogDeletionTombstone(
+  uid: string,
+  log: WorkoutLog,
+  logId: string
+): Promise<void> {
+  const tombstoneRef = doc(db, 'users', uid, 'workoutLogDeletions', logId);
+  const identityKey = getCanonicalWorkoutLogIdentity(log);
+  const existing = await getDoc(tombstoneRef);
+  if (existing.exists()) {
+    if (existing.data().ownerId !== uid || existing.data().identityKey !== identityKey) {
+      throw new Error(`WorkoutLog deletion tombstone identity conflict for "${logId}".`);
+    }
+    return;
+  }
+
+  const payload: Record<string, unknown> = {
+    ownerId: uid,
+    identityKey,
+    dateKey: log.dateKey,
+    workoutId: log.workoutId,
+    deletedAt: serverTimestamp(),
+    schemaVersion: 1,
+  };
+  if (typeof log.sessionId === 'string') payload.sessionId = log.sessionId;
+
+  try {
+    await setDoc(tombstoneRef, payload);
+  } catch (error) {
+    // A concurrent device may have created the same immutable marker first.
+    const raced = await getDoc(tombstoneRef);
+    if (!raced.exists() || raced.data().ownerId !== uid || raced.data().identityKey !== identityKey) {
+      throw error;
+    }
+  }
+}
+
+async function assertWorkoutLogNotDeleted(uid: string, log: WorkoutLog, logId: string): Promise<void> {
+  const tombstones = await fetchAllWorkoutLogDeletionTombstones(uid);
+  const identity = getCanonicalWorkoutLogIdentity(log);
+  if (tombstones.some(item => item.identityKey === identity || item.id === logId)) {
+    throw new Error('WorkoutLog is permanently deleted and cannot be uploaded again.');
+  }
+}
+
 export async function deleteWorkoutLogFromCloud(
   user: User,
   log: WorkoutLog
