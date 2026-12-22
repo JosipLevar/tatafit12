@@ -23,6 +23,7 @@ import {
   doc,
   DocumentData,
   documentId,
+  getDoc,
   getDocs,
   limit,
   orderBy,
