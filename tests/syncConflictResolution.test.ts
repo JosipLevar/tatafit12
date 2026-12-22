@@ -9,6 +9,10 @@ import {
   sanitizeProgressionForFirestore,
   sanitizeTodayStateForFirestore,
 } from '../src/utils/cloudSync';
+import {
+  applyExerciseFeedbackToTodayState,
+  applyExerciseSetsToTodayState,
+} from '../src/utils/workoutLogging';
 
 const DATE = '2026-12-21';
 
@@ -23,6 +27,7 @@ function makeToday(updatedAt: string, workoutId: string): TodayState {
     exerciseReplacements: {},
     exerciseSets: {},
     exerciseFeedback: {},
+    deletionTombstones: [],
     sessionStartedAt: updatedAt,
     customWorkoutSwap: null,
     customAiWorkout: null,
@@ -120,6 +125,67 @@ describe('C6.3 cross-device sync conflict resolution', () => {
 
     assert.equal(merged.todayState.workoutId, 'local_workout');
     assert.equal(merged.todayState.updatedAt, '2026-12-21T16:00:00.000Z');
+  });
+
+  it('records stable-ID tombstones when a set is removed and assigns a new ID when the slot is re-added', () => {
+    const initial = makeToday('2026-12-21T16:00:00.000Z', 'same_workout');
+    initial.exerciseSets = {
+      chal_pushups: [{
+        recordId: 'set_generation_old',
+        setNumber: 1,
+        status: 'completed',
+        reps: 8,
+        completedAt: '2026-12-21T15:00:00.000Z',
+      }],
+    };
+
+    const deleted = applyExerciseSetsToTodayState(initial, 'chal_pushups', []);
+    assert.ok(deleted.deletionTombstones?.some(item =>
+      item.kind === 'set' && item.elementId === 'set_generation_old'
+    ));
+
+    const reAdded = applyExerciseSetsToTodayState(deleted, 'chal_pushups', [{
+      setNumber: 1,
+      status: 'completed',
+      reps: 6,
+    }]);
+    const newId = reAdded.exerciseSets?.chal_pushups?.[0]?.recordId;
+    assert.ok(newId);
+    assert.notEqual(newId, 'set_generation_old');
+  });
+
+  it('records independent tombstones for removed pain events and removed feedback records', () => {
+    const initial = makeToday('2026-12-21T16:00:00.000Z', 'same_workout');
+    initial.exerciseFeedback = {
+      chal_pushups: {
+        feedbackId: 'feedback_generation_old',
+        rpe: 6,
+        updatedAt: '2026-12-21T15:00:00.000Z',
+        painEvents: [{
+          eventId: 'pain_generation_old',
+          eventIndex: 2,
+          location: 'hip',
+          side: 'left',
+          intensity: 3,
+          onset: 'during_exercise',
+        }],
+      },
+    };
+
+    const withoutPain = applyExerciseFeedbackToTodayState(initial, 'chal_pushups', {
+      feedbackId: 'feedback_generation_old',
+      rpe: 6,
+      updatedAt: '2026-12-21T16:00:00.000Z',
+      painEvents: [],
+    });
+    assert.ok(withoutPain.deletionTombstones?.some(item =>
+      item.kind === 'pain_event' && item.elementId === 'pain_generation_old'
+    ));
+
+    const withoutFeedback = applyExerciseFeedbackToTodayState(withoutPain, 'chal_pushups', {});
+    assert.ok(withoutFeedback.deletionTombstones?.some(item =>
+      item.kind === 'feedback' && item.elementId === 'feedback_generation_old'
+    ));
   });
 
   it('does not resurrect deleted sets, feedback, or pain events from a stale remote TodayState', () => {
