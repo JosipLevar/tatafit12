@@ -1221,13 +1221,19 @@ describe('Phase 5.6.1 – Identity-bound Save Guard i deterministički mainSlotL
       jointPain: 'severe',
       muscleSoreness: 'moderate',
     });
-    const nextDraft = deriveReadinessFormValues(next);
+    const nextDraft = deriveReadinessFormValues(next, TOMORROW);
     assert.deepEqual(nextDraft, {
       sleepBucketId: 'over7_5',
       energy: 'good',
       jointPain: 'none',
       muscleSoreness: 'none',
     });
+    assert.deepEqual(deriveReadinessFormValues(previous, TOMORROW), {
+      sleepBucketId: '4_5to6',
+      energy: 'average',
+      jointPain: 'none',
+      muscleSoreness: 'none',
+    }, 'a previous-date assessment must not seed the active date form');
     const saved = buildDeterministicDailyReadiness({
       sleepBucketId: nextDraft.sleepBucketId,
       energyLevel: nextDraft.energy,

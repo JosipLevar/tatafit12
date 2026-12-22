@@ -61,12 +61,16 @@ export interface ReadinessFormValues {
 }
 
 /** Pure defaulting function shared by initial render, prop resync and tests. */
-export function deriveReadinessFormValues(readiness?: DailyReadiness): ReadinessFormValues {
+export function deriveReadinessFormValues(
+  readiness?: DailyReadiness,
+  activeDateKey?: string
+): ReadinessFormValues {
+  const activeAssessment = activeDateKey && readiness?.dateKey !== activeDateKey ? undefined : readiness;
   return {
-    sleepBucketId: deriveBucketFromReadiness(readiness),
-    energy: readiness?.energyLevel || 'average',
-    jointPain: readiness?.jointOrSpinePain || 'none',
-    muscleSoreness: readiness?.muscleSoreness || 'none',
+    sleepBucketId: deriveBucketFromReadiness(activeAssessment),
+    energy: activeAssessment?.energyLevel || 'average',
+    jointPain: activeAssessment?.jointOrSpinePain || 'none',
+    muscleSoreness: activeAssessment?.muscleSoreness || 'none',
   };
 }
 
@@ -244,7 +248,7 @@ export const ReadinessModal: React.FC<ReadinessModalProps> = ({
   isHealthProfile = true,
   onSave,
 }) => {
-  const initialValues = deriveReadinessFormValues(currentReadiness);
+  const initialValues = deriveReadinessFormValues(currentReadiness, dateKey);
   const [sleepBucketId, setSleepBucketId] = useState<SleepBucketId>(initialValues.sleepBucketId);
   const [energy, setEnergy] = useState<DailyReadiness['energyLevel']>(initialValues.energy);
   const [jointPain, setJointPain] = useState<DailyReadiness['jointOrSpinePain']>(initialValues.jointPain);
@@ -252,7 +256,7 @@ export const ReadinessModal: React.FC<ReadinessModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
-    const values = deriveReadinessFormValues(currentReadiness);
+    const values = deriveReadinessFormValues(currentReadiness, dateKey);
     setSleepBucketId(values.sleepBucketId);
     setEnergy(values.energy);
     setJointPain(values.jointPain);
