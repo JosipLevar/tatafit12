@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useDialogAccessibility } from '../hooks/useDialogAccessibility';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -102,6 +103,7 @@ export const TataModeModal: React.FC<TataModeModalProps> = ({
   todayReadiness,
   onSaveTataModeLog,
 }) => {
+  const dialogRef = useDialogAccessibility(isOpen, onClose);
   const recommended = useMemo(
     () =>
       getRecommendedTataModeCategory({
@@ -328,6 +330,8 @@ export const TataModeModal: React.FC<TataModeModalProps> = ({
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-3 sm:p-4"
       role="dialog"
+      ref={dialogRef}
+      tabIndex={-1}
       aria-modal="true"
       aria-labelledby="tata-mode-modal-title"
     >
