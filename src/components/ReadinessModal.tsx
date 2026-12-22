@@ -307,7 +307,12 @@ export const ReadinessModal: React.FC<ReadinessModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/85 backdrop-blur-md overflow-y-auto animate-in fade-in duration-200">
-      <div className="relative w-full max-w-lg bg-slate-900 border border-slate-800 rounded-3xl p-5 sm:p-6 shadow-2xl text-slate-100 my-auto max-h-[92vh] flex flex-col">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="readiness-modal-title"
+        className="relative w-full max-w-lg bg-slate-900 border border-slate-800 rounded-3xl p-5 sm:p-6 shadow-2xl text-slate-100 my-auto max-h-[92vh] flex flex-col"
+      >
         {/* Header */}
         <div className="flex items-center justify-between pb-4 mb-4 border-b border-slate-800 shrink-0">
           <div className="flex items-center gap-3">
@@ -315,7 +320,7 @@ export const ReadinessModal: React.FC<ReadinessModalProps> = ({
               <Activity className="w-5 h-5" />
             </div>
             <div>
-              <h2 className="text-lg font-extrabold tracking-tight text-white">
+              <h2 id="readiness-modal-title" className="text-lg font-extrabold tracking-tight text-white">
                 Procjena Spremnosti
               </h2>
               <p className="text-xs text-slate-400">
