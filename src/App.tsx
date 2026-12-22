@@ -870,6 +870,7 @@ function TataFitDashboard({
     const updatedState: TodayState = {
       ...base,
       dateKey: currentDateStr,
+      updatedAt: new Date().toISOString(),
       workoutId: plannedBaseWorkout.id,
       completedExerciseIds: base.completedExerciseIds.filter(id => id !== original.id),
       skippedExerciseIds: (base.skippedExerciseIds || []).filter(id => id !== original.id),
@@ -913,6 +914,7 @@ function TataFitDashboard({
     const updatedState: TodayState = {
       ...base,
       dateKey: currentDateStr,
+      updatedAt: new Date().toISOString(),
       workoutId: plannedBaseWorkout.id,
       completedExerciseIds: base.completedExerciseIds.filter(id => !removedIds.has(id)),
       skippedExerciseIds: (base.skippedExerciseIds || []).filter(id => !removedIds.has(id)),
@@ -993,10 +995,29 @@ function TataFitDashboard({
   };
 
   const handleSetWarmupCompleted = (completed: boolean) => {
+    const mutationAt = new Date().toISOString();
+    const resetAtMs = Object.entries(todayStateRef.current.deletionLedger || {}).reduce(
+      (latest, [key, value]) => {
+        if (!key.startsWith('reset::')) return latest;
+        const parsed = Date.parse(value);
+        return Number.isFinite(parsed) ? Math.max(latest, parsed) : latest;
+      },
+      0
+    );
+    const currentSessionStartedAt = todayStateRef.current.sessionStartedAt;
+    const currentSessionStartedAtMs =
+      typeof currentSessionStartedAt === 'string' ? Date.parse(currentSessionStartedAt) : Number.NaN;
+    const sessionStartedAt =
+      completed &&
+      (!Number.isFinite(currentSessionStartedAtMs) || currentSessionStartedAtMs <= resetAtMs)
+        ? mutationAt
+        : currentSessionStartedAt ?? null;
     const updatedState: TodayState = {
       ...todayStateRef.current,
       dateKey: currentDateStr,
+      updatedAt: mutationAt,
       workoutId: displayedWorkout.id,
+      sessionStartedAt,
       warmupCompleted: completed,
     };
     todayStateRef.current = updatedState;
@@ -1301,9 +1322,34 @@ function TataFitDashboard({
 
   // Handlers for exercise completion (uses todayStateRef to avoid stale overwrites on rapid back-to-back calls)
   const commitTodayState = (next: TodayState) => {
+    const mutationAt = new Date().toISOString();
+    const resetAtMs = Object.entries(next.deletionLedger || {}).reduce(
+      (latest, [key, value]) => {
+        if (!key.startsWith('reset::')) return latest;
+        const parsed = Date.parse(value);
+        return Number.isFinite(parsed) ? Math.max(latest, parsed) : latest;
+      },
+      0
+    );
+    const currentSessionStartedAtMs =
+      typeof next.sessionStartedAt === 'string' ? Date.parse(next.sessionStartedAt) : Number.NaN;
+    const hasExecutionData =
+      (next.completedExerciseIds?.length || 0) > 0 ||
+      (next.skippedExerciseIds?.length || 0) > 0 ||
+      Object.keys(next.exerciseStatusVersions || {}).length > 0 ||
+      Object.keys(next.exerciseReps || {}).length > 0 ||
+      Object.values(next.exerciseSets || {}).some(sets => Array.isArray(sets) && sets.length > 0) ||
+      Object.keys(next.exerciseFeedback || {}).length > 0;
+    const sessionStartedAt =
+      hasExecutionData &&
+      (!Number.isFinite(currentSessionStartedAtMs) || currentSessionStartedAtMs <= resetAtMs)
+        ? mutationAt
+        : next.sessionStartedAt ?? null;
     const boundNext: TodayState = {
       ...next,
       dateKey: currentDateStr,
+      updatedAt: mutationAt,
+      sessionStartedAt,
       workoutId: next.workoutId ?? displayedWorkout.id,
       skippedExerciseIds: next.skippedExerciseIds || [],
     };
@@ -1724,6 +1770,7 @@ function TataFitDashboard({
       nextTodayState = {
         ...todayStateRef.current,
         dateKey: currentDateStr,
+        updatedAt: new Date().toISOString(),
         workoutId: benchmarkLog.workoutId,
         completedExerciseIds: [...benchmarkLog.completedExerciseIds],
         skippedExerciseIds: [...(benchmarkLog.skippedExerciseIds || [])],

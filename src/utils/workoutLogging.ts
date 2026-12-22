@@ -632,29 +632,75 @@ export function buildReliableWorkoutLog(params: BuildReliableWorkoutLogParams): 
       todayState.dateKey === dateKey &&
       todayState.workoutId === existingCompletedLog.workoutId;
 
+    const deletionInfo = expandTodayStateDeletionLedger(todayState.deletionLedger || {});
+    const deletedSets = mergeNestedDeletionTimestampMaps(
+      todayState.deletedExerciseSets,
+      deletionInfo.exerciseSets
+    );
+    const deletedFeedback = mergeDeletionTimestampMaps(
+      todayState.deletedExerciseFeedback,
+      deletionInfo.exerciseFeedback
+    );
+    const deletedPainEvents = mergeNestedDeletionTimestampMaps(
+      todayState.deletedPainEvents,
+      deletionInfo.painEvents
+    );
+
     const mergedPerformedExercises =
       canMergeSameTodayEdits && Array.isArray(existingCompletedLog.performedExercises)
         ? existingCompletedLog.performedExercises.map(row => {
-            const explicitSets = sanitizePerformedSetRecords(
-              (exerciseSets ?? todayState.exerciseSets)?.[row.exerciseId]
-            );
-            const explicitFb = sanitizeExerciseExecutionFeedback(
-              (exerciseFeedback ?? todayState.exerciseFeedback)?.[row.exerciseId]
-            );
-            const nextSets = explicitSets && explicitSets.length > 0 ? explicitSets : row.sets;
-            const nextPainEvents =
-              explicitFb?.painEvents && explicitFb.painEvents.length > 0
-                ? explicitFb.painEvents
-                : row.painEvents;
-            const nextRpe = explicitFb?.rpe !== undefined ? explicitFb.rpe : row.rpe;
-            const nextQuality =
-              explicitFb?.executionQuality !== undefined
-                ? explicitFb.executionQuality
-                : row.executionQuality;
+            const rawSets = (exerciseSets ?? todayState.exerciseSets)?.[row.exerciseId];
+            const setsToMerge =
+              rawSets !== undefined
+                ? sanitizePerformedSetRecords(rawSets) || []
+                : sanitizePerformedSetRecords(row.sets) || [];
+            const nextSets = setsToMerge.filter(set => {
+              const deletedAtMs = Math.max(
+                timestampMs(deletedSets[row.exerciseId]?.[String(set.setNumber)]),
+                timestampMs(deletionInfo.globalResetAt)
+              );
+              return deletedAtMs === 0 || timestampMs(set.updatedAt) > deletedAtMs;
+            });
 
-            let nextPainRating = row.painRating;
-            let nextPainSource = row.painRatingSource;
-            if (explicitFb) {
+            const rawFeedback = (exerciseFeedback ?? todayState.exerciseFeedback)?.[row.exerciseId];
+            const explicitFb = sanitizeExerciseExecutionFeedback(rawFeedback);
+            const feedbackDeletedAtMs = Math.max(
+              timestampMs(deletedFeedback[row.exerciseId]),
+              timestampMs(deletionInfo.globalResetAt)
+            );
+            const feedbackWasDeleted =
+              feedbackDeletedAtMs > 0 &&
+              (!explicitFb || timestampMs(explicitFb.updatedAt) <= feedbackDeletedAtMs);
+
+            const hasExplicitPainEvents = Boolean(
+              rawFeedback &&
+                typeof rawFeedback === 'object' &&
+                !Array.isArray(rawFeedback) &&
+                Object.prototype.hasOwnProperty.call(rawFeedback, 'painEvents')
+            );
+            const painEventsToMerge = hasExplicitPainEvents
+              ? sanitizeExercisePainEvents((rawFeedback as ExerciseExecutionFeedback).painEvents) || []
+              : feedbackDeletedAtMs > 0
+                ? []
+                : sanitizeExercisePainEvents(row.painEvents) || [];
+            const nextPainEvents = feedbackWasDeleted
+              ? []
+              : painEventsToMerge.filter(event => {
+                  const deletedAtMs = Math.max(
+                    timestampMs(deletedPainEvents[row.exerciseId]?.[painEventKey(event)]),
+                    timestampMs(deletionInfo.globalResetAt)
+                  );
+                  return deletedAtMs === 0 || timestampMs(event.updatedAt) > deletedAtMs;
+                });
+
+            const nextRpe = explicitFb?.rpe ?? (feedbackDeletedAtMs > 0 ? undefined : row.rpe);
+            const nextQuality =
+              explicitFb?.executionQuality ??
+              (feedbackDeletedAtMs > 0 ? undefined : row.executionQuality);
+
+            let nextPainRating = feedbackDeletedAtMs > 0 ? undefined : row.painRating;
+            let nextPainSource = feedbackDeletedAtMs > 0 ? undefined : row.painRatingSource;
+            if (!feedbackWasDeleted && explicitFb) {
               if (explicitFb.painRating !== undefined) {
                 nextPainRating = Math.round(explicitFb.painRating);
                 nextPainSource = 'explicit_legacy';
@@ -666,14 +712,34 @@ export function buildReliableWorkoutLog(params: BuildReliableWorkoutLogParams): 
                 if (projected !== undefined) {
                   nextPainRating = projected;
                   nextPainSource = 'projected_from_pain_events';
+                } else if (row.painRatingSource === 'projected_from_pain_events') {
+                  nextPainRating = undefined;
+                  nextPainSource = undefined;
                 }
+              }
+            } else if (!feedbackWasDeleted && row.painRatingSource === 'projected_from_pain_events') {
+              const projected = projectPainEventsToLegacyPainRating(nextPainEvents, false);
+              if (projected !== undefined) {
+                nextPainRating = projected;
+                nextPainSource = 'projected_from_pain_events';
+              } else {
+                nextPainRating = undefined;
+                nextPainSource = undefined;
               }
             }
 
+            const rowBase: PerformedExerciseRecord = { ...row };
+            delete rowBase.sets;
+            delete rowBase.painEvents;
+            delete rowBase.rpe;
+            delete rowBase.executionQuality;
+            delete rowBase.painRating;
+            delete rowBase.painRatingSource;
+
             return {
-              ...row,
-              ...(nextSets ? { sets: nextSets } : {}),
-              ...(nextPainEvents ? { painEvents: nextPainEvents } : {}),
+              ...rowBase,
+              ...(nextSets.length > 0 ? { sets: nextSets } : {}),
+              ...(nextPainEvents.length > 0 ? { painEvents: nextPainEvents } : {}),
               ...(nextRpe !== undefined ? { rpe: nextRpe } : {}),
               ...(nextQuality !== undefined ? { executionQuality: nextQuality } : {}),
               ...(nextPainRating !== undefined ? { painRating: nextPainRating } : {}),
@@ -1565,9 +1631,27 @@ export function mergeTodayStatesSafely(
     mergedDeletedPainEvents,
     ledgerDeletions.globalResetAt
   );
+  const globalResetAtMs = timestampMs(ledgerDeletions.globalResetAt);
+  const localSessionStartedAt = normalizeSessionStartedAt(localToday.sessionStartedAt);
+  const remoteSessionStartedAt = normalizeSessionStartedAt(remoteToday.sessionStartedAt);
+  const localSessionIsAfterReset =
+    globalResetAtMs === 0 ||
+    (localSessionStartedAt !== null && timestampMs(localSessionStartedAt) > globalResetAtMs);
+  const remoteSessionIsAfterReset =
+    globalResetAtMs === 0 ||
+    (remoteSessionStartedAt !== null && timestampMs(remoteSessionStartedAt) > globalResetAtMs);
+  const localExerciseReps = localSessionIsAfterReset ? localToday.exerciseReps || {} : {};
+  const remoteExerciseReps = remoteSessionIsAfterReset ? remoteToday.exerciseReps || {} : {};
+  const mergedExerciseReps = preferRemoteOnConflict
+    ? { ...localExerciseReps, ...remoteExerciseReps }
+    : { ...remoteExerciseReps, ...localExerciseReps };
+  const mergedWarmupCompleted = Boolean(
+    (localSessionIsAfterReset && localToday.warmupCompleted) ||
+      (remoteSessionIsAfterReset && remoteToday.warmupCompleted)
+  );
   const mergedStartedAt = pickEarlierSessionStartedAt(
-    localToday.sessionStartedAt,
-    remoteToday.sessionStartedAt
+    localSessionIsAfterReset ? localSessionStartedAt : null,
+    remoteSessionIsAfterReset ? remoteSessionStartedAt : null
   );
 
   return {
@@ -1591,18 +1675,20 @@ export function mergeTodayStatesSafely(
     ...(Object.keys(mergedDeletedPainEvents).length > 0
       ? { deletedPainEvents: mergedDeletedPainEvents }
       : {}),
-    exerciseReps: preferRemoteOnConflict
-      ? { ...(localToday.exerciseReps || {}), ...(remoteToday.exerciseReps || {}) }
-      : { ...(remoteToday.exerciseReps || {}), ...(localToday.exerciseReps || {}) },
+    exerciseReps: mergedExerciseReps,
     exerciseReplacements: preferRemoteOnConflict
       ? { ...(localToday.exerciseReplacements || {}), ...(remoteToday.exerciseReplacements || {}) }
       : { ...(remoteToday.exerciseReplacements || {}), ...(localToday.exerciseReplacements || {}) },
     ...(Object.keys(mergedSets).length > 0 ? { exerciseSets: mergedSets } : {}),
     ...(Object.keys(mergedFeedback).length > 0 ? { exerciseFeedback: mergedFeedback } : {}),
-    ...(mergedStartedAt !== null ? { sessionStartedAt: mergedStartedAt } : {}),
+    ...(globalResetAtMs > 0
+      ? { sessionStartedAt: mergedStartedAt }
+      : mergedStartedAt !== null
+        ? { sessionStartedAt: mergedStartedAt }
+        : {}),
     customWorkoutSwap: localSwap || remoteSwap || null,
     customAiWorkout: localToday.customAiWorkout || remoteToday.customAiWorkout || null,
-    warmupCompleted: Boolean(localToday.warmupCompleted || remoteToday.warmupCompleted),
+    warmupCompleted: mergedWarmupCompleted,
   };
 }
 
