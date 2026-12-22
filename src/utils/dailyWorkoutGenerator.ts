@@ -190,7 +190,7 @@ export function getAdaptiveDailyPlan(
     backDaysSince: backStatus.daysSince,
   });
 
-  const bestType = recommendation.recommendedWorkoutType;
+  let bestType = recommendation.recommendedWorkoutType;
   let selectedTemplate: DailyWorkout;
 
   if (bestType === 'recovery_choice') {
@@ -205,13 +205,30 @@ export function getAdaptiveDailyPlan(
   }
 
   const benchmarkScale = computeBenchmarkScaling(progression, workoutLogs, dateStr);
-  const equipmentSafeTemplate = adaptWorkoutForOwnedEquipment(
+  let equipmentSafeTemplate = adaptWorkoutForOwnedEquipment(
     selectedTemplate,
     ownedEquipment,
     benchmarkScale
   );
+  let finalRecommendation = recommendation;
+  const equipmentFallback = equipmentSafeTemplate.equipmentAdaptation?.isFeasible === false;
+  if (equipmentFallback) {
+    bestType = 'recovery_choice';
+    selectedTemplate = RECOVERY_CHOICE_TEMPLATE;
+    equipmentSafeTemplate = adaptWorkoutForOwnedEquipment(selectedTemplate, ownedEquipment, benchmarkScale);
+    finalRecommendation = {
+      ...recommendation,
+      recommendedWorkoutType: 'recovery_choice',
+      recommendedSlot: null,
+      recommendedRole: 'recovery',
+      headlineHr: 'Oporavak ili Dan odmora (nedostupna oprema)',
+      explanationHr: 'Odabrani trening nema potpunu kompatibilnu prilagodbu za tvoju opremu. Umjesto neizvedivog treninga prikazana je sigurna opcija oporavka; red treninga ostaje sačuvan.',
+    };
+  }
 
-  let description = equipmentSafeTemplate.description;
+  let description = equipmentFallback
+    ? 'Trening nije moguće sigurno sastaviti s trenutačno dostupnom opremom. Odabrana je opcija oporavka bez gubitka mjesta u redu treninga.'
+    : equipmentSafeTemplate.description;
   if (bestType === 'recovery_choice' && effectiveLevel === 'red') {
     description = isHealthProfile
       ? 'Niska spremnost danas — prioritet je smirivanje umora i živčanog sustava. Izaberi laganu mobilnost ili Dan odmora (+25 XP) bez ikakvog gubitka prioriteta u redu.'
@@ -242,7 +259,7 @@ export function getAdaptiveDailyPlan(
 
   const workout = enforceBenchmarkPushupConstraintsOnWorkout(progressedWorkout, benchmarkScale);
 
-  return { workout, recommendation };
+  return { workout, recommendation: finalRecommendation };
 }
 
 /**

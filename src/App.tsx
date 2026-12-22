@@ -58,11 +58,11 @@ import {
   PushupRegressionCalibration
 } from './types/workout';
 import { AdaptiveQueueCard } from './components/AdaptiveQueueCard';
-import { getWorkoutDatabase } from './data/workouts';
-import { normalizeUserEquipmentInventory } from './data/exerciseCatalog';
+import { getWorkoutDatabase, RECOVERY_CHOICE_TEMPLATE } from './data/workouts';
+import { isExerciseCompatibleWithEquipment, normalizeUserEquipmentInventory } from './data/exerciseCatalog';
 import { getZagrebDateString, getZagrebYesterdayDateString } from './utils/dateUtils';
 import { generateDailyWorkout, getAdaptiveDailyPlan } from './utils/dailyWorkoutGenerator';
-import { adaptWorkoutForOwnedEquipment } from './utils/trainingQueueEngine';
+import { adaptWorkoutForOwnedEquipment, checkWorkoutEquipmentFeasibility } from './utils/trainingQueueEngine';
 import { applyTransparentProgressionToWorkout } from './utils/exerciseProgression';
 import {
   applyExerciseFeedbackToTodayState,
@@ -72,6 +72,7 @@ import {
 } from './utils/workoutLogging';
 import {
   resolveActiveWorkoutExercises,
+  filterCompatibleExerciseReplacements,
   resolveControlledSelectedExercise,
   setSectionCompletedStatus,
   createExerciseStatusVersions,
@@ -754,6 +755,7 @@ function TataFitDashboard({
 
   // Base generated workout & Phase 2 Adaptive Queue + Balance recommendation
   const ownedEquipment = normalizeUserEquipmentInventory(progression.equipmentInventory);
+  const equipmentSafeExerciseReplacements = filterCompatibleExerciseReplacements(exerciseReplacements, ownedEquipment);
   const { workout: generatedWorkout, recommendation: dailyRecommendation } = getAdaptiveDailyPlan(
     currentDateStr,
     progression,
@@ -808,9 +810,12 @@ function TataFitDashboard({
         ownedEquipment,
         activeBenchmarkScaling
       );
+      const safeAdapted = adapted.equipmentAdaptation?.isFeasible === false
+        ? adaptWorkoutForOwnedEquipment(RECOVERY_CHOICE_TEMPLATE, ownedEquipment, activeBenchmarkScaling)
+        : adapted;
       const priorLogs = workoutLogs.filter(l => l.dateKey < currentDateStr);
       const { workout: progressed } = applyTransparentProgressionToWorkout(
-        adapted,
+        safeAdapted,
         priorLogs,
         currentDateStr
       );
@@ -832,9 +837,10 @@ function TataFitDashboard({
 
   // Allow completed workout display + apply per-exercise manual replacements
   const getActiveWorkout = (baseWorkout: DailyWorkout): DailyWorkout => {
-    if (Object.keys(exerciseReplacements).length > 0) {
+    if (todayLog?.status === 'completed') return baseWorkout;
+    if (Object.keys(equipmentSafeExerciseReplacements).length > 0) {
       const resolveReplacement = (ex: ExerciseItem): ExerciseItem => {
-        const rep = exerciseReplacements[ex.id];
+        const rep = equipmentSafeExerciseReplacements[ex.id];
         if (!rep) return ex;
         return enforceBenchmarkPushupConstraintsOnExercise(rep, activeBenchmarkScaling);
       };
@@ -845,15 +851,21 @@ function TataFitDashboard({
         ...sec,
         exercises: sec.exercises.map(resolveReplacement),
       }));
-
-      return {
+      const updatedMicroExercises = baseWorkout.microExercises?.map(resolveReplacement);
+      const updatedWorkout = {
         ...baseWorkout,
         exercises: updatedExercises,
         sections: updatedSections,
+        ...(updatedMicroExercises ? { microExercises: updatedMicroExercises } : {}),
       };
+      return checkWorkoutEquipmentFeasibility(updatedWorkout, ownedEquipment).isEquipmentFeasible
+        ? updatedWorkout
+        : RECOVERY_CHOICE_TEMPLATE;
     }
 
-    return baseWorkout;
+    return checkWorkoutEquipmentFeasibility(baseWorkout, ownedEquipment).isEquipmentFeasible
+      ? baseWorkout
+      : RECOVERY_CHOICE_TEMPLATE;
   };
 
   const handleManualSwapExercise = (original: ExerciseItem, replacement: ExerciseItem) => {
@@ -861,6 +873,7 @@ function TataFitDashboard({
       replacement,
       activeBenchmarkScaling
     );
+    if (!isExerciseCompatibleWithEquipment(safeReplacement, ownedEquipment)) return;
     const mutationAt = new Date().toISOString();
     const updated = {
       ...exerciseReplacements,
@@ -1270,7 +1283,7 @@ function TataFitDashboard({
         workout: displayedWorkout,
         mode: tataWorkoutMode,
         isVolumeReduced: !!todayReadiness?.isVolumeReduced,
-        exerciseReplacements,
+        exerciseReplacements: equipmentSafeExerciseReplacements,
         completedExerciseIds: todayState.completedExerciseIds,
         skippedExerciseIds: todayState.skippedExerciseIds || [],
       }),
@@ -1278,7 +1291,7 @@ function TataFitDashboard({
       displayedWorkout,
       tataWorkoutMode,
       todayReadiness?.isVolumeReduced,
-      exerciseReplacements,
+      equipmentSafeExerciseReplacements,
       todayState.completedExerciseIds,
       todayState.skippedExerciseIds,
     ]
@@ -2371,7 +2384,7 @@ function TataFitDashboard({
           workout: modalWorkout,
           mode: modalMode,
           isVolumeReduced: !isModalRetroactive && !!todayReadiness?.isVolumeReduced,
-          exerciseReplacements: isModalRetroactive ? {} : exerciseReplacements,
+          exerciseReplacements: isModalRetroactive ? {} : equipmentSafeExerciseReplacements,
           completedExerciseIds: isTodayStateAlignedForModal ? todayState.completedExerciseIds : [],
           skippedExerciseIds: isTodayStateAlignedForModal
             ? todayState.skippedExerciseIds || []

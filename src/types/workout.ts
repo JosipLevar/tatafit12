@@ -206,6 +206,12 @@ export interface WorkoutWarmup {
   steps: WarmupStep[];
 }
 
+export interface WorkoutEquipmentAdaptationStatus {
+  isFeasible: boolean;
+  unresolvedExerciseIds: string[];
+  unresolvedExerciseNames: string[];
+}
+
 export interface DailyWorkout {
   id: string;
   dateKey: string;          // YYYY-MM-DD u Europe/Zagreb vremenu
@@ -231,6 +237,8 @@ export interface DailyWorkout {
   targetCategories?: BalanceCategory[];
   cooldownSteps?: WarmupStep[];
   programSlot?: StrengthQueueSlot | 'hip_mobility' | 'spine_thoracic';
+  /** Runtime-only verification that every executable variant is compatible with current equipment. */
+  equipmentAdaptation?: WorkoutEquipmentAdaptationStatus;
 }
 
 export interface WorkoutMetrics {

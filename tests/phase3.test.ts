@@ -37,6 +37,7 @@ import {
   extractVerifiedExerciseExposures,
 } from '../src/utils/exerciseProgression';
 import { getAdaptiveDailyPlan } from '../src/utils/dailyWorkoutGenerator';
+import { filterCompatibleExerciseReplacements } from '../src/utils/workoutExecution';
 import { sanitizeWorkoutLogForFirestore } from '../src/utils/workoutLogSanitizer';
 import type { DailyWorkout, EquipmentId, ExerciseItem, WorkoutLog } from '../src/types/workout';
 
@@ -637,6 +638,77 @@ describe('Phase 3 — 9 & 10: Equipment Compatibility & Strict band_anchor Enfor
         }
       }
     }
+  });
+
+  it('audits sections and microExercises instead of checking only the main exercise array', () => {
+    const base = getTemplate('strength_b');
+    const unsupported = {
+      id: 'band_face_pull',
+      name: 'Band Face Pull',
+      sets: 3,
+      reps: '15',
+      description: 'Test',
+      backFriendlyTip: 'Test',
+      targetMuscles: ['Gornja leđa'],
+    };
+    const sectionOnly: DailyWorkout = {
+      ...base,
+      exercises: base.exercises.filter(ex => ex.id !== 'band_face_pull'),
+      sections: [{ id: 'section_only_test', title: 'Section only', recommendedTime: '5 min', exercises: [unsupported] }],
+      microExercises: [],
+    };
+    const microOnly: DailyWorkout = {
+      ...base,
+      exercises: base.exercises.filter(ex => ex.id !== 'band_face_pull'),
+      microExercises: [unsupported],
+    };
+    assert.equal(checkWorkoutEquipmentFeasibility(sectionOnly, DEFAULT_USER_EQUIPMENT).isEquipmentFeasible, false);
+    assert.equal(checkWorkoutEquipmentFeasibility(microOnly, DEFAULT_USER_EQUIPMENT).isEquipmentFeasible, false);
+    const sectionAudit = auditExerciseDatabase([sectionOnly], DEFAULT_USER_EQUIPMENT);
+    assert.ok(sectionAudit.incompatibleWithDefaultEquipmentIds.includes('band_face_pull'));
+  });
+
+  it('marks a workout infeasible instead of returning it as executable when an alternative cannot be found', () => {
+    const unsupported = {
+      id: 'band_face_pull',
+      name: 'Band Face Pull',
+      sets: 3,
+      reps: '15',
+      description: 'Test',
+      backFriendlyTip: 'Test',
+      targetMuscles: ['Gornja leđa'],
+    };
+    const synthetic: DailyWorkout = {
+      ...getTemplate('strength_b'),
+      exercises: [unsupported],
+      sections: [{ id: 'only_unsupported', title: 'Only unsupported', recommendedTime: '5 min', exercises: [unsupported] }],
+      microExercises: [unsupported],
+    };
+    const adapted = adaptWorkoutForOwnedEquipment(synthetic, []);
+    if (adapted.equipmentAdaptation?.isFeasible === false) {
+      assert.equal(checkWorkoutEquipmentFeasibility(adapted, []).isEquipmentFeasible, false);
+      assert.equal(adapted.exercises[0].id, 'band_face_pull', 'original plan is retained for retry, not silently shown');
+    } else {
+      assert.equal(checkWorkoutEquipmentFeasibility(adapted, []).isEquipmentFeasible, true);
+      assert.ok(adapted.exercises.every(ex => isExerciseCompatibleWithEquipment(ex, [])));
+      assert.ok((adapted.sections || []).every(section => section.exercises.every(ex => isExerciseCompatibleWithEquipment(ex, []))));
+      assert.ok((adapted.microExercises || []).every(ex => isExerciseCompatibleWithEquipment(ex, [])));
+    }
+  });
+
+  it('drops stale manual replacements after equipment is removed', () => {
+    const stale = filterCompatibleExerciseReplacements({
+      back_extension: {
+        id: 'band_face_pull',
+        name: 'Band Face Pull',
+        sets: 3,
+        reps: '15',
+        description: 'Test',
+        backFriendlyTip: 'Test',
+        targetMuscles: ['Gornja leđa'],
+      },
+    }, DEFAULT_USER_EQUIPMENT);
+    assert.equal(Object.keys(stale).length, 0);
   });
 
   it('strictly enforces band_anchor: blocks band_face_pull without anchor while allowing seated/split-stance/hinge band rows', () => {

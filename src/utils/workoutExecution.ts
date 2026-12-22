@@ -1,5 +1,6 @@
 import {
   DailyWorkout,
+  EquipmentId,
   ExerciseItem,
   ExercisePainEvent,
   ExerciseStatusVersion,
@@ -7,7 +8,7 @@ import {
   PerformedSetRecord,
   TataWorkoutMode,
 } from '../types/workout';
-import { getExerciseMetadata } from '../data/exerciseCatalog';
+import { getExerciseMetadata, isExerciseCompatibleWithEquipment } from '../data/exerciseCatalog';
 import { transformExerciseForMode } from './exerciseTarget';
 
 import {
@@ -86,6 +87,22 @@ export function resolveExerciseLaterality(exercise: ExerciseItem): LateralityMod
     return 'unilateral';
   }
   return 'bilateral';
+}
+
+/**
+ * Removes persisted manual replacements that are no longer compatible with current equipment.
+ */
+export function filterCompatibleExerciseReplacements(
+  replacements: Record<string, ExerciseItem>,
+  ownedEquipment: EquipmentId[]
+): Record<string, ExerciseItem> {
+  const safe: Record<string, ExerciseItem> = {};
+  for (const [originalId, replacement] of Object.entries(replacements || {})) {
+    if (replacement && replacement.id && isExerciseCompatibleWithEquipment(replacement, ownedEquipment)) {
+      safe[originalId] = replacement;
+    }
+  }
+  return safe;
 }
 
 export interface ResolveActiveWorkoutExercisesParams {

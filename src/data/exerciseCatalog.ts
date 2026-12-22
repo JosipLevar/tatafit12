@@ -3063,31 +3063,28 @@ export function auditExerciseDatabase(
   const incompatibleWithDefaultEquipmentIds: string[] = [];
   let totalExerciseInstances = 0;
 
-  for (const w of workouts) {
-    const seenInWorkout = new Set<string>();
-    for (const ex of w.exercises) {
-      totalExerciseInstances += 1;
-      uniqueIds.add(ex.id);
-      if (seenInWorkout.has(ex.id)) {
-        duplicateIdsWithinWorkouts.push({ workoutId: w.id, duplicateId: ex.id });
-      }
-      seenInWorkout.add(ex.id);
+  const auditExercise = (ex: ExerciseItem) => {
+    totalExerciseInstances += 1;
+    uniqueIds.add(ex.id);
+    if (!EXERCISE_METADATA_REGISTRY[ex.id]) missingRegistryIds.push(ex.id);
+    if (!isExerciseCompatibleWithEquipment(ex, ownedEquipment)) incompatibleWithDefaultEquipmentIds.push(ex.id);
+  };
 
-      if (!EXERCISE_METADATA_REGISTRY[ex.id]) {
-        missingRegistryIds.push(ex.id);
-      }
-      if (!isExerciseCompatibleWithEquipment(ex, ownedEquipment)) {
-        incompatibleWithDefaultEquipmentIds.push(ex.id);
-      }
+  for (const workout of workouts) {
+    const seenMainIds = new Set<string>();
+    for (const ex of workout.exercises || []) {
+      if (seenMainIds.has(ex.id)) duplicateIdsWithinWorkouts.push({ workoutId: workout.id, duplicateId: ex.id });
+      seenMainIds.add(ex.id);
+      auditExercise(ex);
     }
-    for (const mex of w.microExercises || []) {
-      uniqueIds.add(mex.id);
-      if (!EXERCISE_METADATA_REGISTRY[mex.id]) {
-        missingRegistryIds.push(mex.id);
-      }
-      if (!isExerciseCompatibleWithEquipment(mex, ownedEquipment)) {
-        incompatibleWithDefaultEquipmentIds.push(mex.id);
-      }
+    for (const section of workout.sections || []) {
+      for (const ex of section.exercises || []) auditExercise(ex);
+    }
+    const seenMicroIds = new Set<string>();
+    for (const ex of workout.microExercises || []) {
+      if (seenMicroIds.has(ex.id)) duplicateIdsWithinWorkouts.push({ workoutId: workout.id, duplicateId: ex.id });
+      seenMicroIds.add(ex.id);
+      auditExercise(ex);
     }
   }
 
@@ -3095,9 +3092,7 @@ export function auditExerciseDatabase(
   const scapularControlCount = allMeta.filter(m => m.pullClassification === 'scapular_control').length;
   const pullingStrengthCount = allMeta.filter(m => m.pullClassification === 'pulling_strength').length;
   const jeff = EXERCISE_METADATA_REGISTRY.back_jefferson_curl;
-  const hasJeffersonCurlWithConservativeFlag = Boolean(
-    jeff && jeff.conservativeProgression === true
-  );
+  const hasJeffersonCurlWithConservativeFlag = Boolean(jeff && jeff.conservativeProgression === true);
 
   return {
     totalWorkoutTemplates: workouts.length,

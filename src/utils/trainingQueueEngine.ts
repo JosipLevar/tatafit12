@@ -513,101 +513,131 @@ export function computeStrengthQueueState(
   };
 }
 
-/**
- * Checks whether all exercises in a workout template can be executed with the user's owned equipment.
- */
+function collectWorkoutExerciseVariants(workout: DailyWorkout): ExerciseItem[] {
+  const byId = new Map<string, ExerciseItem>();
+  for (const exercise of workout.exercises || []) if (exercise?.id && !byId.has(exercise.id)) byId.set(exercise.id, exercise);
+  for (const section of workout.sections || []) {
+    for (const exercise of section.exercises || []) if (exercise?.id && !byId.has(exercise.id)) byId.set(exercise.id, exercise);
+  }
+  for (const exercise of workout.microExercises || []) if (exercise?.id && !byId.has(exercise.id)) byId.set(exercise.id, exercise);
+  return Array.from(byId.values());
+}
+
+/** Audits all executable representations, not only the canonical exercises array. */
 export function checkWorkoutEquipmentFeasibility(
   workout: DailyWorkout,
   ownedEquipment: EquipmentId[]
 ): {
   isEquipmentFeasible: boolean;
   incompatibleExerciseNames: string[];
+  incompatibleExerciseIds: string[];
   compatibleCount: number;
+  checkedExerciseCount: number;
 } {
-  const incompatibleExerciseNames: string[] = [];
-  let compatibleCount = 0;
-
-  for (const ex of workout.exercises) {
-    if (isExerciseCompatibleWithEquipment(ex, ownedEquipment)) {
-      compatibleCount += 1;
-    } else {
-      incompatibleExerciseNames.push(ex.name);
-    }
-  }
-
+  const variants = collectWorkoutExerciseVariants(workout);
+  const incompatible = variants.filter(ex => !isExerciseCompatibleWithEquipment(ex, ownedEquipment));
+  const unresolvedIds = workout.equipmentAdaptation?.unresolvedExerciseIds || [];
+  const unresolvedNames = workout.equipmentAdaptation?.unresolvedExerciseNames || [];
+  const incompatibleIds = Array.from(new Set([...incompatible.map(ex => ex.id), ...unresolvedIds]));
+  const namesById = new Map(variants.map(ex => [ex.id, ex.name]));
+  const incompatibleNames = Array.from(new Set([
+    ...incompatible.map(ex => ex.name),
+    ...unresolvedNames,
+    ...unresolvedIds.map(id => namesById.get(id) || id),
+  ]));
   return {
-    isEquipmentFeasible: incompatibleExerciseNames.length === 0,
-    incompatibleExerciseNames,
-    compatibleCount,
+    isEquipmentFeasible: incompatibleIds.length === 0 && workout.equipmentAdaptation?.isFeasible !== false,
+    incompatibleExerciseNames: incompatibleNames,
+    incompatibleExerciseIds: incompatibleIds,
+    compatibleCount: variants.length - incompatible.length,
+    checkedExerciseCount: variants.length,
   };
 }
 
 /**
- * Ensures a generated workout NEVER contains an exercise requiring equipment the user does not own.
- * Any incompatible exercise is safely replaced with an equipment-compatible alternative from the same
- * muscle group (or dropped if none exists).
+ * Adapts all executable variants with one consistent replacement map.
+ * If any required exercise has no compatible replacement, the source workout is retained
+ * for retry but explicitly marked infeasible; callers must not display it as executable.
  */
 export function adaptWorkoutForOwnedEquipment(
   workout: DailyWorkout,
   ownedEquipment: EquipmentId[],
   benchmarkScale?: BenchmarkScaling
 ): DailyWorkout {
-  const feasibility = checkWorkoutEquipmentFeasibility(workout, ownedEquipment);
-  if (feasibility.isEquipmentFeasible) {
-    return benchmarkScale
-      ? enforceBenchmarkPushupConstraintsOnWorkout(workout, benchmarkScale)
-      : workout;
+  const variants = collectWorkoutExerciseVariants(workout);
+  const incompatible = variants.filter(ex => !isExerciseCompatibleWithEquipment(ex, ownedEquipment));
+
+  if (incompatible.length === 0) {
+    const clean: DailyWorkout = {
+      ...workout,
+      equipmentAdaptation: { isFeasible: true, unresolvedExerciseIds: [], unresolvedExerciseNames: [] },
+    };
+    return benchmarkScale ? enforceBenchmarkPushupConstraintsOnWorkout(clean, benchmarkScale) : clean;
   }
 
-  const replacementMap = new Map<string, DailyWorkout['exercises'][number]>();
-  const adaptedExercises: DailyWorkout['exercises'] = [];
-
-  for (const ex of workout.exercises) {
-    if (isExerciseCompatibleWithEquipment(ex, ownedEquipment)) {
-      adaptedExercises.push(ex);
-    } else {
-      const alts = getExerciseAlternatives(ex, adaptedExercises, ownedEquipment, benchmarkScale);
-      if (alts.length > 0) {
-        replacementMap.set(ex.id, alts[0]);
-        adaptedExercises.push(alts[0]);
-      }
+  const existingExercises = variants.filter(ex => isExerciseCompatibleWithEquipment(ex, ownedEquipment));
+  const replacementMap = new Map<string, ExerciseItem>();
+  const unresolved: ExerciseItem[] = [];
+  for (const exercise of incompatible) {
+    const alternatives = getExerciseAlternatives(exercise, existingExercises, ownedEquipment, benchmarkScale);
+    const replacement = alternatives.find(candidate => isExerciseCompatibleWithEquipment(candidate, ownedEquipment));
+    if (!replacement) {
+      unresolved.push(exercise);
+      continue;
     }
+    replacementMap.set(exercise.id, replacement);
+    existingExercises.push(replacement);
   }
 
-  if (adaptedExercises.length === 0) {
-    return benchmarkScale
-      ? enforceBenchmarkPushupConstraintsOnWorkout(workout, benchmarkScale)
-      : workout;
+  if (unresolved.length > 0) {
+    return {
+      ...workout,
+      equipmentAdaptation: {
+        isFeasible: false,
+        unresolvedExerciseIds: unresolved.map(ex => ex.id),
+        unresolvedExerciseNames: unresolved.map(ex => ex.name),
+      },
+    };
   }
 
-  const adaptedSections = workout.sections?.map(sec => ({
-    ...sec,
-    exercises: sec.exercises
-      .map(ex => {
-        if (isExerciseCompatibleWithEquipment(ex, ownedEquipment)) return ex;
-        return replacementMap.get(ex.id) || null;
-      })
-      .filter((e): e is NonNullable<typeof e> => e !== null),
-  })).filter(sec => sec.exercises.length > 0);
-
-  const adaptedMicro = workout.microExercises
-    ?.map(ex => {
-      if (isExerciseCompatibleWithEquipment(ex, ownedEquipment)) return ex;
-      const alts = getExerciseAlternatives(ex, adaptedExercises, ownedEquipment, benchmarkScale);
-      return alts[0] || null;
-    })
-    .filter((e): e is NonNullable<typeof e> => e !== null);
-
-  const adaptedWorkout: DailyWorkout = {
-    ...workout,
-    exercises: adaptedExercises,
-    ...(adaptedSections ? { sections: adaptedSections } : {}),
-    ...(adaptedMicro && adaptedMicro.length > 0 ? { microExercises: adaptedMicro } : {}),
+  const adaptSlot = (exercise: ExerciseItem): ExerciseItem => {
+    if (isExerciseCompatibleWithEquipment(exercise, ownedEquipment)) return exercise;
+    const replacement = replacementMap.get(exercise.id);
+    if (!replacement) return exercise;
+    return {
+      ...replacement,
+      sets: exercise.sets,
+      reps: exercise.reps,
+      ...(exercise.targetCount !== undefined ? { targetCount: exercise.targetCount } : {}),
+      ...(exercise.durationSeconds !== undefined ? { durationSeconds: exercise.durationSeconds } : {}),
+      ...(exercise.isTimed !== undefined ? { isTimed: exercise.isTimed } : {}),
+      ...(exercise.tempo !== undefined ? { tempo: exercise.tempo } : {}),
+      ...(exercise.restSeconds !== undefined ? { restSeconds: exercise.restSeconds } : {}),
+    };
   };
 
-  return benchmarkScale
-    ? enforceBenchmarkPushupConstraintsOnWorkout(adaptedWorkout, benchmarkScale)
-    : adaptedWorkout;
+  const adapted: DailyWorkout = {
+    ...workout,
+    exercises: (workout.exercises || []).map(adaptSlot),
+    ...(workout.sections ? { sections: workout.sections.map(section => ({ ...section, exercises: (section.exercises || []).map(adaptSlot) })) } : {}),
+    ...(workout.microExercises ? { microExercises: workout.microExercises.map(adaptSlot) } : {}),
+    equipmentAdaptation: { isFeasible: true, unresolvedExerciseIds: [], unresolvedExerciseNames: [] },
+  };
+  const benchmarkAdapted = benchmarkScale ? enforceBenchmarkPushupConstraintsOnWorkout(adapted, benchmarkScale) : adapted;
+  const finalIncompatible = collectWorkoutExerciseVariants(benchmarkAdapted).filter(
+    ex => !isExerciseCompatibleWithEquipment(ex, ownedEquipment)
+  );
+  if (finalIncompatible.length > 0) {
+    return {
+      ...workout,
+      equipmentAdaptation: {
+        isFeasible: false,
+        unresolvedExerciseIds: finalIncompatible.map(ex => ex.id),
+        unresolvedExerciseNames: finalIncompatible.map(ex => ex.name),
+      },
+    };
+  }
+  return benchmarkAdapted;
 }
 
 function getWorkoutCategories(workout: DailyWorkout, ownedEquipment: EquipmentId[]): BalanceCategory[] {
@@ -863,8 +893,10 @@ export function computeAdaptiveRecommendation(
     if (!template) continue;
 
     const mapping = WORKOUT_ROLE_MAPPINGS[wType];
-    const feasibility = checkWorkoutEquipmentFeasibility(template, ownedEquipment);
-    const hasAnatomicalConstraint = template.exercises.some(ex =>
+    const adaptedTemplate = adaptWorkoutForOwnedEquipment(template, ownedEquipment);
+    const feasibility = checkWorkoutEquipmentFeasibility(adaptedTemplate, ownedEquipment);
+    const candidateExercises = collectWorkoutExerciseVariants(adaptedTemplate);
+    const hasAnatomicalConstraint = candidateExercises.some(ex =>
       assessExerciseAnatomicalSafety(getExerciseMetadata(ex), recentAnatomicalPainEvents).level !== 'clear'
     );
     if (!hasAnatomicalConstraint) anatomicallySafeCandidateTypes.add(wType);
@@ -1015,7 +1047,7 @@ export function computeAdaptiveRecommendation(
 
     let shortReasonHr = mapping.roleLabelHr;
     if (!feasibility.isEquipmentFeasible) {
-      shortReasonHr = `Prilagodba potrebna (oprema: ${feasibility.incompatibleExerciseNames.length} vj.)`;
+      shortReasonHr = `Nema potpune kompatibilne prilagodbe (oprema: ${feasibility.incompatibleExerciseNames.length} vj.)`;
     } else if (mapping.strengthSlot === 'A' && lowerNeglected) {
       shortReasonHr = 'Noge i stražnji lanac su prioritet u 7d';
     } else if (mapping.strengthSlot === queueState.nextNaturalSlot && !isOptionalDEligible) {
@@ -1079,10 +1111,17 @@ export function computeAdaptiveRecommendation(
     const preservedFocus = topPriority
       ? WORKOUT_ROLE_MAPPINGS[topPriority.workoutType].focusAreaHr
       : 'sljedeći trening snage';
-    headlineHr = effectiveReadinessLevel === 'red' ? 'Oporavak ili Dan odmora (niska spremnost)' : 'Oporavak ili Dan odmora (anatomska sigurnost)';
+    const hasAnyEquipmentFeasibleCandidate = scoredCandidates.some(c => c.isEquipmentFeasible);
+    headlineHr = effectiveReadinessLevel === 'red'
+      ? 'Oporavak ili Dan odmora (niska spremnost)'
+      : hasAnyEquipmentFeasibleCandidate
+        ? 'Oporavak ili Dan odmora (anatomska sigurnost)'
+        : 'Oporavak ili Dan odmora (nedostupna oprema)';
     explanationHr = effectiveReadinessLevel === 'red'
       ? `Predlažemo laganu regeneraciju ili Dan odmora zbog niske spremnosti i umora. Prioritet (${preservedFocus}) ostaje sačuvan u redu bez gubitka napretka.`
-      : `Nijedan trening iz trenutačne ponude nije prošao anatomsku sigurnosnu provjeru prema nedavno prijavljenoj boli. Predlažemo oporavak ili odmor; red treninga ostaje sačuvan.`;
+      : hasAnyEquipmentFeasibleCandidate
+        ? 'Nijedan izvediv trening nije prošao anatomsku sigurnosnu provjeru prema nedavno prijavljenoj boli. Predlažemo oporavak ili odmor; red treninga ostaje sačuvan.'
+        : 'Nijedan ponuđeni trening nema potpunu kompatibilnu varijantu s trenutačno dostupnom opremom. Predlažemo oporavak ili odmor; red treninga ostaje sačuvan.';
   } else if (benchmarkShouldRunToday) {
     const benchTemplate = database.find(w => w.type === 'benchmark');
     winner = {
