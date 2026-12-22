@@ -1572,7 +1572,7 @@ export async function syncAllWithCloud(
   for (const pendingLog of localDeletionOutbox?.pendingLogs || []) {
     await deleteWorkoutLogFromCloud(user, pendingLog);
     if (localDeletionOutbox?.profileId) {
-      clearPendingWorkoutLogDeletion(pendingLog, localDeletionOutbox.profileId);
+      clearPendingWorkoutLogDeletion(pendingLog, user.uid, localDeletionOutbox.profileId);
     }
   }
 
