@@ -140,7 +140,7 @@ import {
   resolveExistingLogForEditTarget,
 } from './utils/dailyActivityStatus';
 import { Sparkles, Trophy, Zap } from 'lucide-react';
-import { getCurrentAppRoute, navigateToAppRoute, subscribeToAppRoute, AppRoute } from './utils/appRouter';
+import { getAppRoutePath, getCurrentAppRoute, navigateToAppRoute, subscribeToAppRoute, AppRoute } from './utils/appRouter';
 
 let postProfileDataDisabled = false;
 
@@ -334,6 +334,12 @@ function TataFitDashboard({
   todayStateRef.current = todayState;
   const [activeRoute, setActiveRoute] = useState<AppRoute>(() => getCurrentAppRoute());
   useEffect(() => subscribeToAppRoute(() => setActiveRoute(getCurrentAppRoute())), []);
+  useEffect(() => {
+    const route = getCurrentAppRoute();
+    if (window.location.pathname !== getAppRoutePath(route)) {
+      navigateToAppRoute(route, { replace: true });
+    }
+  }, []);
   const activeTab: NavTab =
     activeRoute.name === 'today' ? 'daily'
     : activeRoute.name === 'rewards' || activeRoute.name === 'rewards-store' ? 'badges'
