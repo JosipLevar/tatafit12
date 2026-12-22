@@ -1013,7 +1013,20 @@ function mergeExerciseStatusVersions(
     if (!winner) continue;
 
     const hasExplicitVersion = Boolean(localExplicit[id] || remoteExplicit[id]);
-    if (hasExplicitVersion) versions[id] = winner;
+    if (!hasExplicitVersion) {
+      // Preserve the legacy rule: completed wins over skipped when neither side has versions.
+      if (
+        localSnapshot.completedExerciseIds.includes(id) ||
+        remoteSnapshot.completedExerciseIds.includes(id)
+      ) completed.add(id);
+      else if (
+        localSnapshot.skippedExerciseIds.includes(id) ||
+        remoteSnapshot.skippedExerciseIds.includes(id)
+      ) skipped.add(id);
+      continue;
+    }
+
+    versions[id] = winner;
     if (winner.status === 'completed') completed.add(id);
     if (winner.status === 'skipped') skipped.add(id);
   }
@@ -1248,19 +1261,20 @@ export function mergeTodayStatesSafely(
       const remoteSets = sanitizeExerciseSetsMap(remoteToday.exerciseSets);
       const remoteFeedback = sanitizeExerciseFeedbackMap(remoteToday.exerciseFeedback);
       const remoteStartedAt = normalizeSessionStartedAt(remoteToday.sessionStartedAt);
-      const remoteStatusVersions = buildExerciseStatusVersions({
+      const remoteStatus = resolveExerciseStatusSnapshot({
         ...localToday,
         ...remoteToday,
         completedExerciseIds: remoteToday.completedExerciseIds || [],
         skippedExerciseIds: remoteToday.skippedExerciseIds || [],
+        exerciseStatusVersions: remoteToday.exerciseStatusVersions || {},
       } as TodayState);
       return {
         dateKey: currentZagrebDate,
         ...(mergedUpdatedAt ? { updatedAt: mergedUpdatedAt } : {}),
         workoutId: remoteWid,
-        completedExerciseIds: Object.entries(remoteStatusVersions).filter(([, version]) => version.status === 'completed').map(([id]) => id),
-        skippedExerciseIds: Object.entries(remoteStatusVersions).filter(([, version]) => version.status === 'skipped').map(([id]) => id),
-        ...(Object.keys(remoteStatusVersions).length > 0 ? { exerciseStatusVersions: remoteStatusVersions } : {}),
+        completedExerciseIds: remoteStatus.completedExerciseIds,
+        skippedExerciseIds: remoteStatus.skippedExerciseIds,
+        ...(Object.keys(remoteStatus.versions).length > 0 ? { exerciseStatusVersions: remoteStatus.versions } : {}),
         ...(remoteToday.exerciseStatusVersions
           ? { exerciseStatusVersions: remoteToday.exerciseStatusVersions }
           : {}),
@@ -1304,17 +1318,14 @@ export function mergeTodayStatesSafely(
     };
   }
 
-  const mergedStatusVersions = mergeExerciseStatusVersions(
+  const mergedStatus = mergeExerciseStatusVersions(
     localToday,
     remoteToday,
     preferRemoteOnConflict
   );
-  const mergedCompleted = Object.entries(mergedStatusVersions)
-    .filter(([, version]) => version.status === 'completed')
-    .map(([id]) => id);
-  const mergedSkipped = Object.entries(mergedStatusVersions)
-    .filter(([, version]) => version.status === 'skipped')
-    .map(([id]) => id);
+  const mergedStatusVersions = mergedStatus.versions;
+  const mergedCompleted = mergedStatus.completedExerciseIds;
+  const mergedSkipped = mergedStatus.skippedExerciseIds;
 
   const mergedDeletedExerciseSets = mergeNestedDeletionTimestampMaps(
     localToday.deletedExerciseSets,
