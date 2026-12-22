@@ -1405,20 +1405,35 @@ async function fetchAllWorkoutLogDeletionTombstones(
     }
   );
 
-  return result.docs.flatMap(({ id, data }) => {
+  return result.docs.map(({ id, data }) => {
     if (
       data.ownerId !== uid ||
       typeof data.identityKey !== 'string' ||
+      data.identityKey.length < 1 ||
+      data.identityKey.length > 256 ||
       typeof data.dateKey !== 'string' ||
-      typeof data.workoutId !== 'string'
-    ) return [];
-    return [{
+      !/^\\d{4}-\\d{2}-\\d{2}$/.test(data.dateKey) ||
+      typeof data.workoutId !== 'string' ||
+      data.workoutId.length < 1 ||
+      data.workoutId.length > 128 ||
+      data.deletedAt === undefined ||
+      data.schemaVersion !== 1 ||
+      ('sessionId' in data && typeof data.sessionId !== 'string')
+    ) {
+      throw new Error(`Invalid WorkoutLog deletion tombstone at "${path}/${id}". Refusing sync to prevent resurrection.`);
+    }
+    const tombstone: WorkoutLogDeletionTombstone = {
       id,
       identityKey: data.identityKey,
       dateKey: data.dateKey,
       workoutId: data.workoutId,
       ...(typeof data.sessionId === 'string' ? { sessionId: data.sessionId } : {}),
-    }];
+    };
+    const expectedIdentity = getCanonicalWorkoutLogIdentity(tombstone);
+    if (expectedIdentity !== tombstone.identityKey) {
+      throw new Error(`WorkoutLog deletion tombstone identity mismatch at "${path}/${id}". Refusing sync.`);
+    }
+    return tombstone;
   });
 }
 
