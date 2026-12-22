@@ -140,7 +140,7 @@ import {
   resolveExistingLogForEditTarget,
 } from './utils/dailyActivityStatus';
 import { Sparkles, Trophy, Zap } from 'lucide-react';
-import { getCurrentAppRoute, navigateToAppRoute, subscribeToAppRoute, AppRoute, AppRouteName } from './utils/appRouter';
+import { getCurrentAppRoute, navigateToAppRoute, subscribeToAppRoute, AppRoute } from './utils/appRouter';
 
 let postProfileDataDisabled = false;
 
