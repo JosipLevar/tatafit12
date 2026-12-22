@@ -361,6 +361,74 @@ describe('P1.8 TodayState deletion guard heads security', () => {
     ));
     await assertFails(deleteDoc(headRef));
   });
+
+  it('retries a child upsert transaction when a deletion head is created concurrently', async () => {
+    await seedOwnerProfile();
+    const db = ownerDb();
+    const deletionKey = 'set::legs_box_squat::1';
+    const headId = sha256Hex128(`${DATE_KEY}|${deletionKey}`);
+    const headRef = doc(
+      db, 'users', OWNER_UID, 'todayStateDeletionHeads', DATE_KEY, 'items', headId
+    );
+    const setRef = doc(
+      db, 'users', OWNER_UID, 'todaySets',
+      makeTodaySetDocId(DATE_KEY, 'workout_morning_a', 'legs_box_squat', 1)
+    );
+
+    let signalRead!: () => void;
+    let releaseFirstAttempt!: () => void;
+    const readObserved = new Promise<void>(resolve => { signalRead = resolve; });
+    const firstAttemptGate = new Promise<void>(resolve => { releaseFirstAttempt = resolve; });
+    let attempts = 0;
+
+    const staleWrite = runTransaction(db, async transaction => {
+      const [headSnapshot, setSnapshot] = await Promise.all([
+        transaction.get(headRef),
+        transaction.get(setRef),
+      ]);
+      attempts += 1;
+      if (attempts === 1) {
+        signalRead();
+        await firstAttemptGate;
+      }
+
+      const deletedAt = headSnapshot.exists()
+        ? Date.parse(String(headSnapshot.data().deletedAt || ''))
+        : 0;
+      const staleMutationAt = Date.parse('2026-12-18T14:00:00.000Z');
+      if (deletedAt >= staleMutationAt) return;
+      if (setSnapshot.exists()) return;
+
+      transaction.set(setRef, {
+        ownerId: OWNER_UID,
+        dateKey: DATE_KEY,
+        workoutId: 'workout_morning_a',
+        sessionKey: 'workout_morning_a',
+        exerciseId: 'legs_box_squat',
+        setNumber: 1,
+        status: 'completed',
+        reps: 8,
+        recordUpdatedAt: '2026-12-18T14:00:00.000Z',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+
+    await readObserved;
+    await assertSucceeds(setDoc(headRef, {
+      ownerId: OWNER_UID,
+      dateKey: DATE_KEY,
+      deletionKey,
+      deletedAt: '2026-12-18T15:00:00.000Z',
+      updatedAt: serverTimestamp(),
+    }));
+    releaseFirstAttempt();
+    await assertSucceeds(staleWrite);
+
+    assert.ok(attempts >= 2, 'Firestore must retry after the deletion head changes');
+    const staleSet = await getDoc(setRef);
+    assert.equal(staleSet.exists(), false);
+  });
 });
 
 describe('Phase 5.1.3 Emulator – allow list, sigurnost upita, negativni payloadi i nepromjenjivost', () => {
