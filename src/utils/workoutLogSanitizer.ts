@@ -280,13 +280,19 @@ export function sanitizePerformedSetRecord(raw: unknown): PerformedSetRecord | u
   const status = obj.status as SetStatus;
   const load = sanitizePerformedSetLoad(obj.load);
   const completedAt = parseIsoTimestampString(obj.completedAt);
+  const updatedAt = parseIsoTimestampString(obj.updatedAt);
+  const recordId = typeof obj.recordId === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(obj.recordId)
+    ? obj.recordId
+    : undefined;
 
   if (status === 'skipped') {
     return stripUndefinedDeep({
       setNumber,
       status,
+      recordId,
       load,
       completedAt,
+      updatedAt,
     });
   }
 
@@ -313,6 +319,7 @@ export function sanitizePerformedSetRecord(raw: unknown): PerformedSetRecord | u
   return stripUndefinedDeep({
     setNumber,
     status,
+    recordId,
     reps,
     durationSeconds,
     leftReps,
@@ -386,8 +393,20 @@ export function sanitizeExercisePainEvent(raw: unknown): ExercisePainEvent | und
     typeof obj.note === 'string' && obj.note.trim().length > 0
       ? obj.note.trim().slice(0, MAX_PAIN_NOTE_LENGTH)
       : undefined;
+  const eventId = typeof obj.eventId === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(obj.eventId)
+    ? obj.eventId
+    : undefined;
+  const legacyEventIndex =
+    typeof obj.legacyEventIndex === 'number' &&
+    Number.isInteger(obj.legacyEventIndex) &&
+    obj.legacyEventIndex >= 0 &&
+    obj.legacyEventIndex < MAX_PAIN_EVENTS_PER_EXERCISE
+      ? obj.legacyEventIndex
+      : undefined;
 
   return stripUndefinedDeep({
+    eventId,
+    legacyEventIndex,
     location: obj.location as BodyLocationId,
     side: obj.side as BodySide,
     intensity,
@@ -434,8 +453,12 @@ export function sanitizeExerciseExecutionFeedback(
   const explicitPainFreeConfirmed =
     obj.explicitPainFreeConfirmed === true ? true : undefined;
   const updatedAt = parseIsoTimestampString(obj.updatedAt);
+  const feedbackId = typeof obj.feedbackId === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(obj.feedbackId)
+    ? obj.feedbackId
+    : undefined;
 
   const out = stripUndefinedDeep<ExerciseExecutionFeedback>({
+    feedbackId,
     rpe,
     executionQuality,
     painRating,
