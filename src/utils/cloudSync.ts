@@ -1256,7 +1256,7 @@ export async function saveProfileToCloud(
     const existingPainMap = new Map(existingSub.painEvents.docs.map(d => [d.id, d.data]));
 
     // Step 2: Write-first upsert of normalized subcollection documents
-    const upsertOps: Array<{ ref: ReturnType<typeof doc>; payload: Record<string, unknown> }> = [
+    const upsertOps: TodayStateVersionedUpsertOp[] = [
       ...bundle.sets.flatMap(item => {
         const prev = existingSetMap.get(item.docId);
         if (!shouldWriteTodayStateRecord(item.data as unknown as Record<string, unknown>, prev, 'recordUpdatedAt')) {
@@ -1269,6 +1269,7 @@ export async function saveProfileToCloud(
             createdAt: prev?.createdAt ?? serverTimestamp(),
             updatedAt: serverTimestamp(),
           },
+          versionField: 'recordUpdatedAt',
         }];
       }),
       ...bundle.feedback.flatMap(item => {
@@ -1283,6 +1284,7 @@ export async function saveProfileToCloud(
             createdAt: prev?.createdAt ?? serverTimestamp(),
             updatedAt: serverTimestamp(),
           },
+          versionField: 'feedbackUpdatedAt',
         }];
       }),
       ...bundle.painEvents.flatMap(item => {
@@ -1297,10 +1299,11 @@ export async function saveProfileToCloud(
             createdAt: prev?.createdAt ?? serverTimestamp(),
             updatedAt: serverTimestamp(),
           },
+          versionField: 'recordUpdatedAt',
         }];
       }),
     ];
-    await commitUpsertOpsInBatches(upsertOps);
+    await commitVersionAwareTodayStateUpserts(upsertOps);
 
     // Step 3: Publish the new TodayState deletion/version metadata before destructive child diff-deletes.
     // If this root update fails, the function aborts before deleting any child documents.
