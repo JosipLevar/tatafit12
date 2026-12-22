@@ -275,59 +275,49 @@ describe('Phase 5.1.3 Emulator – Kanonizacija workoutId/sessionKey i dva treni
 });
 
 describe('P1.8 TodayState deletion ledger security', () => {
-  it('allows append-only deletion markers and rejects removal or mutation within the same active session', async () => {
+  it('creates owner-bound immutable deletion markers and rejects overwrite/delete', async () => {
     await seedOwnerProfile();
     const db = ownerDb();
-    const profileRef = doc(db, 'users', OWNER_UID);
-    const markerKey = 'set::legs_box_squat::1';
-    const markerAt = '2026-12-18T10:00:00.000Z';
+    const dateKey = DATE_KEY;
+    const deletionId = 'a'.repeat(32);
+    const deletionRef = doc(
+      db,
+      'users',
+      OWNER_UID,
+      'todayStateDeletions',
+      dateKey,
+      'items',
+      deletionId
+    );
+    const marker = {
+      ownerId: OWNER_UID,
+      dateKey,
+      deletionKey: 'set::legs_box_squat::1::2026-12-18T10:00:00.000Z',
+      deletedAt: '2026-12-18T10:00:00.000Z',
+      createdAt: serverTimestamp(),
+    };
+
+    await assertSucceeds(setDoc(deletionRef, marker));
+    await assertFails(updateDoc(deletionRef, { deletedAt: '2026-12-18T11:00:00.000Z' }));
+    await assertFails(deleteDoc(deletionRef));
 
     await assertSucceeds(
-      updateDoc(profileRef, {
-        todayState: makeBaseTodayState({
-          deletionLedger: { [markerKey]: markerAt },
-        }),
-        updatedAt: serverTimestamp(),
-      })
+      getDocs(query(
+        collection(db, 'users', OWNER_UID, 'todayStateDeletions', dateKey, 'items'),
+        where('ownerId', '==', OWNER_UID)
+      ))
     );
 
-    await assertFails(
-      updateDoc(profileRef, {
-        todayState: makeBaseTodayState(),
-        updatedAt: serverTimestamp(),
-      })
+    const wrongDateRef = doc(
+      db,
+      'users',
+      OWNER_UID,
+      'todayStateDeletions',
+      '2026-12-19',
+      'items',
+      'b'.repeat(32)
     );
-
-    await assertFails(
-      updateDoc(profileRef, {
-        todayState: makeBaseTodayState({
-          deletionLedger: { [markerKey]: '2026-12-18T09:00:00.000Z' },
-        }),
-        updatedAt: serverTimestamp(),
-      })
-    );
-
-    // A same-day workout switch must still preserve the active date's ledger.
-    await assertFails(
-      updateDoc(profileRef, {
-        todayState: makeBaseTodayState({
-          workoutId: 'workout_same_day_switch',
-          deletionLedger: {},
-        }),
-        updatedAt: serverTimestamp(),
-      })
-    );
-
-    // A later date starts a new active TodayState and may reset its ledger.
-    await assertSucceeds(
-      updateDoc(profileRef, {
-        todayState: makeBaseTodayState({
-          dateKey: '2026-12-19',
-          deletionLedger: {},
-        }),
-        updatedAt: serverTimestamp(),
-      })
-    );
+    await assertFails(setDoc(wrongDateRef, marker));
   });
 });
 
