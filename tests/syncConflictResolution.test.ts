@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import type { ExercisePainEvent } from '../src/types/workout';
+import type { DailyWorkout, ExercisePainEvent } from '../src/types/workout';
 import {
   getDefaultProgression,
   TodayState,
@@ -9,6 +9,7 @@ import {
   applyExerciseFeedbackToTodayState,
   applyExerciseSetsToTodayState,
   mergeTodayStatesSafely,
+  scopeTodayStateToWorkout,
 } from '../src/utils/workoutLogging';
 import { toggleExerciseCompletedStatus } from '../src/utils/workoutExecution';
 import {
@@ -239,6 +240,44 @@ describe('P1.8 TodayState deletion integrity', () => {
     assert.equal(reassembled?.exerciseFeedback?.squat?.painEvents?.[0]?.updatedAt, painUpdatedAt);
     assert.deepEqual(reassembled?.deletedExerciseSets, today.deletedExerciseSets);
     assert.deepEqual(reassembled?.deletionLedger, today.deletionLedger);
+  });
+
+  it('records deletions for the previous workout before clearing its live TodayState', () => {
+    const painEvent: ExercisePainEvent = {
+      location: 'knee',
+      side: 'left',
+      intensity: 3,
+      onset: 'during_exercise',
+      setNumber: 1,
+    };
+    const previous = {
+      ...makeToday('2026-12-21T14:00:00.000Z', 'old_workout'),
+      completedExerciseIds: ['squat'],
+      skippedExerciseIds: [],
+      exerciseSets: {
+        squat: [{ setNumber: 1, status: 'completed', reps: 8, updatedAt: '2026-12-21T14:00:00.000Z' }],
+      },
+      exerciseFeedback: {
+        squat: { rpe: 6, updatedAt: '2026-12-21T14:00:00.000Z', painEvents: [painEvent] },
+      },
+    } as unknown as TodayState;
+    const nextWorkout = {
+      id: 'new_workout',
+      dateKey: DATE,
+      type: 'calisthenics',
+      exercises: [{ id: 'pushup', name: 'Push-up', sets: 1, reps: '10' }],
+    } as unknown as DailyWorkout;
+
+    const { scopedState } = scopeTodayStateToWorkout(previous, nextWorkout, 'standard', false);
+    const eventKey = 'knee|left|3|during_exercise|1|';
+    assert.deepEqual(scopedState.completedExerciseIds, []);
+    assert.deepEqual(scopedState.exerciseSets, {});
+    assert.deepEqual(scopedState.exerciseFeedback, {});
+    assert.equal(scopedState.exerciseStatusVersions?.squat?.status, 'unconfirmed');
+    assert.ok(scopedState.deletionLedger?.[`status::squat::${scopedState.updatedAt}`]);
+    assert.ok(scopedState.deletedExerciseSets?.squat?.['1']);
+    assert.ok(scopedState.deletedExerciseFeedback?.squat);
+    assert.ok(scopedState.deletedPainEvents?.squat?.[eventKey]);
   });
 
   it('does not treat server write timestamps as a newer pain-event mutation after deletion', () => {
