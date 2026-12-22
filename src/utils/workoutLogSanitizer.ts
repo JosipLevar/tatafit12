@@ -329,6 +329,7 @@ export function sanitizePerformedSetRecord(raw: unknown): PerformedSetRecord | u
     rir,
     load,
     completedAt,
+    updatedAt,
   });
 }
 
