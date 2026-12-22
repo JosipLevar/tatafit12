@@ -1140,6 +1140,9 @@ export async function saveProfileToCloud(
     const existingRootToday =
       (snap.data()?.todayState as Partial<TodayState> | undefined) || undefined;
     const cloudDeletionLedger = await loadTodayStateDeletionLedger(user.uid, todayState.dateKey);
+    const cloudProgression =
+      (snap.data()?.progression as Partial<UserProgression> | undefined) || undefined;
+    const cloudProgressionIsNewer = preferRemoteSyncState(progression, cloudProgression, false);
     let remoteSessionKey: string | null = null;
     let remoteSub: Awaited<ReturnType<typeof fetchAllActiveTodaySessionSubcollections>> | null = null;
     if (existingRootToday?.dateKey === todayState.dateKey) {
@@ -1160,7 +1163,8 @@ export async function saveProfileToCloud(
             painEvents: remoteSub.painEvents.docs.map(d => d.data),
           }
         : null,
-      cloudDeletionLedger
+      cloudDeletionLedger,
+      cloudProgressionIsNewer
     );
     const safeToday = sanitizeTodayStateForFirestore(mergedToday);
     const bundle = buildNormalizedTodayStateBundle(mergedToday, user.uid);
@@ -1537,7 +1541,8 @@ export function mergeTodayStateForCloudWrite(
     feedback: Array<Record<string, unknown>>;
     painEvents: Array<Record<string, unknown>>;
   } | null,
-  cloudDeletionLedger: Record<string, string>
+  cloudDeletionLedger: Record<string, string>,
+  preferRemoteOnLegacyConflict = false
 ): TodayState {
   const localWithLedger: TodayState = {
     ...localToday,
@@ -1548,7 +1553,14 @@ export function mergeTodayStateForCloudWrite(
     remoteRootToday.dateKey !== localToday.dateKey ||
     !remoteSubcollections
   ) {
-    return localWithLedger;
+    // Even without a matching cloud root, apply any durable deletion markers already stored
+    // for this date to the local elements before publishing them.
+    return mergeTodayStatesSafely(
+      localWithLedger,
+      localWithLedger,
+      localToday.dateKey,
+      preferRemoteOnLegacyConflict
+    );
   }
 
   const reassembledRemote = reassembleTodayStateFromSubcollections(
@@ -1564,7 +1576,11 @@ export function mergeTodayStateForCloudWrite(
       cloudDeletionLedger
     ),
   };
-  const preferRemote = preferRemoteSyncState(localWithLedger, remoteWithLedger, false);
+  const preferRemote = preferRemoteSyncState(
+    localWithLedger,
+    remoteWithLedger,
+    preferRemoteOnLegacyConflict
+  );
   return mergeTodayStatesSafely(
     localWithLedger,
     remoteWithLedger,
