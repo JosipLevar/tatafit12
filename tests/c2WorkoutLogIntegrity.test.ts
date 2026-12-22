@@ -224,6 +224,21 @@ describe('C2 WorkoutLog integrity', () => {
       filtered.map(log => log.sessionId || log.workoutId).sort(),
       ['legacy_distinct_workout', 'surviving_session']
     );
+
+    // Different legacy workoutIds can sanitize to the same historical Firestore path.
+    // The local filter must use semantic identity, not a path collision.
+    const slashId = makeRunningLog(undefined, { workoutId: 'legacy/a' });
+    const underscoreId = makeRunningLog(undefined, { workoutId: 'legacy_a' });
+    const collisionFiltered = filterWorkoutLogsByDeletionTombstones(
+      [slashId, underscoreId],
+      [{
+        id: '2026-12-19__legacy_a',
+        identityKey: getCanonicalWorkoutLogIdentity(slashId),
+        dateKey: slashId.dateKey,
+        workoutId: slashId.workoutId,
+      }]
+    );
+    assert.deepEqual(collisionFiltered.map(log => log.workoutId), ['legacy_a']);
   });
 
   it('counts both verified same-day sessions independently in Weekly Review', () => {
