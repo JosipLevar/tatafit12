@@ -1,4 +1,4 @@
-import { test, expect, Page } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 
 const TEST_PIN = '4826';
 const TEST_BOOTSTRAP = 'tatafit-playwright-bootstrap-only';
