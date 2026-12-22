@@ -1386,6 +1386,7 @@ export function mergeTodayStatesSafely(
         ...(remoteToday.exerciseStatusVersions
           ? { exerciseStatusVersions: remoteToday.exerciseStatusVersions }
           : {}),
+        ...(remoteToday.deletionLedger ? { deletionLedger: remoteToday.deletionLedger } : {}),
         ...(remoteToday.deletedExerciseSets
           ? { deletedExerciseSets: remoteToday.deletedExerciseSets }
           : {}),
@@ -1435,17 +1436,22 @@ export function mergeTodayStatesSafely(
   const mergedCompleted = mergedStatus.completedExerciseIds;
   const mergedSkipped = mergedStatus.skippedExerciseIds;
 
+  const mergedDeletionLedger = mergeDeletionTimestampMaps(
+    localToday.deletionLedger,
+    remoteToday.deletionLedger
+  );
+  const ledgerDeletions = expandTodayStateDeletionLedger(mergedDeletionLedger);
   const mergedDeletedExerciseSets = mergeNestedDeletionTimestampMaps(
-    localToday.deletedExerciseSets,
-    remoteToday.deletedExerciseSets
+    mergeNestedDeletionTimestampMaps(localToday.deletedExerciseSets, remoteToday.deletedExerciseSets),
+    ledgerDeletions.exerciseSets
   );
   const mergedDeletedExerciseFeedback = mergeDeletionTimestampMaps(
-    localToday.deletedExerciseFeedback,
-    remoteToday.deletedExerciseFeedback
+    mergeDeletionTimestampMaps(localToday.deletedExerciseFeedback, remoteToday.deletedExerciseFeedback),
+    ledgerDeletions.exerciseFeedback
   );
   const mergedDeletedPainEvents = mergeNestedDeletionTimestampMaps(
-    localToday.deletedPainEvents,
-    remoteToday.deletedPainEvents
+    mergeNestedDeletionTimestampMaps(localToday.deletedPainEvents, remoteToday.deletedPainEvents),
+    ledgerDeletions.painEvents
   );
 
   const mergedSets = mergeExerciseSetsMaps(
@@ -1474,6 +1480,9 @@ export function mergeTodayStatesSafely(
     skippedExerciseIds: mergedSkipped,
     ...(Object.keys(mergedStatusVersions).length > 0
       ? { exerciseStatusVersions: mergedStatusVersions }
+      : {}),
+    ...(Object.keys(mergedDeletionLedger).length > 0
+      ? { deletionLedger: mergedDeletionLedger }
       : {}),
     ...(Object.keys(mergedDeletedExerciseSets).length > 0
       ? { deletedExerciseSets: mergedDeletedExerciseSets }
