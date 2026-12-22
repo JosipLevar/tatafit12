@@ -1080,7 +1080,7 @@ function shouldWriteTodayStateRecord(
 
   // A stale or legacy unversioned write must never replace a record that already has
   // a mutation version. If neither side has one, preserve the existing cloud record.
-  if (existingMs !== null && (incomingMs === null || incomingMs < existingMs)) return false;
+  if (existingMs !== null && (incomingMs === null || incomingMs <= existingMs)) return false;
   if (existingMs === null && incomingMs === null) return false;
   return true;
 }
