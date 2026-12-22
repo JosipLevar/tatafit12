@@ -720,7 +720,6 @@ service cloud.firestore {
       let incomingLedger = incomingToday.get('deletionLedger', {});
       let existingLedger = existingToday.get('deletionLedger', {});
       return incomingToday.dateKey != existingToday.dateKey
-        || incomingToday.get('workoutId', null) != existingToday.get('workoutId', null)
         || (
           incomingLedger is map
           && existingLedger is map
