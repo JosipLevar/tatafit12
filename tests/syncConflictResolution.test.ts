@@ -241,6 +241,36 @@ describe('P1.8 TodayState deletion integrity', () => {
     assert.deepEqual(reassembled?.deletionLedger, today.deletionLedger);
   });
 
+  it('does not treat server write timestamps as a newer pain-event mutation after deletion', () => {
+    const deletedAt = '2026-12-21T15:00:00.000Z';
+    const eventKey = 'knee|left|3|during_exercise|1|';
+    const root = {
+      ...makeToday('2026-12-21T16:00:00.000Z', 'same_workout'),
+      deletionLedger: {
+        [`pain::squat::${eventKey}::${deletedAt}`]: deletedAt,
+      },
+      deletedPainEvents: { squat: { [eventKey]: deletedAt } },
+    } as TodayState;
+    const reassembled = reassembleTodayStateFromSubcollections(root, {
+      sets: [],
+      feedback: [],
+      painEvents: [{
+        exerciseId: 'squat',
+        eventIndex: 0,
+        location: 'knee',
+        side: 'left',
+        intensity: 3,
+        onset: 'during_exercise',
+        setNumber: 1,
+        // A stale device can generate fresh server timestamps while re-uploading old data.
+        createdAt: '2026-12-22T10:00:00.000Z',
+        updatedAt: '2026-12-22T10:00:00.000Z',
+      }],
+    });
+    const merged = mergeTodayStatesSafely(root, reassembled, DATE);
+    assert.equal(merged.exerciseFeedback?.squat?.painEvents?.length || 0, 0);
+  });
+
   it('retains the full supported 1,000-entry deletion ledger during Firestore sanitization', () => {
     const deletionLedger = Object.fromEntries(
       Array.from({ length: 350 }, (_, index) => {
