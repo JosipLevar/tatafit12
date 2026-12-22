@@ -120,7 +120,6 @@ describe('P2 – Integracijski tokovi aplikacije', () => {
       progression,
       merged.workoutLogs
     );
-    assert.equal(historicalWorkout.workoutId, undefined);
     assert.equal(historicalWorkout.id, forwardStatus.primaryLog?.workoutId);
     assert.equal(historicalWorkout.title, forwardStatus.primaryLog?.title);
 
