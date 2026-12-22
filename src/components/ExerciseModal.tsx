@@ -593,7 +593,12 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in duration-200">
-      <div className="w-full max-w-lg bg-slate-900 border border-slate-800 rounded-t-3xl sm:rounded-3xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="exercise-modal-title"
+        className="w-full max-w-lg bg-slate-900 border border-slate-800 rounded-t-3xl sm:rounded-3xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden"
+      >
         {/* Header */}
         <div className="flex items-center justify-between px-5 sm:px-6 py-4 border-b border-slate-800/80 bg-slate-950/50 gap-2">
           <div className="flex items-center gap-3 min-w-0">
@@ -602,6 +607,7 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
             </div>
             <div className="min-w-0">
               <h3
+                id="exercise-modal-title"
                 data-testid="exercise-modal-title"
                 className="text-base font-bold text-white leading-tight truncate"
               >
@@ -663,6 +669,7 @@ export const ExerciseModal: React.FC<ExerciseModalProps> = ({
                   : 'bg-slate-800 border-slate-700 text-slate-500'
               }`}
               title={soundOn ? 'Zvuk 3-2-1 uključen' : 'Zvuk isključen'}
+              aria-label={soundOn ? 'Isključi zvuk' : 'Uključi zvuk'}
             >
               {soundOn ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
             </button>
