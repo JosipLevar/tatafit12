@@ -1346,6 +1346,8 @@ export async function saveWorkoutLogToCloud(
   const userRef = doc(db, 'users', user.uid);
 
   try {
+    // Durable deletion markers are authoritative across devices and block stale local re-uploads.
+    await assertWorkoutLogNotDeleted(user.uid, log, logId);
     // Master Gate: ensure parent profile document exists before writing subcollection
     const parentSnap = await getDoc(userRef);
     if (!parentSnap.exists() && fallbackProgression && fallbackTodayState) {
@@ -1371,6 +1373,130 @@ export async function saveWorkoutLogToCloud(
   }
 }
 
+export interface WorkoutLogDeletionTombstone {
+  id: string;
+  identityKey: string;
+  dateKey: string;
+  workoutId: string;
+  sessionId?: string;
+}
+
+async function fetchAllWorkoutLogDeletionTombstones(
+  uid: string
+): Promise<WorkoutLogDeletionTombstone[]> {
+  const path = `users/${uid}/workoutLogDeletions`;
+  const colRef = collection(db, 'users', uid, 'workoutLogDeletions');
+  const result = await readAllPagesWithCursor<
+    { id: string; data: Record<string, unknown> },
+    QueryDocumentSnapshot
+  >(
+    async (cursor, pageSize) => {
+      const q = cursor
+        ? query(colRef, where('ownerId', '==', uid), orderBy(documentId(), 'asc'), startAfter(cursor), limit(pageSize))
+        : query(colRef, where('ownerId', '==', uid), orderBy(documentId(), 'asc'), limit(pageSize));
+      const snap = await getDocs(q);
+      const docs = snap.docs.map(d => ({ id: d.id, data: d.data() as Record<string, unknown> }));
+      return { docs, lastCursor: snap.docs.length ? snap.docs[snap.docs.length - 1] : null };
+    },
+    {
+      pageSize: DEFAULT_SESSION_READ_PAGE_SIZE,
+      maxPages: DEFAULT_SESSION_READ_MAX_PAGES,
+      collectionName: path,
+    }
+  );
+
+  return result.docs.map(({ id, data }) => {
+    if (
+      data.ownerId !== uid ||
+      typeof data.identityKey !== 'string' ||
+      data.identityKey.length < 1 ||
+      data.identityKey.length > 256 ||
+      typeof data.dateKey !== 'string' ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(data.dateKey) ||
+      typeof data.workoutId !== 'string' ||
+      data.workoutId.length < 1 ||
+      data.workoutId.length > 128 ||
+      data.deletedAt === undefined ||
+      data.schemaVersion !== 1 ||
+      ('sessionId' in data && typeof data.sessionId !== 'string')
+    ) {
+      throw new Error(`Invalid WorkoutLog deletion tombstone at "${path}/${id}". Refusing sync to prevent resurrection.`);
+    }
+    const tombstone: WorkoutLogDeletionTombstone = {
+      id,
+      identityKey: data.identityKey,
+      dateKey: data.dateKey,
+      workoutId: data.workoutId,
+      ...(typeof data.sessionId === 'string' ? { sessionId: data.sessionId } : {}),
+    };
+    const expectedIdentity = getCanonicalWorkoutLogIdentity(tombstone);
+    if (expectedIdentity !== tombstone.identityKey) {
+      throw new Error(`WorkoutLog deletion tombstone identity mismatch at "${path}/${id}". Refusing sync.`);
+    }
+    return tombstone;
+  });
+}
+
+export function filterWorkoutLogsByDeletionTombstones(
+  logs: WorkoutLog[],
+  tombstones: WorkoutLogDeletionTombstone[]
+): WorkoutLog[] {
+  const deletedIdentities = new Set(tombstones.map(item => item.identityKey));
+  // Local logs do not retain their original Firestore docId. Filter them only by stable
+  // semantic identity; path-level filtering is applied to raw cloud snapshots before hydration.
+  return logs.filter(log => !deletedIdentities.has(getCanonicalWorkoutLogIdentity(log)));
+}
+
+async function ensureWorkoutLogDeletionTombstone(
+  uid: string,
+  log: WorkoutLog,
+  logId: string
+): Promise<void> {
+  const tombstoneRef = doc(db, 'users', uid, 'workoutLogDeletions', logId);
+  const identityKey = getCanonicalWorkoutLogIdentity(log);
+  const existing = await getDoc(tombstoneRef);
+  if (existing.exists()) {
+    if (existing.data().ownerId !== uid || existing.data().identityKey !== identityKey) {
+      throw new Error(`WorkoutLog deletion tombstone identity conflict for "${logId}".`);
+    }
+    return;
+  }
+
+  const payload: Record<string, unknown> = {
+    ownerId: uid,
+    identityKey,
+    dateKey: log.dateKey,
+    workoutId: log.workoutId,
+    deletedAt: serverTimestamp(),
+    schemaVersion: 1,
+  };
+  if (typeof log.sessionId === 'string') payload.sessionId = log.sessionId;
+
+  try {
+    await setDoc(tombstoneRef, payload);
+  } catch (error) {
+    // A concurrent device may have created the same immutable marker first.
+    const raced = await getDoc(tombstoneRef);
+    if (!raced.exists() || raced.data().ownerId !== uid || raced.data().identityKey !== identityKey) {
+      throw error;
+    }
+  }
+}
+
+async function assertWorkoutLogNotDeleted(uid: string, log: WorkoutLog, logId: string): Promise<void> {
+  // The delete path always creates this canonical/current-path marker before deleting the parent.
+  // A direct lookup avoids scanning the full permanent ledger for every individual log write.
+  const tombstoneSnap = await getDoc(doc(db, 'users', uid, 'workoutLogDeletions', logId));
+  if (!tombstoneSnap.exists()) return;
+  if (
+    tombstoneSnap.data().ownerId !== uid ||
+    tombstoneSnap.data().identityKey !== getCanonicalWorkoutLogIdentity(log)
+  ) {
+    throw new Error(`WorkoutLog deletion tombstone identity conflict for "${logId}".`);
+  }
+  throw new Error('WorkoutLog is permanently deleted and cannot be uploaded again.');
+}
+
 export async function deleteWorkoutLogFromCloud(
   user: User,
   log: WorkoutLog
@@ -1387,6 +1513,19 @@ export async function deleteWorkoutLogFromCloud(
           return snap.exists() ? (snap.data() as Record<string, unknown>) : null;
         },
         listAllParentDocs: () => fetchAllUserWorkoutLogParentSnaps(user.uid),
+        beforeDelete: async matchedDocIds => {
+          // Include canonical and previous-format IDs even when no parent currently exists:
+          // an offline device may still try to recreate either path after this deletion.
+          const tombstoneIds = new Set<string>([
+            ...matchedDocIds,
+            makeSafeLogDocId(log),
+          ]);
+          const previousId = makePreviousSessionLogDocId(log);
+          if (previousId) tombstoneIds.add(previousId);
+          for (const tombstoneId of Array.from(tombstoneIds).sort()) {
+            await ensureWorkoutLogDeletionTombstone(user.uid, log, tombstoneId);
+          }
+        },
         deleteDocAndChildren: docId => deleteWorkoutLogDocAndChildrenByDocId(user.uid, docId),
       },
     });
@@ -1422,6 +1561,12 @@ export async function syncAllWithCloud(
   if (!user.emailVerified) {
     return { progression: localProgression, workoutLogs: localLogs, todayState: localToday };
   }
+
+  // Never proceed with a partial deletion-ledger read: doing so could resurrect a locally cached log.
+  const deletionTombstones = await fetchAllWorkoutLogDeletionTombstones(user.uid);
+  const deletedIdentityKeys = new Set(deletionTombstones.map(item => item.identityKey));
+  const deletedDocIds = new Set(deletionTombstones.map(item => item.id));
+  const protectedLocalLogs = filterWorkoutLogsByDeletionTombstones(localLogs, deletionTombstones);
 
   const profilePath = `users/${user.uid}`;
   const logsPath = `users/${user.uid}/workoutLogs`;
@@ -1464,14 +1609,23 @@ export async function syncAllWithCloud(
 
   try {
     const rawCloudLogSnaps = await fetchAllUserWorkoutLogParentSnaps(user.uid);
+    const activeRawCloudLogSnaps = rawCloudLogSnaps.filter(snap => {
+      if (deletedDocIds.has(snap.id)) return false;
+      const identity = getCanonicalWorkoutLogIdentity({
+        dateKey: typeof snap.data.dateKey === 'string' ? snap.data.dateKey : '',
+        workoutId: typeof snap.data.workoutId === 'string' ? snap.data.workoutId : '',
+        sessionId: typeof snap.data.sessionId === 'string' ? snap.data.sessionId : undefined,
+      });
+      return !deletedIdentityKeys.has(identity);
+    });
 
     // Benchmark 2.0: Safe, idempotent, resumable migration of previous-format sessionId docs
     // (`${dateKey}__${cleanWorkout}__${sessionId}`) -> canonical (`${dateKey}__sid__${sessionId}`).
     // Never deletes an old doc unless the new canonical doc is verified complete (`detailsStatus: 'complete'`).
     const migrationReport = await migratePreviousSessionWorkoutLogsWithAdapter({
       ownerId: user.uid,
-      allLogSnapshots: rawCloudLogSnaps,
-      localLogs,
+      allLogSnapshots: activeRawCloudLogSnaps,
+      localLogs: protectedLocalLogs,
       adapter: {
         getParentDoc: async docId => {
           const snap = await getDoc(doc(db, 'users', user.uid, 'workoutLogs', docId));
@@ -1516,7 +1670,7 @@ export async function syncAllWithCloud(
 
   const merged = mergeCloudAndLocalData(
     localProgression,
-    localLogs,
+    protectedLocalLogs,
     localToday,
     cloudProgression,
     cloudLogs,
@@ -1554,7 +1708,7 @@ export async function syncAllWithCloud(
 
   // Phase 5.1.3.1: Safe recovery of cloud logs stuck in `detailsStatus: 'writing'`.
   // Uses ONLY verified complete local logs; defers without destructive ops if none exists.
-  const recoveryPlan = planWritingLogRecoveries(localLogs, incompleteWritingLogs);
+  const recoveryPlan = planWritingLogRecoveries(protectedLocalLogs, incompleteWritingLogs);
   for (const deferred of recoveryPlan.deferred) {
     console.warn(
       `Recovery deferred for incomplete WorkoutLog "${deferred.docId}" (${deferred.logKey}): ${deferred.reason}`
@@ -1676,6 +1830,41 @@ export function subscribeToCloudData(
     }
   );
 
+  const emitFilteredCloudLogs = async (
+    rawDocs: Array<{ id: string; data: Record<string, unknown> }>
+  ): Promise<void> => {
+    const currentSeq = ++logsSeq;
+    const tombstones = await fetchAllWorkoutLogDeletionTombstones(user.uid);
+    if (!active || currentSeq !== logsSeq) return;
+    const deletedIdentities = new Set(tombstones.map(item => item.identityKey));
+    const deletedDocIds = new Set(tombstones.map(item => item.id));
+    const activeRawDocs = rawDocs.filter(snap => {
+      if (deletedDocIds.has(snap.id)) return false;
+      const identity = getCanonicalWorkoutLogIdentity({
+        dateKey: typeof snap.data.dateKey === 'string' ? snap.data.dateKey : '',
+        workoutId: typeof snap.data.workoutId === 'string' ? snap.data.workoutId : '',
+        sessionId: typeof snap.data.sessionId === 'string' ? snap.data.sessionId : undefined,
+      });
+      return !deletedIdentities.has(identity);
+    });
+    const hydrated = await hydrateNormalizedWorkoutLogDocs(user.uid, activeRawDocs);
+    if (!active || currentSeq !== logsSeq) return;
+    const logsForMerge = filterWorkoutLogsByDeletionTombstones([
+      ...hydrated.completeLogs,
+      ...hydrated.incompleteWritingLogs.map(w => w.incompleteMarkerLog),
+    ], tombstones);
+    logsForMerge.sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+    onLogsUpdate(logsForMerge);
+  };
+
+  const handleLogReadError = (error: unknown) => {
+    try {
+      handleFirestoreError(error, OperationType.LIST, logsPath);
+    } catch {
+      // Logged structured error; never emit an unfiltered/partial history.
+    }
+  };
+
   const logsQuery = query(
     collection(db, 'users', user.uid, 'workoutLogs'),
     where('ownerId', '==', user.uid)
@@ -1684,45 +1873,35 @@ export function subscribeToCloudData(
   const unsubLogs = onSnapshot(
     logsQuery,
     snapshot => {
-      const currentSeq = ++logsSeq;
       const rawDocs = snapshot.docs.map(docSnap => ({
         id: docSnap.id,
         data: docSnap.data() as Record<string, unknown>,
       }));
-
-      void hydrateNormalizedWorkoutLogDocs(user.uid, rawDocs)
-        .then(hydrated => {
-          if (!active || currentSeq !== logsSeq) return;
-          // Include marked incomplete-writing markers so authoritativeCloudLogs merge preserves
-          // any complete local copy without overwriting it or fabricating partial cloud logs.
-          const logsForMerge = [
-            ...hydrated.completeLogs,
-            ...hydrated.incompleteWritingLogs.map(w => w.incompleteMarkerLog),
-          ];
-          logsForMerge.sort((a, b) => b.dateKey.localeCompare(a.dateKey));
-          onLogsUpdate(logsForMerge);
-        })
-        .catch(error => {
-          // Operational Rule #1: Abort without emitting partial workout logs on read failure
-          try {
-            handleFirestoreError(error, OperationType.LIST, logsPath);
-          } catch {
-            // Logged structured error
-          }
-        });
+      void emitFilteredCloudLogs(rawDocs).catch(handleLogReadError);
     },
-    error => {
-      try {
-        handleFirestoreError(error, OperationType.LIST, logsPath);
-      } catch {
-        // Logged structured error
-      }
-    }
+    handleLogReadError
+  );
+
+  // Listen to the deletion ledger independently: a tombstone must remove a stale local
+  // copy even when the deleted WorkoutLog had no cloud parent to trigger logsQuery.
+  const deletionsQuery = query(
+    collection(db, 'users', user.uid, 'workoutLogDeletions'),
+    where('ownerId', '==', user.uid)
+  );
+  const unsubDeletions = onSnapshot(
+    deletionsQuery,
+    () => {
+      void fetchAllUserWorkoutLogParentSnaps(user.uid)
+        .then(rawDocs => emitFilteredCloudLogs(rawDocs))
+        .catch(handleLogReadError);
+    },
+    handleLogReadError
   );
 
   return () => {
     active = false;
     unsubProfile();
     unsubLogs();
+    unsubDeletions();
   };
 }

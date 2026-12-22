@@ -17,9 +17,9 @@ import {
   evaluateMainWorkoutSaveGuard,
   resolveExistingLogForEditTarget,
 } from '../src/utils/dailyActivityStatus';
-import { sanitizeWorkoutLogForImport } from '../src/utils/workoutLogSanitizer';
+import { getCanonicalWorkoutLogIdentity, sanitizeWorkoutLogForImport } from '../src/utils/workoutLogSanitizer';
 import { deleteWorkoutLogWithAdapter } from '../src/utils/normalizedFirestoreCodec';
-import { mergeCloudAndLocalData, sanitizeProgressionForFirestore } from '../src/utils/cloudSync';
+import { filterWorkoutLogsByDeletionTombstones, mergeCloudAndLocalData, sanitizeProgressionForFirestore } from '../src/utils/cloudSync';
 import { computeWeeklyReview } from '../src/utils/weeklyReviewEngine';
 
 
@@ -153,6 +153,131 @@ describe('C2 WorkoutLog integrity', () => {
       new Set(merged.workoutLogs.map(log => log.sessionId)),
       new Set(['session_local', 'session_cloud'])
     );
+  });
+
+  it('persists deletion markers before deleting parents and aborts destructive work if marker persistence fails', async () => {
+    const log = makeRunningLog('tombstone_order_session');
+    const events: string[] = [];
+    const parents = [
+      { id: 'legacy_path', data: { sessionId: log.sessionId, dateKey: log.dateKey } },
+      { id: 'canonical_path', data: { sessionId: log.sessionId, dateKey: log.dateKey } },
+    ];
+
+    await deleteWorkoutLogWithAdapter({
+      log,
+      adapter: {
+        getParentDoc: async () => null,
+        listAllParentDocs: async () => parents,
+        beforeDelete: async ids => {
+          events.push(`tombstones:${ids.join(',')}`);
+        },
+        deleteDocAndChildren: async id => {
+          events.push(`delete:${id}`);
+          return { deletedChildCount: 0, deletedParent: true };
+        },
+      },
+    });
+
+    assert.equal(events[0], 'tombstones:canonical_path,legacy_path');
+    assert.deepEqual(events.slice(1), ['delete:canonical_path', 'delete:legacy_path']);
+
+    const deletedAfterFailure: string[] = [];
+    await assert.rejects(() =>
+      deleteWorkoutLogWithAdapter({
+        log,
+        adapter: {
+          getParentDoc: async () => null,
+          listAllParentDocs: async () => parents,
+          beforeDelete: async () => {
+            throw new Error('tombstone write failed');
+          },
+          deleteDocAndChildren: async id => {
+            deletedAfterFailure.push(id);
+            return { deletedChildCount: 0, deletedParent: true };
+          },
+        },
+      })
+    );
+    assert.deepEqual(deletedAfterFailure, []);
+  });
+
+  it('re-scans parents after tombstone creation to catch a save that raced the first scan', async () => {
+    const log = makeRunningLog('tombstone_race_session');
+    const lateParent = {
+      id: 'late_parent_path',
+      data: { sessionId: log.sessionId, dateKey: log.dateKey },
+    };
+    let scanCount = 0;
+    let beforeDeleteCount = 0;
+    const events: string[] = [];
+
+    const result = await deleteWorkoutLogWithAdapter({
+      log,
+      adapter: {
+        getParentDoc: async () => null,
+        listAllParentDocs: async () => {
+          scanCount += 1;
+          return scanCount === 1 ? [] : [lateParent];
+        },
+        beforeDelete: async ids => {
+          beforeDeleteCount += 1;
+          events.push(`tombstones:${ids.join(',')}`);
+        },
+        deleteDocAndChildren: async id => {
+          events.push(`delete:${id}`);
+          return { deletedChildCount: 0, deletedParent: true };
+        },
+      },
+    });
+
+    assert.equal(scanCount, 2);
+    assert.equal(beforeDeleteCount, 2);
+    assert.deepEqual(events, [
+      'tombstones:',
+      'tombstones:late_parent_path',
+      'delete:late_parent_path',
+    ]);
+    assert.deepEqual(result.deletedDocIds, ['late_parent_path']);
+  });
+
+  it('does not reintroduce a deleted session from a stale local copy while preserving other sessions and legacy logs', () => {
+    const deleted = makeRunningLog('tombstoned_session');
+    const sameDayDifferentSession = makeRunningLog('surviving_session', {
+      completedAt: '2026-12-19T12:00:00.000Z',
+    });
+    const legacy = makeRunningLog(undefined, { workoutId: 'legacy_distinct_workout' });
+    const tombstones = [{
+      id: 'old_legacy_path_copy',
+      identityKey: getCanonicalWorkoutLogIdentity(deleted),
+      dateKey: deleted.dateKey,
+      workoutId: deleted.workoutId,
+      sessionId: deleted.sessionId,
+    }];
+
+    const filtered = filterWorkoutLogsByDeletionTombstones(
+      [deleted, sameDayDifferentSession, legacy],
+      tombstones
+    );
+
+    assert.deepEqual(
+      filtered.map(log => log.sessionId || log.workoutId).sort(),
+      ['legacy_distinct_workout', 'surviving_session']
+    );
+
+    // Different legacy workoutIds can sanitize to the same historical Firestore path.
+    // The local filter must use semantic identity, not a path collision.
+    const slashId = makeRunningLog(undefined, { workoutId: 'legacy/a' });
+    const underscoreId = makeRunningLog(undefined, { workoutId: 'legacy_a' });
+    const collisionFiltered = filterWorkoutLogsByDeletionTombstones(
+      [slashId, underscoreId],
+      [{
+        id: '2026-12-19__legacy_a',
+        identityKey: getCanonicalWorkoutLogIdentity(slashId),
+        dateKey: slashId.dateKey,
+        workoutId: slashId.workoutId,
+      }]
+    );
+    assert.deepEqual(collisionFiltered.map(log => log.workoutId), ['legacy_a']);
   });
 
   it('counts both verified same-day sessions independently in Weekly Review', () => {

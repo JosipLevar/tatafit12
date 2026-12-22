@@ -23,6 +23,7 @@ import {
   doc,
   DocumentData,
   documentId,
+  getDoc,
   getDocs,
   limit,
   orderBy,
@@ -2017,6 +2018,137 @@ describe('Benchmark 2.0 Emulator – Eksplicitna potvrda hadExercisePain === fal
   });
 });
 
+describe('WorkoutLog deletion tombstones – stale-device resurrection guard', () => {
+  it('creates immutable owner-bound tombstones and blocks stale creates/updates at every known document path', async () => {
+    await seedOwnerProfile();
+    const db = ownerDb();
+    const sessionId = 'sess_tombstone_001';
+    const identityKey = `session::${DATE_KEY}::${sessionId}`;
+    const canonicalId = `${DATE_KEY}__sid__${sessionId}`;
+    const previousFormatId = `${DATE_KEY}__workout_morning_a__${sessionId}`;
+    const staleLocalPathId = `${DATE_KEY}__workout_evening_b__${sessionId}`;
 
+    // A verified owner must be able to check a not-yet-created tombstone path before saving.
+    await assertSucceeds(
+      getDoc(doc(db, 'users', OWNER_UID, 'workoutLogDeletions', 'not_deleted_yet'))
+    );
 
+    const existingLog = makeBaseWorkoutLogDoc(OWNER_UID, { sessionId });
+    const canonicalRef = doc(db, 'users', OWNER_UID, 'workoutLogs', canonicalId);
+    const previousRef = doc(db, 'users', OWNER_UID, 'workoutLogs', previousFormatId);
+    await assertSucceeds(setDoc(canonicalRef, existingLog));
+    await assertSucceeds(setDoc(previousRef, existingLog));
 
+    const existingSetRef = doc(
+      db,
+      'users', OWNER_UID, 'workoutLogs', canonicalId, 'sets',
+      makeWorkoutSetDocId(0, 1)
+    );
+    await assertSucceeds(setDoc(existingSetRef, {
+      ownerId: OWNER_UID,
+      logId: canonicalId,
+      dateKey: DATE_KEY,
+      orderIndex: 0,
+      exerciseId: 'legs_box_squat',
+      setNumber: 1,
+      status: 'completed',
+      reps: 10,
+      rir: 2,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }));
+
+    const tombstoneIds = [canonicalId, previousFormatId, staleLocalPathId];
+    for (const logId of tombstoneIds) {
+      await assertSucceeds(
+        setDoc(doc(db, 'users', OWNER_UID, 'workoutLogDeletions', logId), {
+          ownerId: OWNER_UID,
+          identityKey,
+          dateKey: DATE_KEY,
+          workoutId: 'workout_morning_a',
+          sessionId,
+          deletedAt: serverTimestamp(),
+          schemaVersion: 1,
+        })
+      );
+    }
+
+    // Existing documents cannot be edited after deletion has been recorded.
+    await assertFails(
+      updateDoc(canonicalRef, {
+        userNotes: 'stale offline edit',
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      updateDoc(previousRef, {
+        userNotes: 'stale offline edit',
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      updateDoc(existingSetRef, { reps: 11, updatedAt: serverTimestamp() })
+    );
+    await assertFails(
+      setDoc(
+        doc(db, 'users', OWNER_UID, 'workoutLogs', canonicalId, 'sets', makeWorkoutSetDocId(0, 2)),
+        {
+          ownerId: OWNER_UID,
+          logId: canonicalId,
+          dateKey: DATE_KEY,
+          orderIndex: 0,
+          exerciseId: 'legs_box_squat',
+          setNumber: 2,
+          status: 'completed',
+          reps: 8,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }
+      )
+    );
+
+    // A stale device cannot recreate either the canonical or an old-format path.
+    await assertFails(
+      setDoc(doc(db, 'users', OWNER_UID, 'workoutLogs', staleLocalPathId), existingLog)
+    );
+
+    // Tombstones are queryable only by the owner and are immutable/permanent.
+    const tombstoneRef = doc(db, 'users', OWNER_UID, 'workoutLogDeletions', canonicalId);
+    await assertSucceeds(
+      getDocs(query(
+        collection(db, 'users', OWNER_UID, 'workoutLogDeletions'),
+        where('ownerId', '==', OWNER_UID)
+      ))
+    );
+    await assertFails(getDocs(collection(db, 'users', OWNER_UID, 'workoutLogDeletions')));
+    await assertFails(
+      getDoc(doc(otherUserDb(), 'users', OWNER_UID, 'workoutLogDeletions', canonicalId))
+    );
+    await assertFails(
+      updateDoc(tombstoneRef, { identityKey: 'rewritten', deletedAt: serverTimestamp() })
+    );
+    await assertFails(deleteDoc(tombstoneRef));
+  });
+
+  it('supports permanent tombstones for legacy logs without sessionId', async () => {
+    await seedOwnerProfile();
+    const db = ownerDb();
+    const legacyId = `${DATE_KEY}__workout_morning_a`;
+    const tombstoneRef = doc(db, 'users', OWNER_UID, 'workoutLogDeletions', legacyId);
+
+    await assertSucceeds(
+      setDoc(tombstoneRef, {
+        ownerId: OWNER_UID,
+        identityKey: `legacy::${DATE_KEY}__workout_morning_a`,
+        dateKey: DATE_KEY,
+        workoutId: 'workout_morning_a',
+        deletedAt: serverTimestamp(),
+        schemaVersion: 1,
+      })
+    );
+
+    await assertFails(
+      setDoc(doc(db, 'users', OWNER_UID, 'workoutLogs', legacyId), makeBaseWorkoutLogDoc())
+    );
+  });
+});

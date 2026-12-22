@@ -3643,6 +3643,8 @@ export async function migratePreviousSessionWorkoutLogsWithAdapter(params: {
 export interface WorkoutLogDeletionAdapter {
   getParentDoc: (docId: string) => Promise<Record<string, unknown> | null>;
   listAllParentDocs: () => Promise<Array<{ id: string; data: Record<string, unknown> }>>;
+  /** Persist durable deletion markers before any parent/child document is removed. */
+  beforeDelete?: (docIds: string[]) => Promise<void>;
   deleteDocAndChildren: (docId: string) => Promise<{ deletedChildCount: number; deletedParent: boolean }>;
 }
 
@@ -3694,10 +3696,47 @@ export async function deleteWorkoutLogWithAdapter(params: {
     }
   }
 
+  const initialDocIds = Array.from(matchedDocIds).sort();
+  // Tombstones must commit before destructive deletes; failure aborts deletion entirely.
+  await adapter.beforeDelete?.(initialDocIds);
+
+  // Close the read -> tombstone-write race: a stale save may have committed its parent
+  // after the first scan but before the canonical tombstone became visible to Rules.
+  const newlyDiscoveredDocIds = new Set<string>();
+  if (resolved) {
+    const refreshedParents = await adapter.listAllParentDocs();
+    for (const snap of refreshedParents) {
+      if (
+        snap.data.sessionId === resolved.sessionId &&
+        snap.data.dateKey === log.dateKey &&
+        !matchedDocIds.has(snap.id)
+      ) {
+        matchedDocIds.add(snap.id);
+        newlyDiscoveredDocIds.add(snap.id);
+      }
+    }
+  } else {
+    const legacyDocId = makeSafeLogDocId(log);
+    const refreshedParent = await adapter.getParentDoc(legacyDocId);
+    if (refreshedParent && !resolveAnyStoredWorkoutSessionId(refreshedParent.sessionId)) {
+      if (!matchedDocIds.has(legacyDocId)) {
+        matchedDocIds.add(legacyDocId);
+        newlyDiscoveredDocIds.add(legacyDocId);
+      }
+    }
+  }
+
+  // Any parent that appeared during the first tombstone write must itself be tombstoned
+  // before it is deleted. The canonical/current path marker now blocks further stale creates.
+  if (newlyDiscoveredDocIds.size > 0) {
+    await adapter.beforeDelete?.(Array.from(newlyDiscoveredDocIds).sort());
+  }
+
+  const orderedDocIds = Array.from(matchedDocIds).sort();
   const deletedDocIds: string[] = [];
   let deletedChildCount = 0;
 
-  for (const docId of matchedDocIds) {
+  for (const docId of orderedDocIds) {
     const res = await adapter.deleteDocAndChildren(docId);
     deletedDocIds.push(docId);
     deletedChildCount += res.deletedChildCount;
