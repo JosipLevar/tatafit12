@@ -1332,6 +1332,7 @@ function TataFitDashboard({
         completedExerciseIds: base.completedExerciseIds,
         skippedExerciseIds: base.skippedExerciseIds || [],
         exerciseStatusVersions: base.exerciseStatusVersions,
+        deletionLedger: base.deletionLedger,
       },
       exId
     );
@@ -1343,6 +1344,7 @@ function TataFitDashboard({
       completedExerciseIds: nextStatuses.completedExerciseIds,
       skippedExerciseIds: nextStatuses.skippedExerciseIds,
       exerciseStatusVersions: nextStatuses.exerciseStatusVersions,
+      deletionLedger: nextStatuses.deletionLedger,
     });
   };
 
@@ -1353,6 +1355,7 @@ function TataFitDashboard({
         completedExerciseIds: base.completedExerciseIds,
         skippedExerciseIds: base.skippedExerciseIds || [],
         exerciseStatusVersions: base.exerciseStatusVersions,
+        deletionLedger: base.deletionLedger,
       },
       exId
     );
@@ -1364,6 +1367,7 @@ function TataFitDashboard({
       completedExerciseIds: nextStatuses.completedExerciseIds,
       skippedExerciseIds: nextStatuses.skippedExerciseIds,
       exerciseStatusVersions: nextStatuses.exerciseStatusVersions,
+      deletionLedger: nextStatuses.deletionLedger,
     });
   };
 
@@ -1374,6 +1378,7 @@ function TataFitDashboard({
         completedExerciseIds: base.completedExerciseIds,
         skippedExerciseIds: base.skippedExerciseIds || [],
         exerciseStatusVersions: base.exerciseStatusVersions,
+        deletionLedger: base.deletionLedger,
       },
       exerciseIds,
       targetState
@@ -1386,6 +1391,7 @@ function TataFitDashboard({
       completedExerciseIds: nextStatuses.completedExerciseIds,
       skippedExerciseIds: nextStatuses.skippedExerciseIds,
       exerciseStatusVersions: nextStatuses.exerciseStatusVersions,
+      deletionLedger: nextStatuses.deletionLedger,
     });
   };
 
