@@ -53,22 +53,22 @@ test('development login, readiness, navigation, rest-day logging and re-authenti
 
   // 3. Bottom navigation must switch between all three primary application areas.
   await page.getByRole('button', { name: 'Nagrade', exact: true }).click();
-  await expect(page).toHaveURL(/\\/rewards$/);
+  await expect(page).toHaveURL(/\/rewards$/);
   await page.getByRole('button', { name: 'Dnevnik', exact: true }).click();
-  await expect(page).toHaveURL(/\\/diary$/);
+  await expect(page).toHaveURL(/\/diary$/);
   await expect(page.getByText('Dnevnik Treninga & Status Boli Leđa', { exact: false }).first()).toBeVisible();
   await page.getByRole('button', { name: 'Napredak', exact: true }).click();
-  await expect(page).toHaveURL(/\\/progress$/);
+  await expect(page).toHaveURL(/\/progress$/);
   await expect(page.getByText('Tjedni pregled', { exact: false }).first()).toBeVisible();
   await page.getByRole('button', { name: 'Više', exact: true }).click();
-  await expect(page).toHaveURL(/\\/more$/);
+  await expect(page).toHaveURL(/\/more$/);
   await expect(page.getByText('Moja Oprema kod Kuće', { exact: false }).first()).toBeVisible();
   await page.goBack();
-  await expect(page).toHaveURL(/\\/progress$/);
+  await expect(page).toHaveURL(/\/progress$/);
   await page.goForward();
-  await expect(page).toHaveURL(/\\/more$/);
+  await expect(page).toHaveURL(/\/more$/);
   await page.getByRole('button', { name: 'Danas', exact: true }).click();
-  await expect(page).toHaveURL(/\\/today$/);
+  await expect(page).toHaveURL(/\/today$/);
 
   // 4. Complete the warm-up transition when the generated workout includes a warm-up.
   const skipWarmup = page.getByRole('button', { name: 'Preskoči zagrijavanje i prikaži vježbe' });
