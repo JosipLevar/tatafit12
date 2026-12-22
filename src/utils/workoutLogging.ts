@@ -1012,10 +1012,11 @@ function expandTodayStateDeletionLedger(
         if (!existing || timestampMs(deletedAt) > timestampMs(existing)) exerciseStatuses[exerciseId] = deletedAt;
       }
     } else if (key.startsWith('set::')) {
-      const parts = key.split('::');
-      const exerciseId = parts[1];
-      const setNumber = parts[2];
-      if (exerciseId && setNumber) {
+      const rest = key.slice('set::'.length);
+      const separator = rest.lastIndexOf('::');
+      if (separator > 0) {
+        const exerciseId = rest.slice(0, separator);
+        const setNumber = rest.slice(separator + 2);
         exerciseSets[exerciseId] = { ...(exerciseSets[exerciseId] || {}), [setNumber]: deletedAt };
       }
     } else if (key.startsWith('feedback::')) {
