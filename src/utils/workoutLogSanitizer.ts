@@ -5,6 +5,7 @@ import {
   BodySide,
   ExerciseExecutionFeedback,
   ExercisePainEvent,
+  TodayStateDeletionTombstone,
   LateralityMode,
   LoadType,
   PainOnset,
@@ -494,6 +495,60 @@ export function sanitizeExerciseFeedbackMap(
     }
   }
   return result;
+}
+
+/**
+ * Sanitizes pending TodayState element deletions retained locally until the cloud ledger
+ * has durably accepted them. Missing stable IDs are represented by a legacy semantic key.
+ */
+export function sanitizeTodayStateDeletionTombstones(
+  raw: unknown
+): TodayStateDeletionTombstone[] {
+  if (!Array.isArray(raw)) return [];
+  const byKey = new Map<string, TodayStateDeletionTombstone>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    if (
+      obj.kind !== 'set' && obj.kind !== 'feedback' && obj.kind !== 'pain_event'
+    ) continue;
+    if (typeof obj.exerciseId !== 'string' || obj.exerciseId.trim().length === 0) continue;
+    const workoutId =
+      obj.workoutId === null
+        ? null
+        : typeof obj.workoutId === 'string' && obj.workoutId.length <= 128
+          ? obj.workoutId
+          : null;
+    const elementId =
+      typeof obj.elementId === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(obj.elementId)
+        ? obj.elementId
+        : undefined;
+    const legacyKey =
+      typeof obj.legacyKey === 'string' && obj.legacyKey.trim().length > 0 && obj.legacyKey.length <= 256
+        ? obj.legacyKey
+        : undefined;
+    const deletedAt = parseIsoTimestampString(obj.deletedAt);
+    if ((!elementId && !legacyKey) || !deletedAt) continue;
+
+    const clean: TodayStateDeletionTombstone = {
+      kind: obj.kind,
+      exerciseId: obj.exerciseId.slice(0, 120),
+      workoutId,
+      ...(elementId ? { elementId } : {}),
+      ...(legacyKey ? { legacyKey } : {}),
+      deletedAt,
+    };
+    const key = [
+      clean.kind,
+      clean.exerciseId,
+      clean.workoutId || '',
+      clean.elementId || '',
+      clean.legacyKey || '',
+    ].join('|');
+    const previous = byKey.get(key);
+    if (!previous || clean.deletedAt > previous.deletedAt) byKey.set(key, clean);
+  }
+  return Array.from(byKey.values()).slice(-500);
 }
 
 export const MIN_WORKOUT_SESSION_ID_LENGTH = 1;
