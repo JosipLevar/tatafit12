@@ -198,6 +198,22 @@ export function getDailyActivityStatus(
   };
 }
 
+
+/**
+ * Returns the canonical main-slot activity eligible for moving to yesterday.
+ * Uses the same deterministic selection as the daily card instead of storage order.
+ */
+export function getMovableMainSlotLog(
+  workoutLogs: readonly WorkoutLog[],
+  dateKey: string
+): WorkoutLog | null {
+  const status = getDailyActivityStatus(workoutLogs, dateKey);
+  if (status.mainSlotLog?.status !== 'completed' && status.mainSlotLog?.status !== 'rest_day') {
+    return null;
+  }
+  return status.mainSlotLog;
+}
+
 /**
  * Pure CTA visibility decision derived strictly from `DailyActivityStatus`.
  * Guarantees that after any completed training activity (main, benchmark, Tata Mode, cardio, etc.)
