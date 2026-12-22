@@ -44,6 +44,7 @@ import {
   makeTodayFeedbackDocId,
   makeTodayPainEventDocId,
   makeTodaySetDocId,
+  sha256Hex128,
   makeWorkoutPainEventDocId,
   makeWorkoutPerformedExerciseDocId,
   makeWorkoutSetDocId,
@@ -320,6 +321,45 @@ describe('P1.8 TodayState deletion ledger security', () => {
       'b'.repeat(32)
     );
     await assertFails(setDoc(wrongDateRef, marker));
+  });
+});
+
+describe('P1.8 TodayState deletion guard heads security', () => {
+  it('allows owner-only monotonic deletion heads and rejects stale or cross-owner updates', async () => {
+    await seedOwnerProfile();
+    const db = ownerDb();
+    const deletionKey = 'set::legs_box_squat::1';
+    const headId = sha256Hex128(`${DATE_KEY}|${deletionKey}`);
+    const headRef = doc(
+      db, 'users', OWNER_UID, 'todayStateDeletionHeads', DATE_KEY, 'items', headId
+    );
+
+    await assertSucceeds(setDoc(headRef, {
+      ownerId: OWNER_UID,
+      dateKey: DATE_KEY,
+      deletionKey,
+      deletedAt: '2026-12-18T10:00:00.000Z',
+      updatedAt: serverTimestamp(),
+    }));
+    await assertSucceeds(updateDoc(headRef, {
+      deletedAt: '2026-12-18T11:00:00.000Z',
+      updatedAt: serverTimestamp(),
+    }));
+    await assertFails(updateDoc(headRef, {
+      deletedAt: '2026-12-18T09:00:00.000Z',
+      updatedAt: serverTimestamp(),
+    }));
+    await assertFails(setDoc(
+      doc(otherUserDb(), 'users', OWNER_UID, 'todayStateDeletionHeads', DATE_KEY, 'items', headId),
+      {
+        ownerId: OWNER_UID,
+        dateKey: DATE_KEY,
+        deletionKey,
+        deletedAt: '2026-12-18T12:00:00.000Z',
+        updatedAt: serverTimestamp(),
+      }
+    ));
+    await assertFails(deleteDoc(headRef));
   });
 });
 
