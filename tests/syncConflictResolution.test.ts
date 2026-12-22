@@ -352,6 +352,9 @@ describe('P1.8 TodayState deletion integrity', () => {
         lunge: [
           { setNumber: 1, status: 'completed', reps: 10, updatedAt: '2026-12-21T14:10:00.000Z' },
         ],
+        dead_bug: [
+          { setNumber: 1, status: 'completed', reps: 9, updatedAt: '2026-12-21T16:00:00.000Z' },
+        ],
       },
       exerciseFeedback: {
         squat: {
@@ -361,6 +364,7 @@ describe('P1.8 TodayState deletion integrity', () => {
           painEvents: [legacyEvent],
         },
         lunge: { painRating: 3, updatedAt: '2026-12-21T14:10:00.000Z' },
+        dead_bug: { rpe: 9, updatedAt: '2026-12-21T16:00:00.000Z' },
       },
     } as unknown as TodayState;
 
@@ -380,12 +384,26 @@ describe('P1.8 TodayState deletion integrity', () => {
           reps: 10,
           recordUpdatedAt: '2026-12-21T15:05:00.000Z',
         },
+        {
+          exerciseId: 'dead_bug',
+          setNumber: 1,
+          status: 'completed',
+          reps: 6,
+          recordUpdatedAt: '2026-12-21T15:00:00.000Z',
+        },
       ],
-      feedback: [{
-        exerciseId: 'squat',
-        rpe: 8,
-        feedbackUpdatedAt: '2026-12-21T15:00:00.000Z',
-      }],
+      feedback: [
+        {
+          exerciseId: 'squat',
+          rpe: 8,
+          feedbackUpdatedAt: '2026-12-21T15:00:00.000Z',
+        },
+        {
+          exerciseId: 'dead_bug',
+          rpe: 6,
+          feedbackUpdatedAt: '2026-12-21T15:00:00.000Z',
+        },
+      ],
       painEvents: [{
         exerciseId: 'squat',
         eventIndex: 0,
@@ -402,7 +420,9 @@ describe('P1.8 TodayState deletion integrity', () => {
     assert.equal(reassembled?.exerciseSets?.squat?.find(set => set.setNumber === 1)?.reps, 12);
     assert.equal(reassembled?.exerciseSets?.squat?.find(set => set.setNumber === 2)?.reps, 10);
     assert.equal(reassembled?.exerciseSets?.lunge?.[0]?.reps, 10, 'legacy-only exercise sets must survive');
-    assert.equal(reassembled?.exerciseFeedback?.squat?.rpe, 8, 'normalized scalar value wins');
+    assert.equal(reassembled?.exerciseSets?.dead_bug?.[0]?.reps, 9, 'newer legacy set mutation beats an older normalized child');
+    assert.equal(reassembled?.exerciseFeedback?.dead_bug?.rpe, 9, 'newer legacy feedback mutation beats an older normalized child');
+    assert.equal(reassembled?.exerciseFeedback?.squat?.rpe, 8, 'newer normalized scalar value wins');
     assert.equal(reassembled?.exerciseFeedback?.squat?.executionQuality, 'solid', 'legacy-only feedback fields survive');
     assert.equal(reassembled?.exerciseFeedback?.squat?.painEvents?.length, 2, 'legacy-only and normalized pain events merge');
     assert.equal(reassembled?.exerciseFeedback?.lunge?.painRating, 3, 'legacy-only exercise feedback survives');
