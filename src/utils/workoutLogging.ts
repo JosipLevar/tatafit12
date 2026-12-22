@@ -180,6 +180,48 @@ export function scopeTodayStateToWorkout(
 
   const uniqueStripped = Array.from(new Set(strippedIds));
   const needsWorkoutIdBind = todayState.workoutId !== activeWorkout.id;
+  const mutationAt = new Date().toISOString();
+  const nextStatusVersions: Record<string, ExerciseStatusVersion> = isDifferentWorkout
+    ? {}
+    : { ...(todayState.exerciseStatusVersions || {}) };
+  const nextDeletedExerciseSets = isDifferentWorkout
+    ? {}
+    : { ...(todayState.deletedExerciseSets || {}) };
+  const nextDeletedExerciseFeedback = isDifferentWorkout
+    ? {}
+    : { ...(todayState.deletedExerciseFeedback || {}) };
+  const nextDeletedPainEvents = isDifferentWorkout
+    ? {}
+    : { ...(todayState.deletedPainEvents || {}) };
+
+  if (!isDifferentWorkout) {
+    for (const id of uniqueStripped) {
+      if (currentCompleted.includes(id) || currentSkipped.includes(id)) {
+        nextStatusVersions[id] = { status: 'unconfirmed', updatedAt: mutationAt };
+      }
+      const removedSets = currentSets[id] || [];
+      if (removedSets.length > 0) {
+        const setDeletions = { ...(nextDeletedExerciseSets[id] || {}) };
+        for (const set of removedSets) setDeletions[String(set.setNumber)] = mutationAt;
+        nextDeletedExerciseSets[id] = setDeletions;
+      }
+      const removedFeedback = currentFeedback[id];
+      if (removedFeedback) {
+        nextDeletedExerciseFeedback[id] = mutationAt;
+        const painDeletions = { ...(nextDeletedPainEvents[id] || {}) };
+        for (const event of removedFeedback.painEvents || []) {
+          painDeletions[painEventKey(event)] = mutationAt;
+        }
+        if (Object.keys(painDeletions).length > 0) nextDeletedPainEvents[id] = painDeletions;
+      }
+    }
+    for (const [id, version] of Object.entries(nextStatusVersions)) {
+      if (!validIds.has(id) && version.status !== 'unconfirmed') {
+        nextStatusVersions[id] = { status: 'unconfirmed', updatedAt: mutationAt };
+      }
+    }
+  }
+
   const didStripStaleIds =
     uniqueStripped.length > 0 ||
     nextCompleted.length !== currentCompleted.length ||
@@ -202,6 +244,10 @@ export function scopeTodayStateToWorkout(
       workoutId: activeWorkout.id,
       completedExerciseIds: nextCompleted,
       skippedExerciseIds: nextSkipped,
+      exerciseStatusVersions: nextStatusVersions,
+      deletedExerciseSets: nextDeletedExerciseSets,
+      deletedExerciseFeedback: nextDeletedExerciseFeedback,
+      deletedPainEvents: nextDeletedPainEvents,
       exerciseReps: nextReps,
       ...(todayState.exerciseSets !== undefined || Object.keys(nextSets).length > 0
         ? { exerciseSets: nextSets }
@@ -209,6 +255,7 @@ export function scopeTodayStateToWorkout(
       ...(todayState.exerciseFeedback !== undefined || Object.keys(nextFeedback).length > 0
         ? { exerciseFeedback: nextFeedback }
         : {}),
+      updatedAt: mutationAt,
       ...(isDifferentWorkout ? { warmupCompleted: false, sessionStartedAt: null } : {}),
     },
     didStripStaleIds,
