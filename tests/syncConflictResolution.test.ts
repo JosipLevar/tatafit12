@@ -93,7 +93,7 @@ describe('P1.8 TodayState deletion integrity', () => {
 
   it('blocks every stale child record after a date-wide reset marker', () => {
     const ledger = {
-      'reset::2026-12-21T15:00:00.000Z': '2026-12-21T15:00:00.000Z',
+      'reset': '2026-12-21T15:00:00.000Z',
     };
     assert.equal(isTodayStateUpsertBlockedByDeletionLedger({
       ownerId: 'user-1', dateKey: DATE, exerciseId: 'plank', setNumber: 1,
