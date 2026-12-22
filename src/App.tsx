@@ -136,6 +136,7 @@ import {
   evaluateTataModeSaveGuard,
   getDailyActivityStatus,
   getDailyCtaVisibility,
+  getMovableMainSlotLog,
   resolveExistingLogForEditTarget,
 } from './utils/dailyActivityStatus';
 import { Sparkles, Trophy, Zap } from 'lucide-react';
@@ -1166,12 +1167,7 @@ function TataFitDashboard({
 
   const handleMoveTodayLogToYesterday = () => {
     const yesterdayStr = getZagrebYesterdayDateString(currentDateStr);
-    const todayActiveLog = workoutLogs.find(
-      l =>
-        l.dateKey === currentDateStr &&
-        !isStandaloneTataModeLog(l) &&
-        (l.status === 'completed' || l.status === 'rest_day')
-    );
+    const todayActiveLog = getMovableMainSlotLog(workoutLogsRef.current, currentDateStr);
     if (!todayActiveLog) return;
 
     const yesterdayOccupied = workoutLogs.some(
