@@ -1194,12 +1194,19 @@ export function mergeTodayStatesSafely(
       const remoteSets = sanitizeExerciseSetsMap(remoteToday.exerciseSets);
       const remoteFeedback = sanitizeExerciseFeedbackMap(remoteToday.exerciseFeedback);
       const remoteStartedAt = normalizeSessionStartedAt(remoteToday.sessionStartedAt);
+      const remoteStatusVersions = buildExerciseStatusVersions({
+        ...localToday,
+        ...remoteToday,
+        completedExerciseIds: remoteToday.completedExerciseIds || [],
+        skippedExerciseIds: remoteToday.skippedExerciseIds || [],
+      } as TodayState);
       return {
         dateKey: currentZagrebDate,
         ...(mergedUpdatedAt ? { updatedAt: mergedUpdatedAt } : {}),
         workoutId: remoteWid,
-        completedExerciseIds: Array.from(new Set(remoteToday.completedExerciseIds || [])),
-        skippedExerciseIds: Array.from(new Set(remoteToday.skippedExerciseIds || [])),
+        completedExerciseIds: Object.entries(remoteStatusVersions).filter(([, version]) => version.status === 'completed').map(([id]) => id),
+        skippedExerciseIds: Object.entries(remoteStatusVersions).filter(([, version]) => version.status === 'skipped').map(([id]) => id),
+        ...(Object.keys(remoteStatusVersions).length > 0 ? { exerciseStatusVersions: remoteStatusVersions } : {}),
         ...(remoteToday.exerciseStatusVersions
           ? { exerciseStatusVersions: remoteToday.exerciseStatusVersions }
           : {}),
