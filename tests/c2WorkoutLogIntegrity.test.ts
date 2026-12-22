@@ -18,6 +18,7 @@ import {
   resolveExistingLogForEditTarget,
 } from '../src/utils/dailyActivityStatus';
 import { sanitizeWorkoutLogForImport } from '../src/utils/workoutLogSanitizer';
+import { deleteWorkoutLogWithAdapter } from '../src/utils/normalizedFirestoreCodec';
 import { mergeCloudAndLocalData, sanitizeProgressionForFirestore } from '../src/utils/cloudSync';
 import { computeWeeklyReview } from '../src/utils/weeklyReviewEngine';
 
@@ -169,6 +170,32 @@ describe('C2 WorkoutLog integrity', () => {
     const legacy = makeRunningLog(undefined);
     assert.equal(getWorkoutLogKey(legacy), `${DATE}__running_progression_same_day`);
   });
+
+  it('deletes every duplicate cloud parent for the same session identity', async () => {
+    const log = makeRunningLog('session_duplicate_target');
+    const parents = [
+      { id: 'canonical_copy', data: { sessionId: 'session_duplicate_target', dateKey: DATE } },
+      { id: 'legacy_path_copy', data: { sessionId: 'session_duplicate_target', dateKey: DATE } },
+      { id: 'other_session', data: { sessionId: 'session_other', dateKey: DATE } },
+      { id: 'same_session_other_day', data: { sessionId: 'session_duplicate_target', dateKey: '2026-12-18' } },
+    ];
+    const deleted: string[] = [];
+    const result = await deleteWorkoutLogWithAdapter({
+      log,
+      adapter: {
+        getParentDoc: async id => parents.find(parent => parent.id === id)?.data ?? null,
+        listAllParentDocs: async () => parents,
+        deleteDocAndChildren: async id => {
+          deleted.push(id);
+          return { deletedChildCount: 0, deletedParent: true };
+        },
+      },
+    });
+
+    assert.deepEqual(new Set(deleted), new Set(['canonical_copy', 'legacy_path_copy']));
+    assert.equal(result.deletedDocIds.length, 2);
+  });
+
 
   it('edits only the exact session when two matching workoutIds exist on one date', () => {
     const first = makeRunningLog('session_first');
