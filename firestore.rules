@@ -843,6 +843,10 @@ service cloud.firestore {
         );
     }
 
+    function hasNoWorkoutLogDeletionTombstone(userId, logId) {
+      return !exists(/databases/$(database)/documents/users/$(userId)/workoutLogDeletions/$(logId));
+    }
+
     // =========================================================================
     // Collection: /users/{userId}
     // =========================================================================
@@ -1024,6 +1028,52 @@ service cloud.firestore {
       }
 
       // =======================================================================
+      // Immutable WorkoutLog deletion ledger. Tombstones share the target logId so
+      // Security Rules can block stale-device creates/updates without client hashing.
+      // =======================================================================
+      match /workoutLogDeletions/{logId} {
+        allow get: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(logId)
+          && hasValidParentProfile(userId)
+          && resource.data.ownerId == request.auth.uid;
+
+        allow list: if isVerifiedOwner(userId)
+          && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(logId)
+          && hasValidParentProfile(userId)
+          && request.resource.data.keys().hasOnly([
+            'ownerId',
+            'identityKey',
+            'dateKey',
+            'workoutId',
+            'sessionId',
+            'deletedAt',
+            'schemaVersion'
+          ])
+          && request.resource.data.ownerId == userId
+          && request.resource.data.identityKey is string
+          && request.resource.data.identityKey.size() >= 1
+          && request.resource.data.identityKey.size() <= 256
+          && isValidDateKey(request.resource.data.dateKey)
+          && request.resource.data.workoutId is string
+          && request.resource.data.workoutId.size() >= 1
+          && request.resource.data.workoutId.size() <= 128
+          && (!('sessionId' in request.resource.data)
+            || (request.resource.data.sessionId is string
+              && (isValidWorkoutSessionId(request.resource.data.sessionId)
+                || isHistoricalWorkoutSessionId(request.resource.data.sessionId))))
+          && request.resource.data.deletedAt == request.time
+          && request.resource.data.schemaVersion == 1;
+
+        // Deletions are permanent; only account-level lifecycle tooling may remove them.
+        allow update, delete: if false;
+      }
+
+      // =======================================================================
       // Subcollection: /users/{userId}/workoutLogs/{logId}
       // =======================================================================
       match /workoutLogs/{logId} {
@@ -1039,6 +1089,7 @@ service cloud.firestore {
         allow create: if isVerifiedOwner(userId)
           && isValidId(userId)
           && isValidId(logId)
+          && hasNoWorkoutLogDeletionTombstone(userId, logId)
           && isValidWorkoutLog(request.resource.data)
           && !('performedExercises' in request.resource.data)
           && request.resource.data.ownerId == userId
@@ -1051,6 +1102,7 @@ service cloud.firestore {
         allow update: if isVerifiedOwner(userId)
           && isValidId(userId)
           && isValidId(logId)
+          && hasNoWorkoutLogDeletionTombstone(userId, logId)
           && request.resource.data.ownerId == resource.data.ownerId
           && request.resource.data.dateKey == resource.data.dateKey
           && request.resource.data.createdAt == resource.data.createdAt
