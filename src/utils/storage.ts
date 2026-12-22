@@ -14,6 +14,7 @@ import { DEFAULT_USER_EQUIPMENT, normalizeUserEquipmentInventory } from '../data
 import { getZagrebDateString } from './dateUtils';
 import { mergeTodayStatesSafely } from './workoutLogging';
 import {
+  getCanonicalWorkoutLogIdentity,
   resolveAnyStoredWorkoutSessionId,
   sanitizeExerciseFeedbackMap,
   sanitizeExerciseSetsMap,
@@ -53,6 +54,7 @@ const sessionTokenKey = (profileId: ProfileId) => `tatafit_session_token_${profi
 const getProfileKeys = (profileId: ProfileId) => ({
   PROGRESSION: `tatafit_${profileId}_progression_v1`,
   LOGS: `tatafit_${profileId}_logs_v1`,
+  PENDING_WORKOUT_LOG_DELETIONS: `tatafit_${profileId}_pending_workout_log_deletions_v1`,
   DAY_EXERCISES_STATE: `tatafit_${profileId}_today_v1`,
   SEED_FLAG: `tatafit_${profileId}_seed_v1`,
   NOV13_BACK_MIGRATION: `tatafit_${profileId}_back_2026_11_13_v1`,
@@ -434,6 +436,67 @@ export function saveWorkoutLog(log: WorkoutLog, profileId: ProfileId = 'joza'): 
     console.error('Failed to save workout log:', e);
   }
   return updated;
+}
+
+export function mergePendingWorkoutLogDeletions(
+  existing: WorkoutLog[],
+  incoming: WorkoutLog
+): WorkoutLog[] {
+  const identity = getCanonicalWorkoutLogIdentity(incoming);
+  return [
+    incoming,
+    ...existing.filter(log => getCanonicalWorkoutLogIdentity(log) !== identity),
+  ];
+}
+
+/**
+ * Local durable outbox for deletions that must survive offline moves/restarts.
+ * Invalid data is treated as an integrity error, never as an empty queue.
+ */
+export function loadPendingWorkoutLogDeletions(profileId: ProfileId = 'joza'): WorkoutLog[] {
+  const raw = localStorage.getItem(getProfileKeys(profileId).PENDING_WORKOUT_LOG_DELETIONS);
+  if (!raw) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error('Pending WorkoutLog deletion queue is corrupt; refusing cloud sync.');
+  }
+  if (!Array.isArray(parsed)) {
+    throw new Error('Pending WorkoutLog deletion queue has an invalid shape; refusing cloud sync.');
+  }
+  const sanitized = parsed.map(item => sanitizeWorkoutLogForImport(item));
+  if (sanitized.some(item => !item)) {
+    throw new Error('Pending WorkoutLog deletion queue contains an invalid entry; refusing cloud sync.');
+  }
+  return sanitized as WorkoutLog[];
+}
+
+export function queuePendingWorkoutLogDeletion(
+  log: WorkoutLog,
+  profileId: ProfileId = 'joza'
+): WorkoutLog[] {
+  const current = loadPendingWorkoutLogDeletions(profileId);
+  const next = mergePendingWorkoutLogDeletions(current, log);
+  localStorage.setItem(
+    getProfileKeys(profileId).PENDING_WORKOUT_LOG_DELETIONS,
+    JSON.stringify(next)
+  );
+  return next;
+}
+
+export function clearPendingWorkoutLogDeletion(
+  log: WorkoutLog,
+  profileId: ProfileId = 'joza'
+): WorkoutLog[] {
+  const identity = getCanonicalWorkoutLogIdentity(log);
+  const next = loadPendingWorkoutLogDeletions(profileId).filter(
+    item => getCanonicalWorkoutLogIdentity(item) !== identity
+  );
+  const key = getProfileKeys(profileId).PENDING_WORKOUT_LOG_DELETIONS;
+  if (next.length === 0) localStorage.removeItem(key);
+  else localStorage.setItem(key, JSON.stringify(next));
+  return next;
 }
 
 export function replaceWorkoutLogs(logs: WorkoutLog[], profileId: ProfileId = 'joza'): WorkoutLog[] {
