@@ -274,6 +274,8 @@ export interface PerformedSetLoad {
 }
 
 export interface PerformedSetRecord {
+  /** Stable generation identity used to distinguish a newly re-added set from a deleted stale copy. */
+  recordId?: string;
   /** 1-based set index (1–30, aligned with Firestore subcollection limits). */
   setNumber: number;
   status: SetStatus;
@@ -296,8 +298,10 @@ export interface PerformedSetRecord {
   rir?: number;
   /** Explicitly entered load for this set; NEVER prefilled. */
   load?: PerformedSetLoad;
-  /** Optional ISO timestamp when this set was logged/updated. */
+  /** Optional ISO timestamp when this set was completed. */
   completedAt?: string;
+  /** Optional ISO timestamp of the last edit to this set record. */
+  updatedAt?: string;
 }
 
 export type BodyLocationId =
@@ -322,6 +326,10 @@ export type BodySide = 'left' | 'right' | 'bilateral' | 'midline';
 export type PainOnset = 'before_exercise' | 'during_exercise' | 'after_exercise';
 
 export interface ExercisePainEvent {
+  /** Stable generation identity used to prevent deleted pain events returning from another device. */
+  eventId?: string;
+  /** Legacy array position retained only until the first stable event ID is assigned. */
+  legacyEventIndex?: number;
   location: BodyLocationId;
   side: BodySide;
   /** Original pain intensity on 0–10 scale preserved without precision loss. */
@@ -333,9 +341,24 @@ export interface ExercisePainEvent {
   note?: string;
 }
 
+export type TodayStateDeletionKind = 'set' | 'feedback' | 'pain_event';
+
+export interface TodayStateDeletionTombstone {
+  kind: TodayStateDeletionKind;
+  exerciseId: string;
+  workoutId: string | null;
+  /** Present for modern records with a stable generation ID. */
+  elementId?: string;
+  /** Legacy semantic key used only when the old record had no stable ID. */
+  legacyKey?: string;
+  deletedAt: string;
+}
+
 export type PainRatingSource = 'explicit_legacy' | 'projected_from_pain_events';
 
 export interface ExerciseExecutionFeedback {
+  /** Stable generation identity for the scalar feedback record. */
+  feedbackId?: string;
   /** Explicitly selected per-exercise RPE (1–10); undefined when user did not rate this exercise. NEVER derived from RIR. */
   rpe?: number;
   /** Explicitly selected execution quality; undefined when user did not rate this exercise. */
