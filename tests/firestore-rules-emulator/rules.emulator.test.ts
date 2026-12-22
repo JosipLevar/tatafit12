@@ -274,6 +274,52 @@ describe('Phase 5.1.3 Emulator – Kanonizacija workoutId/sessionKey i dva treni
   });
 });
 
+describe('P1.8 TodayState deletion ledger security', () => {
+  it('allows append-only deletion markers and rejects removal or mutation within the same active session', async () => {
+    await seedOwnerProfile();
+    const db = ownerDb();
+    const profileRef = doc(db, 'users', OWNER_UID);
+    const markerKey = 'set::legs_box_squat::1';
+    const markerAt = '2026-12-18T10:00:00.000Z';
+
+    await assertSucceeds(
+      updateDoc(profileRef, {
+        todayState: makeBaseTodayState({
+          deletionLedger: { [markerKey]: markerAt },
+        }),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    await assertFails(
+      updateDoc(profileRef, {
+        todayState: makeBaseTodayState(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    await assertFails(
+      updateDoc(profileRef, {
+        todayState: makeBaseTodayState({
+          deletionLedger: { [markerKey]: '2026-12-18T09:00:00.000Z' },
+        }),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // A new date starts a new active TodayState and may reset its session-scoped ledger.
+    await assertSucceeds(
+      updateDoc(profileRef, {
+        todayState: makeBaseTodayState({
+          dateKey: '2026-12-19',
+          deletionLedger: {},
+        }),
+        updatedAt: serverTimestamp(),
+      })
+    );
+  });
+});
+
 describe('Phase 5.1.3 Emulator – allow list, sigurnost upita, negativni payloadi i nepromjenjivost', () => {
   it('allow list zahtijeva verificiranog vlasnika s ownerId filterom; odbija bez filtera, drugog korisnika i neverificirani email', async () => {
     await seedOwnerProfile();
