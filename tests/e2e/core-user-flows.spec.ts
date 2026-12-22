@@ -43,6 +43,7 @@ test('development login, readiness, navigation, rest-day logging and re-authenti
   // 2. First-run readiness modal must appear and save the selected red-zone assessment.
   await expect(page.getByRole('region', { name: 'Stanje dana' })).toBeVisible();
   const readinessHeading = page.getByRole('heading', { name: 'Procjena Spremnosti' });
+  await expect(page.getByRole('dialog', { name: 'Procjena Spremnosti' })).toBeVisible({ timeout: 15_000 });
   await expect(readinessHeading).toBeVisible({ timeout: 15_000 });
   await page.getByRole('button', { name: /7\.5h\+/ }).click();
   await page.getByRole('button', { name: 'Dobro i fokusirano' }).click();
@@ -153,6 +154,7 @@ test('development login, readiness, navigation, rest-day logging and re-authenti
     await skipWarmupAfterMove.click();
   }
   await page.getByRole('button', { name: 'Završi & Spremi Trening' }).click();
+  await expect(page.getByRole('dialog', { name: /Trening Odrađen/ })).toBeVisible();
   await expect(page.getByRole('heading', { name: /Trening Odrađen/ })).toBeVisible();
   await page.getByTestId('confirm-whole-session-checkbox').check();
   await page.getByTestId('session-rpe-6').click();
