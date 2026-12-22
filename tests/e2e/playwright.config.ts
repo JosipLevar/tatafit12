@@ -22,6 +22,7 @@ export default defineConfig({
   },
   webServer: {
     command: `bun run dev -- --port ${port}`,
+    cwd: '../..',
     url: `${baseURL}/health`,
     reuseExistingServer: !process.env.CI,
     timeout: 120_000,
