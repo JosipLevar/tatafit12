@@ -884,3 +884,22 @@ A final targeted check against the current `main` source and package manifest ad
 - The current app uses React 19, Vite 8, and Tailwind 4. Any routing or layout implementation must be compatible with this stack and must not introduce a heavyweight dependency without a concrete requirement.
 
 This cross-check does not authorize implementation. It narrows the technical choices to be resolved in UX-0.
+
+
+## Product-owner approval and mandatory mobile constraint (2026-12-22)
+
+The product owner approved the complete UX/UI specification and all planned UX phases, with follow-up adjustments allowed after using the redesigned app. Model C (mobile bottom navigation + desktop sidebar) remains the approved architecture.
+
+Additional non-negotiable requirement: mobile must behave like a fixed native-app-style viewport. The page must not move horizontally. At supported phone widths, all primary content and controls must reflow within the viewport; only intentionally local content (if unavoidable) may scroll horizontally. Bottom navigation remains fixed and safe-area aware. Modals fit the visual viewport and scroll internally as needed. Browser zoom must remain accessible. Acceptance requires no document-level horizontal overflow, no clipped controls, and validation at 320, 360, 375, 390, and 430 CSS-pixel widths plus manual device checks.
+
+## UX-0 technical findings
+
+- The app currently has no routing dependency in `package.json`; navigation is a local `activeTab` state inside `TataFitDashboard`.
+- `TataFitDashboard` owns the workout execution state and many related modal states. Route rendering must be introduced without unmounting this owner or resetting its state when changing destinations.
+- `index.html` currently disables browser zoom using `maximum-scale=1.0, user-scalable=no`. This conflicts with accessibility and must be removed during the responsive shell work.
+- `src/index.css` currently has no global viewport/overflow or safe-area layout rules.
+- The current dashboard root uses `min-h-screen` and bottom padding, while the bottom nav uses `fixed` positioning and a non-standard `pb-safe` class. Confirm whether the class is actually generated and replace with explicit safe-area handling if not.
+- Current page content uses a fixed `max-w-4xl` container and responsive padding, but no verified document-level overflow guard or mobile viewport acceptance tests were found in the reviewed entry/shell files.
+- Do not globally hide horizontal overflow until the source of each overflow has been identified; that would mask clipped content.
+
+UX-0 remains open until the route/state ownership strategy, workout/timer behavior on navigation, responsive shell structure, safe-area implementation, and test strategy are documented and reviewed.
