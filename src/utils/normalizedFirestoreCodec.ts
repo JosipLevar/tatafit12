@@ -3643,6 +3643,8 @@ export async function migratePreviousSessionWorkoutLogsWithAdapter(params: {
 export interface WorkoutLogDeletionAdapter {
   getParentDoc: (docId: string) => Promise<Record<string, unknown> | null>;
   listAllParentDocs: () => Promise<Array<{ id: string; data: Record<string, unknown> }>>;
+  /** Persist durable deletion markers before any parent/child document is removed. */
+  beforeDelete?: (docIds: string[]) => Promise<void>;
   deleteDocAndChildren: (docId: string) => Promise<{ deletedChildCount: number; deletedParent: boolean }>;
 }
 
@@ -3694,10 +3696,14 @@ export async function deleteWorkoutLogWithAdapter(params: {
     }
   }
 
+  const orderedDocIds = Array.from(matchedDocIds).sort();
+  // Tombstones must commit before destructive deletes; failure aborts deletion entirely.
+  await adapter.beforeDelete?.(orderedDocIds);
+
   const deletedDocIds: string[] = [];
   let deletedChildCount = 0;
 
-  for (const docId of matchedDocIds) {
+  for (const docId of orderedDocIds) {
     const res = await adapter.deleteDocAndChildren(docId);
     deletedDocIds.push(docId);
     deletedChildCount += res.deletedChildCount;
