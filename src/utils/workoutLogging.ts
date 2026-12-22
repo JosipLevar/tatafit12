@@ -1632,6 +1632,55 @@ export function mergeTodayStatesSafely(
     ledgerDeletions.globalResetAt
   );
   const globalResetAtMs = timestampMs(ledgerDeletions.globalResetAt);
+  const getReplacementActiveVersion = (state: Partial<TodayState>, originalId: string): number => {
+    const prefix = `replacement::${originalId}::active::`;
+    let latest = 0;
+    for (const [key, value] of Object.entries(state.deletionLedger || {})) {
+      if (key.startsWith(prefix)) latest = Math.max(latest, timestampMs(value));
+    }
+    return latest;
+  };
+  const getReplacementDeletionVersion = (originalId: string): number => {
+    const prefix = `replacement::${originalId}::deleted::`;
+    let latest = 0;
+    for (const [key, value] of Object.entries(mergedDeletionLedger)) {
+      if (key.startsWith(prefix)) latest = Math.max(latest, timestampMs(value));
+    }
+    return latest;
+  };
+  const replacementIds = new Set([
+    ...Object.keys(localToday.exerciseReplacements || {}),
+    ...Object.keys(remoteToday.exerciseReplacements || {}),
+  ]);
+  for (const key of Object.keys(mergedDeletionLedger)) {
+    if (!key.startsWith('replacement::')) continue;
+    const rest = key.slice('replacement::'.length);
+    const separator = rest.indexOf('::');
+    if (separator > 0) replacementIds.add(rest.slice(0, separator));
+  }
+  const mergedExerciseReplacements: Record<string, ExerciseItem> = {};
+  for (const originalId of replacementIds) {
+    const localReplacement = localToday.exerciseReplacements?.[originalId];
+    const remoteReplacement = remoteToday.exerciseReplacements?.[originalId];
+    const localVersion = localReplacement
+      ? getReplacementActiveVersion(localToday, originalId) || timestampMs(localToday.updatedAt)
+      : 0;
+    const remoteVersion = remoteReplacement
+      ? getReplacementActiveVersion(remoteToday, originalId) || timestampMs(remoteToday.updatedAt)
+      : 0;
+    const deletedAt = Math.max(
+      getReplacementDeletionVersion(originalId),
+      globalResetAtMs
+    );
+    const useRemoteReplacement = Boolean(remoteReplacement) &&
+      (!localReplacement || remoteVersion > localVersion ||
+        (remoteVersion === localVersion && preferRemoteOnConflict));
+    const candidate = useRemoteReplacement ? remoteReplacement : localReplacement;
+    const candidateVersion = useRemoteReplacement ? remoteVersion : localVersion;
+    if (candidate && candidateVersion > deletedAt) {
+      mergedExerciseReplacements[originalId] = candidate;
+    }
+  }
   const localSessionStartedAt = normalizeSessionStartedAt(localToday.sessionStartedAt);
   const remoteSessionStartedAt = normalizeSessionStartedAt(remoteToday.sessionStartedAt);
   const localSessionIsAfterReset =
@@ -1676,9 +1725,7 @@ export function mergeTodayStatesSafely(
       ? { deletedPainEvents: mergedDeletedPainEvents }
       : {}),
     exerciseReps: mergedExerciseReps,
-    exerciseReplacements: preferRemoteOnConflict
-      ? { ...(localToday.exerciseReplacements || {}), ...(remoteToday.exerciseReplacements || {}) }
-      : { ...(remoteToday.exerciseReplacements || {}), ...(localToday.exerciseReplacements || {}) },
+    exerciseReplacements: mergedExerciseReplacements,
     ...(Object.keys(mergedSets).length > 0 ? { exerciseSets: mergedSets } : {}),
     ...(Object.keys(mergedFeedback).length > 0 ? { exerciseFeedback: mergedFeedback } : {}),
     ...(globalResetAtMs > 0

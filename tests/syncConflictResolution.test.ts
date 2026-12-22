@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import type { DailyWorkout, ExercisePainEvent, WorkoutLog } from '../src/types/workout';
+import type { DailyWorkout, ExerciseItem, ExercisePainEvent, WorkoutLog } from '../src/types/workout';
 import {
   getDefaultProgression,
   TodayState,
@@ -1038,6 +1038,68 @@ describe('C6.3 cross-device sync conflict resolution', () => {
     assert.equal(row.painEvents, undefined);
     assert.equal(row.painRating, undefined);
     assert.equal(row.painRatingSource, undefined);
+  });
+
+  it('does not resurrect a manually removed exercise replacement from a stale device', () => {
+    const replacement = {
+      id: 'incline_pushup',
+      name: 'Incline push-up',
+      sets: 3,
+      reps: '10',
+      description: 'Controlled push-up variation',
+      backFriendlyTip: 'Keep a neutral spine',
+      targetMuscles: ['chest'],
+    } as ExerciseItem;
+    const staleDevice = {
+      ...makeToday('2026-12-21T14:00:00.000Z', 'same_workout'),
+      exerciseReplacements: { pushup: replacement },
+      deletionLedger: { 'replacement::pushup::active::2026-12-21T14:00:00.000Z': '2026-12-21T14:00:00.000Z' },
+    } as TodayState;
+    const deviceAfterRemoval = {
+      ...makeToday('2026-12-21T15:00:00.000Z', 'same_workout'),
+      exerciseReplacements: {},
+      deletionLedger: { 'replacement::pushup::deleted::2026-12-21T15:00:00.000Z': '2026-12-21T15:00:00.000Z' },
+    } as TodayState;
+
+    const merged = mergeTodayStatesSafely(deviceAfterRemoval, staleDevice, DATE);
+
+    assert.deepEqual(merged.exerciseReplacements, {});
+    assert.equal(merged.deletionLedger?.['replacement::pushup::deleted::2026-12-21T15:00:00.000Z'], '2026-12-21T15:00:00.000Z');
+  });
+
+  it('allows a deliberate replacement recreation after its deletion tombstone', () => {
+    const oldReplacement = {
+      id: 'incline_pushup',
+      name: 'Incline push-up',
+      sets: 3,
+      reps: '10',
+      description: 'Controlled push-up variation',
+      backFriendlyTip: 'Keep a neutral spine',
+      targetMuscles: ['chest'],
+    } as ExerciseItem;
+    const newReplacement = {
+      ...oldReplacement,
+      id: 'wall_pushup',
+      name: 'Wall push-up',
+    } as ExerciseItem;
+    const localRecreated = {
+      ...makeToday('2026-12-21T16:00:00.000Z', 'same_workout'),
+      exerciseReplacements: { pushup: newReplacement },
+      deletionLedger: {
+        'replacement::pushup::active::2026-12-21T16:00:00.000Z': '2026-12-21T16:00:00.000Z',
+        'replacement::pushup::deleted::2026-12-21T15:00:00.000Z': '2026-12-21T15:00:00.000Z',
+      },
+    } as TodayState;
+    const staleRemote = {
+      ...makeToday('2026-12-21T14:00:00.000Z', 'same_workout'),
+      exerciseReplacements: { pushup: oldReplacement },
+      deletionLedger: { 'replacement::pushup::active::2026-12-21T14:00:00.000Z': '2026-12-21T14:00:00.000Z' },
+    } as TodayState;
+
+    const merged = mergeTodayStatesSafely(localRecreated, staleRemote, DATE);
+
+    assert.equal(merged.exerciseReplacements?.pushup?.id, 'wall_pushup');
+    assert.equal(merged.deletionLedger?.['replacement::pushup::active::2026-12-21T16:00:00.000Z'], '2026-12-21T16:00:00.000Z');
   });
 
 });

@@ -861,6 +861,7 @@ function TataFitDashboard({
       replacement,
       activeBenchmarkScaling
     );
+    const mutationAt = new Date().toISOString();
     const updated = {
       ...exerciseReplacements,
       [original.id]: safeReplacement,
@@ -870,7 +871,7 @@ function TataFitDashboard({
     const updatedState: TodayState = {
       ...base,
       dateKey: currentDateStr,
-      updatedAt: new Date().toISOString(),
+      updatedAt: mutationAt,
       workoutId: plannedBaseWorkout.id,
       completedExerciseIds: base.completedExerciseIds.filter(id => id !== original.id),
       skippedExerciseIds: (base.skippedExerciseIds || []).filter(id => id !== original.id),
@@ -880,14 +881,17 @@ function TataFitDashboard({
         new Date().toISOString(),
         base.exerciseStatusVersions
       ),
-      deletionLedger: createExerciseStatusDeletionLedger(
-        base.deletionLedger,
-        base.completedExerciseIds,
-        base.skippedExerciseIds || [],
-        base.completedExerciseIds.filter(id => id !== original.id),
-        (base.skippedExerciseIds || []).filter(id => id !== original.id),
-        new Date().toISOString()
-      ),
+      deletionLedger: {
+        ...createExerciseStatusDeletionLedger(
+          base.deletionLedger,
+          base.completedExerciseIds,
+          base.skippedExerciseIds || [],
+          base.completedExerciseIds.filter(id => id !== original.id),
+          (base.skippedExerciseIds || []).filter(id => id !== original.id),
+          mutationAt
+        ),
+        [`replacement::${original.id}::active::${mutationAt}`]: mutationAt,
+      },
       exerciseReplacements: updated,
     };
     todayStateRef.current = updatedState;
@@ -898,14 +902,18 @@ function TataFitDashboard({
 
   const handleResetExercise = (exerciseId: string) => {
     const copy = { ...exerciseReplacements };
+    const mutationAt = new Date().toISOString();
     const removedIds = new Set<string>([exerciseId]);
+    const removedReplacementIds = new Set<string>();
     if (copy[exerciseId]?.id) {
       removedIds.add(copy[exerciseId].id);
+      removedReplacementIds.add(exerciseId);
     }
     delete copy[exerciseId];
     for (const [origId, repEx] of Object.entries(copy)) {
       if (repEx.id === exerciseId) {
         removedIds.add(repEx.id);
+        removedReplacementIds.add(origId);
         delete copy[origId];
       }
     }
@@ -924,14 +932,22 @@ function TataFitDashboard({
         new Date().toISOString(),
         base.exerciseStatusVersions
       ),
-      deletionLedger: createExerciseStatusDeletionLedger(
-        base.deletionLedger,
-        base.completedExerciseIds,
-        base.skippedExerciseIds || [],
-        base.completedExerciseIds.filter(id => !removedIds.has(id)),
-        (base.skippedExerciseIds || []).filter(id => !removedIds.has(id)),
-        new Date().toISOString()
-      ),
+      deletionLedger: {
+        ...createExerciseStatusDeletionLedger(
+          base.deletionLedger,
+          base.completedExerciseIds,
+          base.skippedExerciseIds || [],
+          base.completedExerciseIds.filter(id => !removedIds.has(id)),
+          (base.skippedExerciseIds || []).filter(id => !removedIds.has(id)),
+          mutationAt
+        ),
+        ...Object.fromEntries(
+          Array.from(removedReplacementIds, id => [
+            `replacement::${id}::deleted::${mutationAt}`,
+            mutationAt,
+          ])
+        ),
+      },
       exerciseReplacements: copy,
     };
     todayStateRef.current = updatedState;
