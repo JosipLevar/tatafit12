@@ -231,7 +231,10 @@ export function createApp(options: CreateAppOptions = {}) {
 
   // Development-only local JSON store (NEVER read, created, or written in production)
   const userDataFile =
-    options.userDataFilePath || path.resolve(__dirname, 'user-data-store.json');
+    options.userDataFilePath ||
+    (!isProd && process.env.TATAFIT_USER_DATA_FILE
+      ? path.resolve(process.env.TATAFIT_USER_DATA_FILE)
+      : path.resolve(__dirname, 'user-data-store.json'));
 
   let devStore: DevLocalStore = {
     version: 3,
