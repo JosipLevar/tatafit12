@@ -129,6 +129,29 @@ describe('C6.3 cross-device sync conflict resolution', () => {
     // Device A deleted the set and the entire feedback entry while offline.
     localToday.exerciseSets = {};
     localToday.exerciseFeedback = {};
+    localToday.deletionTombstones = [
+      {
+        kind: 'set',
+        exerciseId: 'chal_pushups',
+        workoutId: 'same_workout',
+        legacyKey: 'setNumber:1',
+        deletedAt: '2026-12-21T16:00:00.000Z',
+      },
+      {
+        kind: 'feedback',
+        exerciseId: 'chal_pushups',
+        workoutId: 'same_workout',
+        legacyKey: 'feedback',
+        deletedAt: '2026-12-21T16:00:00.000Z',
+      },
+      {
+        kind: 'pain_event',
+        exerciseId: 'plank',
+        workoutId: 'same_workout',
+        elementId: 'pain_event_001',
+        deletedAt: '2026-12-21T16:00:00.000Z',
+      },
+    ];
 
     // Device B still has the old set, feedback and structured pain event.
     cloudToday.exerciseSets = {
@@ -150,6 +173,18 @@ describe('C6.3 cross-device sync conflict resolution', () => {
           onset: 'during_exercise',
         }],
       },
+      plank: {
+        feedbackId: 'feedback_plank_001',
+        rpe: 5,
+        updatedAt: '2026-12-21T14:00:00.000Z',
+        painEvents: [{
+          eventId: 'pain_event_001',
+          location: 'knee',
+          side: 'right',
+          intensity: 2,
+          onset: 'after_exercise',
+        }],
+      },
     };
 
     const merged = mergeCloudAndLocalData(
@@ -163,7 +198,9 @@ describe('C6.3 cross-device sync conflict resolution', () => {
     );
 
     assert.deepEqual(merged.todayState.exerciseSets || {}, {});
-    assert.deepEqual(merged.todayState.exerciseFeedback || {}, {});
+    assert.equal(merged.todayState.exerciseFeedback?.chal_pushups, undefined);
+    assert.equal(merged.todayState.exerciseFeedback?.plank?.rpe, 5);
+    assert.equal(merged.todayState.exerciseFeedback?.plank?.painEvents, undefined);
   });
 
   it('preserves timestamp metadata in Firestore-safe profile and TodayState payloads', () => {
