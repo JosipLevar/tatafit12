@@ -33,7 +33,7 @@ import { DailyCompletionCard } from './components/DailyCompletionCard';
 import { ExerciseModal } from './components/ExerciseModal';
 import { WorkoutCompletionModal, WorkoutCompletionExtras } from './components/WorkoutCompletionModal';
 import { BadgesLocker } from './components/BadgesLocker';
-import { ProgressionStats } from './components/ProgressionStats';
+import { ProgressionStats, ProgressSectionId } from './components/ProgressionStats';
 import { DadGuideModal } from './components/DadGuideModal';
 import { IntervalTimerModal } from './components/IntervalTimerModal';
 import { BackupSyncModal } from './components/BackupSyncModal';
@@ -349,6 +349,15 @@ function TataFitDashboard({
     : activeRoute.name === 'rewards' || activeRoute.name === 'rewards-store' ? 'badges'
     : activeRoute.name === 'more' || activeRoute.name.startsWith('more-') ? 'more'
     : 'daily';
+  const handleProgressSectionChange = (section: ProgressSectionId) => {
+    const route: AppRoute =
+      section === 'overview' ? { name: 'progress' }
+      : section === 'weekly' ? { name: 'progress-weekly' }
+      : section === 'benchmarks' ? { name: 'progress-benchmarks' }
+      : { name: 'progress-load' };
+    navigateToAppRoute(route);
+  };
+
   const handleTabChange = (tab: NavTab) => {
     if (tab === activeTab) return;
     const route: AppRoute = tab === 'daily'
@@ -2349,6 +2358,13 @@ function TataFitDashboard({
         {(activeTab === 'history' || activeTab === 'progress' || activeTab === 'more') && (
           <ProgressionStats
             view={activeTab === 'history' ? 'diary' : activeTab === 'progress' ? 'progress' : 'more'}
+            progressSection={
+              activeRoute.name === 'progress-weekly' ? 'weekly'
+              : activeRoute.name === 'progress-benchmarks' ? 'benchmarks'
+              : activeRoute.name === 'progress-load' ? 'load'
+              : 'overview'
+            }
+            onSelectProgressSection={handleProgressSectionChange}
             selectedDateKey={activeRoute.name === 'diary' ? activeRoute.date || currentDateStr : currentDateStr}
             onSelectedDateChange={dateKey => navigateToAppRoute({ name: 'diary', date: dateKey })}
             progression={progression}
