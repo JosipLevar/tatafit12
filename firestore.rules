@@ -670,7 +670,11 @@ service cloud.firestore {
           'customWorkoutSwap',
           'customAiWorkout',
           'warmupCompleted',
-          'updatedAt'
+          'updatedAt',
+          'exerciseStatusVersions',
+          'deletedExerciseSets',
+          'deletedExerciseFeedback',
+          'deletedPainEvents'
         ])
         && ts.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
         && (!('workoutId' in ts) || ts.workoutId == null || isValidCanonicalWorkoutId(ts.workoutId))
