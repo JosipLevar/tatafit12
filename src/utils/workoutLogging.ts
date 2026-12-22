@@ -287,7 +287,7 @@ export function filterTodayStateElementsByTombstones<T extends Partial<TodayStat
     if (painDeletes.length > 0 && feedback.painEvents?.length) {
       const keptEvents = feedback.painEvents.filter((event, index) => {
         if (event.eventId) return !painDeletes.some(item => item.elementId === event.eventId);
-        const legacyIndex = event.legacyEventIndex ?? index;
+        const legacyIndex = event.eventIndex ?? event.eventIndex ?? event.legacyEventIndex ?? index;
         return !painDeletes.some(item => item.legacyKey === `eventIndex:${legacyIndex}`);
       });
       const cleaned = sanitizeExerciseExecutionFeedback({
@@ -336,7 +336,7 @@ export function applyExerciseFeedbackToTodayState(
           state, 'pain_event', exId,
           event.eventId
             ? { elementId: event.eventId }
-            : { legacyKey: `eventIndex:${event.legacyEventIndex ?? index}` },
+            : { legacyKey: `eventIndex:${event.eventIndex ?? event.eventIndex ?? event.legacyEventIndex ?? index}` },
           timestamp
         ));
       });
@@ -353,6 +353,7 @@ export function applyExerciseFeedbackToTodayState(
     generateWorkoutSessionId(state.dateKey, `feedback_${exId}`);
   const previousEvents = previous?.painEvents || [];
   const usedPreviousEventIndexes = new Set<number>();
+  const usedEventIndexes = new Set<number>();
   const nextPainEvents = (sanitizedWithoutTimestamp.painEvents || []).map((event, index) => {
     let previousIndex = -1;
     if (event.eventId) {
@@ -371,13 +372,24 @@ export function applyExerciseFeedbackToTodayState(
     if (prior && !prior.eventId) {
       deletionOps.push(makeTodayStateDeletionTombstone(
         state, 'pain_event', exId,
-        { legacyKey: `eventIndex:${prior.legacyEventIndex ?? previousIndex}` },
+        { legacyKey: `eventIndex:${prior.eventIndex ?? prior.legacyEventIndex ?? previousIndex}` },
         timestamp
       ));
     }
+    let stableEventIndex = event.eventIndex ?? prior?.eventIndex ?? prior?.legacyEventIndex ?? previousIndex;
+    if (
+      stableEventIndex < 0 ||
+      stableEventIndex >= MAX_PAIN_EVENTS_PER_EXERCISE ||
+      usedEventIndexes.has(stableEventIndex)
+    ) {
+      stableEventIndex = Array.from({ length: MAX_PAIN_EVENTS_PER_EXERCISE }, (_, slot) => slot)
+        .find(slot => !usedEventIndexes.has(slot)) ?? index;
+    }
+    usedEventIndexes.add(stableEventIndex);
     return {
       ...event,
       eventId: event.eventId || prior?.eventId || generateWorkoutSessionId(state.dateKey, `pain_${exId}`),
+      eventIndex: stableEventIndex,
       ...(event.legacyEventIndex !== undefined ? { legacyEventIndex: event.legacyEventIndex } : {}),
     };
   });
@@ -388,7 +400,7 @@ export function applyExerciseFeedbackToTodayState(
       state, 'pain_event', exId,
       event.eventId
         ? { elementId: event.eventId }
-        : { legacyKey: `eventIndex:${event.legacyEventIndex ?? index}` },
+        : { legacyKey: `eventIndex:${event.eventIndex ?? event.eventIndex ?? event.legacyEventIndex ?? index}` },
       timestamp
     ));
   });
