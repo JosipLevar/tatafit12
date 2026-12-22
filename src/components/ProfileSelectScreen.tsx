@@ -103,7 +103,7 @@ export const ProfileSelectScreen: React.FC<ProfileSelectScreenProps> = ({
         console.error('Google sign-in failed:', { code, message: err?.message, error: err });
         setErrorMsg(
           code
-            ? `Google prijava nije uspjela (\${code}). Provjeri Firebase Authentication postavke i dopuštenu domenu aplikacije.`
+            ? `Google prijava nije uspjela (${code}). Provjeri Firebase Authentication postavke i dopuštenu domenu aplikacije.`
             : 'Google prijava nije uspjela. Provjeri konzolu preglednika za detalje.'
         );
       }
