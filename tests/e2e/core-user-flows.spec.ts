@@ -58,7 +58,17 @@ test('development login, readiness, navigation, rest-day logging and re-authenti
   await page.getByRole('button', { name: 'Dnevnik', exact: true }).click();
   await expect(page).toHaveURL(/\/diary$/);
   await expect(page.getByText('Dnevnik Treninga & Status Boli Leđa', { exact: false }).first()).toBeVisible();
+  const firstAvailableCalendarDay = page.locator('button[data-testid^="calendar-day-"]:not([disabled])').first();
+  const selectedDayTestId = await firstAvailableCalendarDay.getAttribute('data-testid');
+  if (!selectedDayTestId) throw new Error('Calendar day test id missing');
+  const selectedDateKey = selectedDayTestId.replace('calendar-day-', '');
+  await firstAvailableCalendarDay.click();
+  await expect.poll(() => page.url()).toContain('/diary/' + selectedDateKey);
   await page.getByRole('button', { name: 'Napredak', exact: true }).click();
+  await expect(page).toHaveURL(/\/progress$/);
+  await page.goBack();
+  await expect.poll(() => page.url()).toContain('/diary/' + selectedDateKey);
+  await page.goForward();
   await expect(page).toHaveURL(/\/progress$/);
   await expect(page.getByText('Tjedni pregled', { exact: false }).first()).toBeVisible();
   await page.getByRole('button', { name: 'Više', exact: true }).click();
