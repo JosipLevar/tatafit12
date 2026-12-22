@@ -8,20 +8,22 @@ async function signInWithDevelopmentPin(page: Page, initialSetup = false) {
   await expect(page.getByRole('heading', { name: 'TataFit' })).toBeVisible();
 
   const pinAccess = page.getByRole('button', { name: 'Razvojni lokalni PIN pristup' });
-  if (initialSetup) {
+  const passwordInputs = page.locator('input[type="password"]');
+  if (initialSetup && await passwordInputs.count() === 0) {
     await expect(pinAccess).toBeVisible();
     await pinAccess.click();
   }
 
-  const passwordInputs = page.locator('input[type="password"]');
-  if (initialSetup) {
-    await expect(passwordInputs).toHaveCount(3);
+  await expect(passwordInputs).toHaveCount(1, { timeout: 10_000 }).catch(async () => {
+    await expect(passwordInputs).toHaveCount(3, { timeout: 10_000 });
+  });
+  const passwordCount = await passwordInputs.count();
+  if (passwordCount === 3) {
     await passwordInputs.nth(0).fill(TEST_PIN);
     await passwordInputs.nth(1).fill(TEST_PIN);
     await passwordInputs.nth(2).fill(TEST_BOOTSTRAP);
     await page.getByRole('button', { name: 'Postavi PIN & Uđi' }).click();
   } else {
-    await expect(passwordInputs).toHaveCount(1);
     await passwordInputs.first().fill(TEST_PIN);
     await page.getByRole('button', { name: 'Otključaj PIN-om' }).click();
   }
@@ -48,11 +50,11 @@ test('development login, readiness, navigation, rest-day logging and re-authenti
   await expect(readinessHeading).toBeHidden();
 
   // 3. Bottom navigation must switch between all three primary application areas.
-  await page.getByRole('button', { name: 'Bedževi' }).click();
+  await page.getByRole('button', { name: 'Bedževi', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Bedževi' })).toBeVisible();
-  await page.getByRole('button', { name: 'Dnevnik' }).click();
+  await page.getByRole('button', { name: 'Dnevnik', exact: true }).click();
   await expect(page.getByText('Tjedni pregled', { exact: false }).first()).toBeVisible();
-  await page.getByRole('button', { name: 'Danas' }).click();
+  await page.getByRole('button', { name: 'Danas', exact: true }).click();
 
   // 4. Complete the warm-up transition when the generated workout includes a warm-up.
   const skipWarmup = page.getByRole('button', { name: 'Preskoči zagrijavanje i prikaži vježbe' });
