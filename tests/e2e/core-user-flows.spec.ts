@@ -9,15 +9,17 @@ async function signInWithDevelopmentPin(page: Page, initialSetup = false) {
 
   const pinAccess = page.getByRole('button', { name: 'Razvojni lokalni PIN pristup' });
   const passwordInputs = page.locator('input[type="password"]');
-  if (initialSetup && await passwordInputs.count() === 0) {
-    await expect(pinAccess).toBeVisible();
+  await expect.poll(async () =>
+    (await passwordInputs.count()) > 0 || await pinAccess.isVisible()
+  ).toBe(true);
+
+  if (await passwordInputs.count() === 0) {
     await pinAccess.click();
   }
 
-  await expect(passwordInputs).toHaveCount(1, { timeout: 10_000 }).catch(async () => {
-    await expect(passwordInputs).toHaveCount(3, { timeout: 10_000 });
-  });
+  await expect.poll(async () => passwordInputs.count()).toBeGreaterThan(0);
   const passwordCount = await passwordInputs.count();
+  expect([1, 3]).toContain(passwordCount);
   if (passwordCount === 3) {
     await passwordInputs.nth(0).fill(TEST_PIN);
     await passwordInputs.nth(1).fill(TEST_PIN);
