@@ -486,6 +486,12 @@ export function sanitizeTodayStateForFirestore(ts: TodayState): Record<string, u
     ...(Object.keys(sanitizeIsoVersionMap(ts.deletedExerciseFeedback)).length > 0
       ? { deletedExerciseFeedback: sanitizeIsoVersionMap(ts.deletedExerciseFeedback) }
       : {}),
+    ...(Object.keys(sanitizeIsoVersionMap(ts.exerciseReplacementVersions, 30, 120)).length > 0
+      ? { exerciseReplacementVersions: sanitizeIsoVersionMap(ts.exerciseReplacementVersions, 30, 120) }
+      : {}),
+    ...(Object.keys(sanitizeIsoVersionMap(ts.deletedExerciseReplacements, 30, 120)).length > 0
+      ? { deletedExerciseReplacements: sanitizeIsoVersionMap(ts.deletedExerciseReplacements, 30, 120) }
+      : {}),
     ...(Object.keys(sanitizeNestedIsoVersionMap(ts.deletedPainEvents, 60, 20)).length > 0
       ? { deletedPainEvents: sanitizeNestedIsoVersionMap(ts.deletedPainEvents, 60, 20) }
       : {}),
