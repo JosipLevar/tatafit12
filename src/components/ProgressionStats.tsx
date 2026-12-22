@@ -216,7 +216,7 @@ export const ProgressionStats: React.FC<ProgressionStatsProps> = ({
                     </p>
                   ) : (
                     <p className="text-[11px] text-emerald-300/90 pt-0.5">
-                      Nisu zabilježene negativne naknadne reakcije.
+                      {isActive ? 'Zasad nema negativnih signala — nadzor se nastavlja do 72 sata.' : 'Nije zabilježena negativna naknadna reakcija.'}
                     </p>
                   )}
                 </div>
