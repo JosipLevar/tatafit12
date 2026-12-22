@@ -219,6 +219,49 @@ describe('Phase 5.5A – Unos, uređivanje, brisanje i validacija događaja boli
     });
   });
 
+  it('assigns a fresh mutation timestamp to a new pain event instead of inheriting stale feedback.updatedAt', () => {
+    const oldAt = '2026-12-19T10:00:00.000Z';
+    const newAt = '2026-12-19T11:00:00.000Z';
+    const previousFeedback = {
+      rpe: 6,
+      updatedAt: oldAt,
+      painEvents: [{
+        location: 'knee',
+        side: 'left',
+        intensity: 3,
+        onset: 'before_exercise',
+        updatedAt: oldAt,
+      }],
+    };
+    const nextEntry = {
+      ...previousFeedback,
+      painEvents: [
+        ...previousFeedback.painEvents,
+        {
+          location: 'heel',
+          side: 'right',
+          intensity: 5,
+          onset: 'during_exercise',
+        },
+      ],
+    };
+
+    const nextState = applyExerciseFeedbackToTodayState(
+      {
+        ...makeEmptyTodayState(),
+        exerciseFeedback: { [SQUAT_EX.id]: previousFeedback },
+      },
+      SQUAT_EX.id,
+      nextEntry,
+      newAt
+    );
+    const saved = nextState.exerciseFeedback?.[SQUAT_EX.id]?.painEvents || [];
+    assert.equal(saved.length, 2);
+    assert.equal(saved[0].updatedAt, oldAt);
+    assert.equal(saved[1].updatedAt, newAt);
+    assert.equal(nextState.exerciseFeedback?.[SQUAT_EX.id]?.updatedAt, newAt);
+  });
+
   it('2. Omogućava unos više događaja boli za istu vježbu (npr. before + during ili više lokacija)', () => {
     const r1 = addPainEventToFeedback(undefined, {
       location: 'si_joint_pelvis',
