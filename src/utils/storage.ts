@@ -54,7 +54,6 @@ const sessionTokenKey = (profileId: ProfileId) => `tatafit_session_token_${profi
 const getProfileKeys = (profileId: ProfileId) => ({
   PROGRESSION: `tatafit_${profileId}_progression_v1`,
   LOGS: `tatafit_${profileId}_logs_v1`,
-  PENDING_WORKOUT_LOG_DELETIONS: `tatafit_${profileId}_pending_workout_log_deletions_v1`,
   DAY_EXERCISES_STATE: `tatafit_${profileId}_today_v1`,
   SEED_FLAG: `tatafit_${profileId}_seed_v1`,
   NOV13_BACK_MIGRATION: `tatafit_${profileId}_back_2026_11_13_v1`,
@@ -453,8 +452,15 @@ export function mergePendingWorkoutLogDeletions(
  * Local durable outbox for deletions that must survive offline moves/restarts.
  * Invalid data is treated as an integrity error, never as an empty queue.
  */
-export function loadPendingWorkoutLogDeletions(profileId: ProfileId = 'joza'): WorkoutLog[] {
-  const raw = localStorage.getItem(getProfileKeys(profileId).PENDING_WORKOUT_LOG_DELETIONS);
+const pendingWorkoutLogDeletionsKey = (profileId: ProfileId, uid: string) =>
+  `tatafit_${profileId}_${uid}_pending_workout_log_deletions_v1`;
+
+export function loadPendingWorkoutLogDeletions(
+  uid: string,
+  profileId: ProfileId = 'joza'
+): WorkoutLog[] {
+  if (!uid.trim()) throw new Error('A verified account UID is required to read pending WorkoutLog deletions.');
+  const raw = localStorage.getItem(pendingWorkoutLogDeletionsKey(profileId, uid));
   if (!raw) return [];
   let parsed: unknown;
   try {
@@ -474,12 +480,14 @@ export function loadPendingWorkoutLogDeletions(profileId: ProfileId = 'joza'): W
 
 export function queuePendingWorkoutLogDeletion(
   log: WorkoutLog,
+  uid: string,
   profileId: ProfileId = 'joza'
 ): WorkoutLog[] {
-  const current = loadPendingWorkoutLogDeletions(profileId);
+  if (!uid.trim()) throw new Error('A verified account UID is required to queue a WorkoutLog deletion.');
+  const current = loadPendingWorkoutLogDeletions(uid, profileId);
   const next = mergePendingWorkoutLogDeletions(current, log);
   localStorage.setItem(
-    getProfileKeys(profileId).PENDING_WORKOUT_LOG_DELETIONS,
+    pendingWorkoutLogDeletionsKey(profileId, uid),
     JSON.stringify(next)
   );
   return next;
@@ -487,13 +495,15 @@ export function queuePendingWorkoutLogDeletion(
 
 export function clearPendingWorkoutLogDeletion(
   log: WorkoutLog,
+  uid: string,
   profileId: ProfileId = 'joza'
 ): WorkoutLog[] {
+  if (!uid.trim()) throw new Error('A verified account UID is required to clear a WorkoutLog deletion.');
   const identity = getCanonicalWorkoutLogIdentity(log);
-  const next = loadPendingWorkoutLogDeletions(profileId).filter(
+  const next = loadPendingWorkoutLogDeletions(uid, profileId).filter(
     item => getCanonicalWorkoutLogIdentity(item) !== identity
   );
-  const key = getProfileKeys(profileId).PENDING_WORKOUT_LOG_DELETIONS;
+  const key = pendingWorkoutLogDeletionsKey(profileId, uid);
   if (next.length === 0) localStorage.removeItem(key);
   else localStorage.setItem(key, JSON.stringify(next));
   return next;
