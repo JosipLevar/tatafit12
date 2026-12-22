@@ -685,7 +685,8 @@ function TataFitDashboard({
             if (liveMerged.progression.xp !== prevLocalProg.xp) {
               scheduleCloudProfileSave(liveMerged.progression, liveMerged.todayState, false);
             }
-          }
+          },
+          () => loadPendingWorkoutLogDeletions(firebaseUser.uid, profileId)
         );
       })
       .catch(err => {
