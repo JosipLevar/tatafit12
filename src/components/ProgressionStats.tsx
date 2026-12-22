@@ -43,6 +43,8 @@ import {
 } from 'lucide-react';
 
 interface ProgressionStatsProps {
+  selectedDateKey?: string;
+  onSelectedDateChange?: (dateKey: string) => void;
   view: 'diary' | 'progress' | 'more';
   progression: UserProgression;
   logs: WorkoutLog[];
@@ -61,6 +63,8 @@ interface ProgressionStatsProps {
 
 export const ProgressionStats: React.FC<ProgressionStatsProps> = ({
   view,
+  selectedDateKey,
+  onSelectedDateChange,
   progression,
   logs,
   todayReadinessLevel,
@@ -112,6 +116,8 @@ export const ProgressionStats: React.FC<ProgressionStatsProps> = ({
         <>
       {/* Interactive Monthly Calendar & Day Workout Inspector */}
       <WorkoutCalendar
+        selectedDateKey={selectedDateKey}
+        onSelectedDateChange={onSelectedDateChange}
         progression={progression}
         logs={logs}
         todayReadinessLevel={todayReadinessLevel}
