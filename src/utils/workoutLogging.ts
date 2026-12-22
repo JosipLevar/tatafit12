@@ -323,10 +323,15 @@ export function filterTodayStateElementsByTombstones<T extends Partial<TodayStat
   const completedDeletes = new Map<string, string>();
   const skippedDeletes = new Map<string, string>();
   for (const item of statusTombstones) {
-    if (item.legacyKey === 'completed') {
+    const statusKind = item.elementId?.startsWith('completed_')
+      ? 'completed'
+      : item.elementId?.startsWith('skipped_')
+        ? 'skipped'
+        : undefined;
+    if (statusKind === 'completed') {
       const previous = completedDeletes.get(item.exerciseId);
       if (!previous || item.deletedAt > previous) completedDeletes.set(item.exerciseId, item.deletedAt);
-    } else if (item.legacyKey === 'skipped') {
+    } else if (statusKind === 'skipped') {
       const previous = skippedDeletes.get(item.exerciseId);
       if (!previous || item.deletedAt > previous) skippedDeletes.set(item.exerciseId, item.deletedAt);
     }
