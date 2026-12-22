@@ -48,7 +48,7 @@ describe('P1.8 TodayState deletion integrity', () => {
       exerciseStatusVersions: {
         squat: { status: 'unconfirmed', updatedAt: '2026-12-21T15:00:00.000Z' },
       },
-    } as TodayState;
+    } as unknown as TodayState;
     const remote = {
       ...makeToday('2026-12-21T14:00:00.000Z', 'same_workout'),
       completedExerciseIds: ['squat'],
@@ -56,7 +56,7 @@ describe('P1.8 TodayState deletion integrity', () => {
       exerciseStatusVersions: {
         squat: { status: 'completed', updatedAt: '2026-12-21T14:00:00.000Z' },
       },
-    } as TodayState;
+    } as unknown as TodayState;
 
     const merged = mergeTodayStatesSafely(local, remote, DATE);
     assert.deepEqual(merged.completedExerciseIds, []);
@@ -74,7 +74,7 @@ describe('P1.8 TodayState deletion integrity', () => {
       ...makeToday('2026-12-21T15:00:00.000Z', 'same_workout'),
       exerciseSets: { squat: [set(1, '2026-12-21T12:00:00.000Z')] },
       deletedExerciseSets: { squat: { '2': '2026-12-21T15:00:00.000Z' } },
-    } as TodayState;
+    } as unknown as TodayState;
     const remote = {
       ...makeToday('2026-12-21T16:00:00.000Z', 'same_workout'),
       exerciseSets: {
@@ -84,7 +84,7 @@ describe('P1.8 TodayState deletion integrity', () => {
           set(3, '2026-12-21T16:00:00.000Z'),
         ],
       },
-    } as TodayState;
+    } as unknown as TodayState;
 
     const merged = mergeTodayStatesSafely(local, remote, DATE);
     assert.deepEqual(merged.exerciseSets?.squat.map(item => item.setNumber), [1, 3]);
@@ -105,7 +105,7 @@ describe('P1.8 TodayState deletion integrity', () => {
       deletedPainEvents: {
         squat: { 'knee|left|3|during_exercise|1|': '2026-12-21T15:00:00.000Z' },
       },
-    } as TodayState;
+    } as unknown as TodayState;
     const remote = {
       ...makeToday('2026-12-21T16:00:00.000Z', 'same_workout'),
       exerciseFeedback: {
@@ -118,7 +118,7 @@ describe('P1.8 TodayState deletion integrity', () => {
           ],
         },
       },
-    } as TodayState;
+    } as unknown as TodayState;
 
     const merged = mergeTodayStatesSafely(local, remote, DATE);
     assert.deepEqual(
@@ -132,11 +132,11 @@ describe('P1.8 TodayState deletion integrity', () => {
       ...makeToday('2026-12-21T15:00:00.000Z', 'same_workout'),
       exerciseFeedback: {},
       deletedExerciseFeedback: { squat: '2026-12-21T15:00:00.000Z' },
-    } as TodayState;
+    } as unknown as TodayState;
     const remote = {
       ...makeToday('2026-12-21T14:00:00.000Z', 'same_workout'),
       exerciseFeedback: { squat: { rpe: 8, updatedAt: '2026-12-21T14:00:00.000Z' } },
-    } as TodayState;
+    } as unknown as TodayState;
 
     const merged = mergeTodayStatesSafely(local, remote, DATE);
     assert.equal(merged.exerciseFeedback?.squat, undefined);
@@ -149,7 +149,7 @@ describe('P1.8 TodayState deletion integrity', () => {
         squat: [{ setNumber: 2, status: 'completed', reps: 8, updatedAt: '2026-12-21T16:00:00.000Z' }],
       },
       deletedExerciseSets: { squat: { '2': '2026-12-21T15:00:00.000Z' } },
-    } as TodayState;
+    } as unknown as TodayState;
     const merged = mergeTodayStatesSafely(local, null, DATE);
     assert.deepEqual(merged.exerciseSets?.squat.map(item => item.setNumber), [2]);
   });
