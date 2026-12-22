@@ -1412,7 +1412,7 @@ async function fetchAllWorkoutLogDeletionTombstones(
       data.identityKey.length < 1 ||
       data.identityKey.length > 256 ||
       typeof data.dateKey !== 'string' ||
-      !/^\\d{4}-\\d{2}-\\d{2}$/.test(data.dateKey) ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(data.dateKey) ||
       typeof data.workoutId !== 'string' ||
       data.workoutId.length < 1 ||
       data.workoutId.length > 128 ||
