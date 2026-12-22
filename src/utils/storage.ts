@@ -540,6 +540,7 @@ export function loadTodayState(
     exerciseReplacements: {},
     exerciseSets: {},
     exerciseFeedback: {},
+    deletionTombstones: [],
     sessionStartedAt: null,
     customWorkoutSwap: null,
     customAiWorkout: null,
