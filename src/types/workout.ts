@@ -767,6 +767,7 @@ export interface WorkoutCandidateOption {
   advancesStrengthQueue: boolean;
   score: number;
   isEquipmentFeasible: boolean;
+  isAnatomicallySafe: boolean;
   incompatibleExerciseNames: string[];
   shortReasonHr: string;
 }

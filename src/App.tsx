@@ -59,7 +59,8 @@ import {
 } from './types/workout';
 import { AdaptiveQueueCard } from './components/AdaptiveQueueCard';
 import { getWorkoutDatabase } from './data/workouts';
-import { isExerciseCompatibleWithEquipment, normalizeUserEquipmentInventory } from './data/exerciseCatalog';
+import { getExerciseMetadata, isExerciseCompatibleWithEquipment, normalizeUserEquipmentInventory } from './data/exerciseCatalog';
+import { assessExerciseAnatomicalSafety } from './utils/anatomicalSafetyEngine';
 import { getZagrebDateString, getZagrebYesterdayDateString } from './utils/dateUtils';
 import { generateDailyWorkout, getAdaptiveDailyPlan, getEquipmentFreeRestDayWorkout } from './utils/dailyWorkoutGenerator';
 import { adaptWorkoutForOwnedEquipment, checkWorkoutEquipmentFeasibility } from './utils/trainingQueueEngine';
@@ -122,6 +123,7 @@ import {
 } from './utils/benchmarkProgression';
 import {
   deriveMicroCompletionStatus,
+  extractTataModeSafetyContext,
   formatMicroCompletionStatusHr,
   isStandaloneTataModeLog,
 } from './utils/tataModeEngine';
@@ -755,7 +757,22 @@ function TataFitDashboard({
 
   // Base generated workout & Phase 2 Adaptive Queue + Balance recommendation
   const ownedEquipment = normalizeUserEquipmentInventory(progression.equipmentInventory);
-  const equipmentSafeExerciseReplacements = filterCompatibleExerciseReplacements(exerciseReplacements, ownedEquipment);
+  const anatomicalSafetyContext = extractTataModeSafetyContext(currentDateStr, workoutLogs, todayReadiness);
+  const equipmentSafeExerciseReplacements = Object.fromEntries(
+    Object.entries(filterCompatibleExerciseReplacements(exerciseReplacements, ownedEquipment)).filter(([, replacement]) =>
+      assessExerciseAnatomicalSafety(getExerciseMetadata(replacement), anatomicalSafetyContext.anatomicalPainEvents).level === 'clear'
+    )
+  );
+  const isWorkoutAnatomicallySafe = (workout: DailyWorkout): boolean => {
+    const exercises = [
+      ...(workout.exercises || []),
+      ...(workout.sections || []).flatMap(section => section.exercises || []),
+      ...(workout.microExercises || []),
+    ];
+    return exercises.every(ex => ex.id === 'rec_rest_day_log' ||
+      assessExerciseAnatomicalSafety(getExerciseMetadata(ex), anatomicalSafetyContext.anatomicalPainEvents).level === 'clear'
+    );
+  };
   const { workout: generatedWorkout, recommendation: dailyRecommendation } = getAdaptiveDailyPlan(
     currentDateStr,
     progression,
@@ -810,7 +827,7 @@ function TataFitDashboard({
         ownedEquipment,
         activeBenchmarkScaling
       );
-      const safeAdapted = adapted.equipmentAdaptation?.isFeasible === false
+      const safeAdapted = adapted.equipmentAdaptation?.isFeasible === false || !isWorkoutAnatomicallySafe(adapted)
         ? getEquipmentFreeRestDayWorkout(currentDateStr)
         : adapted;
       const priorLogs = workoutLogs.filter(l => l.dateKey < currentDateStr);
@@ -858,12 +875,12 @@ function TataFitDashboard({
         sections: updatedSections,
         ...(updatedMicroExercises ? { microExercises: updatedMicroExercises } : {}),
       };
-      return checkWorkoutEquipmentFeasibility(updatedWorkout, ownedEquipment).isEquipmentFeasible
+      return checkWorkoutEquipmentFeasibility(updatedWorkout, ownedEquipment).isEquipmentFeasible && isWorkoutAnatomicallySafe(updatedWorkout)
         ? updatedWorkout
         : getEquipmentFreeRestDayWorkout(currentDateStr);
     }
 
-    return checkWorkoutEquipmentFeasibility(baseWorkout, ownedEquipment).isEquipmentFeasible
+    return checkWorkoutEquipmentFeasibility(baseWorkout, ownedEquipment).isEquipmentFeasible && isWorkoutAnatomicallySafe(baseWorkout)
       ? baseWorkout
       : getEquipmentFreeRestDayWorkout(currentDateStr);
   };
@@ -874,6 +891,7 @@ function TataFitDashboard({
       activeBenchmarkScaling
     );
     if (!isExerciseCompatibleWithEquipment(safeReplacement, ownedEquipment)) return;
+    if (assessExerciseAnatomicalSafety(getExerciseMetadata(safeReplacement), anatomicalSafetyContext.anatomicalPainEvents).level !== 'clear') return;
     const mutationAt = new Date().toISOString();
     const updated = {
       ...exerciseReplacements,

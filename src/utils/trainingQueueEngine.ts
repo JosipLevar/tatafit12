@@ -1077,6 +1077,7 @@ export function computeAdaptiveRecommendation(
       advancesStrengthQueue: mapping.advancesStrengthQueue,
       score: totalScore,
       isEquipmentFeasible: feasibility.isEquipmentFeasible,
+      isAnatomicallySafe: !hasAnatomicalConstraint,
       incompatibleExerciseNames: feasibility.incompatibleExerciseNames,
       shortReasonHr,
     });
@@ -1106,6 +1107,7 @@ export function computeAdaptiveRecommendation(
       advancesStrengthQueue: false,
       score: 100,
       isEquipmentFeasible: true,
+      isAnatomicallySafe: true,
       incompatibleExerciseNames: [],
       shortReasonHr: 'Prioritet oporavka zbog niske spremnosti',
     };
@@ -1135,6 +1137,7 @@ export function computeAdaptiveRecommendation(
       advancesStrengthQueue: false,
       score: 100,
       isEquipmentFeasible: true,
+      isAnatomicallySafe: true,
       incompatibleExerciseNames: [],
       shortReasonHr: 'Mjesečno mjerenje u Zelenoj zoni',
     };
@@ -1232,7 +1235,7 @@ export function computeAdaptiveRecommendation(
   for (const altType of desiredAlternativeTypes) {
     if (altType === winner.workoutType) continue;
     const match = scoredCandidates.find(c => c.workoutType === altType);
-    if (match && match.isEquipmentFeasible) {
+    if (match && match.isEquipmentFeasible && match.isAnatomicallySafe) {
       alternativeOptions.push(match);
     }
     if (alternativeOptions.length >= 7) break;
