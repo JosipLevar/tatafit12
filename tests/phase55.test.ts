@@ -215,6 +215,7 @@ describe('Phase 5.5A – Unos, uređivanje, brisanje i validacija događaja boli
       intensity: 4,
       onset: 'during_exercise',
       note: 'Blago zatezanje na dnu pokreta',
+      updatedAt: '2026-12-19T10:00:00.000Z',
     });
   });
 
@@ -1012,7 +1013,7 @@ describe('Phase 5.5E – Kompatibilnost, završetak treninga, sync i UI', () => 
         [SQUAT_EX.id]: {
           rpe: 7,
           explicitPainFreeConfirmed: true,
-          painEvents: [{ location: 'si_joint_pelvis', side: 'left', intensity: 3, onset: 'before_exercise' }],
+          painEvents: [{ location: 'si_joint_pelvis', side: 'left', intensity: 3, onset: 'before_exercise', updatedAt: '2026-12-19T10:05:00.000Z' }],
           updatedAt: '2026-12-19T10:05:00.000Z',
         },
       },
