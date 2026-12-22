@@ -7,28 +7,28 @@ import { fileURLToPath } from 'url';
 import {
   InMemoryRateLimitStore,
   ProgressivePinLockout,
-  RateLimitStore,
+  type RateLimitStore,
   SlidingWindowRateLimiter,
-} from './src/server/rateLimiter.js';
+} from './src/server/rateLimiter.ts';
 import {
   createFirebaseAdminIdTokenVerifier,
   DEFAULT_SESSION_TTL_SEC,
   extractBearerToken,
-  FirebaseIdTokenVerifier,
-  FirebaseRuntimeConfigStatus,
+  type FirebaseIdTokenVerifier,
+  type FirebaseRuntimeConfigStatus,
   hashPinAsync,
   isCallerAllowedByOwnerAllowlist,
   issueSignedSessionToken,
-  OwnerAllowlistConfig,
+  type OwnerAllowlistConfig,
   parseOwnerAllowlistFromEnv,
-  ServerProfileId,
+  type ServerProfileId,
   SessionRevocationStore,
   timingSafeStringEqual,
   validateFirebaseRuntimeConfig,
-  VerifiedFirebaseCaller,
+  type VerifiedFirebaseCaller,
   verifyPinHashAsync,
   verifySignedSessionToken,
-} from './src/server/auth.js';
+} from './src/server/auth.ts';
 
 dotenv.config();
 

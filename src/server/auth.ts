@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import { getApp, getApps, initializeApp, App as FirebaseAdminApp } from 'firebase-admin/app';
+import { getApp, getApps, initializeApp, type App as FirebaseAdminApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 
 export type ServerProfileId = 'joza';
