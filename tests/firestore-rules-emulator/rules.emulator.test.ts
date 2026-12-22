@@ -30,6 +30,7 @@ import {
   Query,
   query,
   QueryDocumentSnapshot,
+  runTransaction,
   QuerySnapshot,
   serverTimestamp,
   setDoc,
@@ -43,6 +44,7 @@ import {
   makeTodayFeedbackDocId,
   makeTodayPainEventDocId,
   makeTodaySetDocId,
+  sha256Hex128,
   makeWorkoutPainEventDocId,
   makeWorkoutPerformedExerciseDocId,
   makeWorkoutSetDocId,
@@ -274,6 +276,161 @@ describe('Phase 5.1.3 Emulator – Kanonizacija workoutId/sessionKey i dva treni
   });
 });
 
+describe('P1.8 TodayState deletion ledger security', () => {
+  it('creates owner-bound immutable deletion markers and rejects overwrite/delete', async () => {
+    await seedOwnerProfile();
+    const db = ownerDb();
+    const dateKey = DATE_KEY;
+    const deletionId = 'a'.repeat(32);
+    const deletionRef = doc(
+      db,
+      'users',
+      OWNER_UID,
+      'todayStateDeletions',
+      dateKey,
+      'items',
+      deletionId
+    );
+    const marker = {
+      ownerId: OWNER_UID,
+      dateKey,
+      deletionKey: 'set::legs_box_squat::1::2026-12-18T10:00:00.000Z',
+      deletedAt: '2026-12-18T10:00:00.000Z',
+      createdAt: serverTimestamp(),
+    };
+
+    await assertSucceeds(setDoc(deletionRef, marker));
+    await assertFails(updateDoc(deletionRef, { deletedAt: '2026-12-18T11:00:00.000Z' }));
+    await assertFails(deleteDoc(deletionRef));
+
+    await assertSucceeds(
+      getDocs(query(
+        collection(db, 'users', OWNER_UID, 'todayStateDeletions', dateKey, 'items'),
+        where('ownerId', '==', OWNER_UID),
+        where('dateKey', '==', dateKey)
+      ))
+    );
+
+    const wrongDateRef = doc(
+      db,
+      'users',
+      OWNER_UID,
+      'todayStateDeletions',
+      '2026-12-19',
+      'items',
+      'b'.repeat(32)
+    );
+    await assertFails(setDoc(wrongDateRef, marker));
+  });
+});
+
+describe('P1.8 TodayState deletion guard heads security', () => {
+  it('allows owner-only monotonic deletion heads and rejects stale or cross-owner updates', async () => {
+    await seedOwnerProfile();
+    const db = ownerDb();
+    const deletionKey = 'set::legs_box_squat::1';
+    const headId = sha256Hex128(`${DATE_KEY}|${deletionKey}`);
+    const headRef = doc(
+      db, 'users', OWNER_UID, 'todayStateDeletionHeads', DATE_KEY, 'items', headId
+    );
+
+    await assertSucceeds(setDoc(headRef, {
+      ownerId: OWNER_UID,
+      dateKey: DATE_KEY,
+      deletionKey,
+      deletedAt: '2026-12-18T10:00:00.000Z',
+      updatedAt: serverTimestamp(),
+    }));
+    await assertSucceeds(updateDoc(headRef, {
+      deletedAt: '2026-12-18T11:00:00.000Z',
+      updatedAt: serverTimestamp(),
+    }));
+    await assertFails(updateDoc(headRef, {
+      deletedAt: '2026-12-18T09:00:00.000Z',
+      updatedAt: serverTimestamp(),
+    }));
+    await assertFails(setDoc(
+      doc(otherUserDb(), 'users', OWNER_UID, 'todayStateDeletionHeads', DATE_KEY, 'items', headId),
+      {
+        ownerId: OWNER_UID,
+        dateKey: DATE_KEY,
+        deletionKey,
+        deletedAt: '2026-12-18T12:00:00.000Z',
+        updatedAt: serverTimestamp(),
+      }
+    ));
+    await assertFails(deleteDoc(headRef));
+  });
+
+  it('retries a child upsert transaction when a deletion head is created concurrently', async () => {
+    await seedOwnerProfile();
+    const db = ownerDb();
+    const deletionKey = 'set::legs_box_squat::1';
+    const headId = sha256Hex128(`${DATE_KEY}|${deletionKey}`);
+    const headRef = doc(
+      db, 'users', OWNER_UID, 'todayStateDeletionHeads', DATE_KEY, 'items', headId
+    );
+    const setRef = doc(
+      db, 'users', OWNER_UID, 'todaySets',
+      makeTodaySetDocId(DATE_KEY, 'workout_morning_a', 'legs_box_squat', 1)
+    );
+
+    let signalRead!: () => void;
+    let releaseFirstAttempt!: () => void;
+    const readObserved = new Promise<void>(resolve => { signalRead = resolve; });
+    const firstAttemptGate = new Promise<void>(resolve => { releaseFirstAttempt = resolve; });
+    let attempts = 0;
+
+    const staleWrite = runTransaction(db, async transaction => {
+      const [headSnapshot, setSnapshot] = await Promise.all([
+        transaction.get(headRef),
+        transaction.get(setRef),
+      ]);
+      attempts += 1;
+      if (attempts === 1) {
+        signalRead();
+        await firstAttemptGate;
+      }
+
+      const deletedAt = headSnapshot.exists()
+        ? Date.parse(String(headSnapshot.data().deletedAt || ''))
+        : 0;
+      const staleMutationAt = Date.parse('2026-12-18T14:00:00.000Z');
+      if (deletedAt >= staleMutationAt) return;
+      if (setSnapshot.exists()) return;
+
+      transaction.set(setRef, {
+        ownerId: OWNER_UID,
+        dateKey: DATE_KEY,
+        workoutId: 'workout_morning_a',
+        sessionKey: 'workout_morning_a',
+        exerciseId: 'legs_box_squat',
+        setNumber: 1,
+        status: 'completed',
+        reps: 8,
+        recordUpdatedAt: '2026-12-18T14:00:00.000Z',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+
+    await readObserved;
+    await assertSucceeds(setDoc(headRef, {
+      ownerId: OWNER_UID,
+      dateKey: DATE_KEY,
+      deletionKey,
+      deletedAt: '2026-12-18T15:00:00.000Z',
+      updatedAt: serverTimestamp(),
+    }));
+    releaseFirstAttempt();
+    await assertSucceeds(staleWrite);
+
+    assert.ok(attempts >= 2, 'Firestore must retry after the deletion head changes');
+    const staleSet = await getDoc(setRef);
+    assert.equal(staleSet.exists(), false);
+  });
+});
+
 describe('Phase 5.1.3 Emulator – allow list, sigurnost upita, negativni payloadi i nepromjenjivost', () => {
   it('allow list zahtijeva verificiranog vlasnika s ownerId filterom; odbija bez filtera, drugog korisnika i neverificirani email', async () => {
     await seedOwnerProfile();
@@ -326,6 +483,140 @@ describe('Phase 5.1.3 Emulator – allow list, sigurnost upita, negativni payloa
         )
       )
     );
+  });
+
+  it('allows recordUpdatedAt mutations for normalized TodayState sets and pain events', async () => {
+    await seedOwnerProfile();
+    const db = ownerDb();
+    const setRef = doc(
+      db,
+      'users',
+      OWNER_UID,
+      'todaySets',
+      makeTodaySetDocId(DATE_KEY, 'workout_morning_a', 'legs_box_squat', 1)
+    );
+    const painRef = doc(
+      db,
+      'users',
+      OWNER_UID,
+      'todayPainEvents',
+      makeTodayPainEventDocId(DATE_KEY, 'workout_morning_a', 'legs_box_squat', 0)
+    );
+
+    await assertSucceeds(setDoc(setRef, {
+      ownerId: OWNER_UID,
+      dateKey: DATE_KEY,
+      workoutId: 'workout_morning_a',
+      sessionKey: 'workout_morning_a',
+      exerciseId: 'legs_box_squat',
+      setNumber: 1,
+      status: 'completed',
+      reps: 10,
+      recordUpdatedAt: '2026-12-21T10:00:00.000Z',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }));
+    await assertSucceeds(updateDoc(setRef, {
+      reps: 12,
+      recordUpdatedAt: '2026-12-21T10:05:00.000Z',
+      updatedAt: serverTimestamp(),
+    }));
+
+    await assertSucceeds(setDoc(painRef, {
+      ownerId: OWNER_UID,
+      dateKey: DATE_KEY,
+      workoutId: 'workout_morning_a',
+      sessionKey: 'workout_morning_a',
+      exerciseId: 'legs_box_squat',
+      eventIndex: 0,
+      location: 'knee',
+      side: 'left',
+      intensity: 3,
+      onset: 'during_exercise',
+      recordUpdatedAt: '2026-12-21T10:00:00.000Z',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }));
+    await assertSucceeds(updateDoc(painRef, {
+      intensity: 4,
+      recordUpdatedAt: '2026-12-21T10:05:00.000Z',
+      updatedAt: serverTimestamp(),
+    }));
+  });
+
+  it('supports transactional stale-write rejection and deletion-version guards', async () => {
+    await seedOwnerProfile();
+    const db = ownerDb();
+    const setRef = doc(
+      db,
+      'users',
+      OWNER_UID,
+      'todaySets',
+      makeTodaySetDocId(DATE_KEY, 'workout_morning_a', 'legs_box_squat', 1)
+    );
+    const base = {
+      ownerId: OWNER_UID,
+      dateKey: DATE_KEY,
+      workoutId: 'workout_morning_a',
+      sessionKey: 'workout_morning_a',
+      exerciseId: 'legs_box_squat',
+      setNumber: 1,
+      status: 'completed',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    await assertSucceeds(setDoc(setRef, {
+      ...base,
+      reps: 12,
+      recordUpdatedAt: '2026-12-21T16:00:00.000Z',
+    }));
+
+    await assertSucceeds(runTransaction(db, async transaction => {
+      const current = await transaction.get(setRef);
+      const currentVersion = Date.parse(String(current.data()?.recordUpdatedAt || ''));
+      const staleVersion = Date.parse('2026-12-21T14:00:00.000Z');
+      if (staleVersion > currentVersion) {
+        transaction.set(setRef, {
+          ...base,
+          reps: 8,
+          recordUpdatedAt: '2026-12-21T14:00:00.000Z',
+        });
+      }
+    }));
+    const afterStaleWrite = await getDoc(setRef);
+    assert.equal(afterStaleWrite.data()?.reps, 12);
+
+    await assertSucceeds(runTransaction(db, async transaction => {
+      const current = await transaction.get(setRef);
+      const currentVersion = Date.parse(String(current.data()?.recordUpdatedAt || ''));
+      const deletedAt = Date.parse('2026-12-21T15:00:00.000Z');
+      if (currentVersion <= deletedAt) transaction.delete(setRef);
+    }));
+    const afterNewerRecordDeleteAttempt = await getDoc(setRef);
+    assert.equal(afterNewerRecordDeleteAttempt.exists(), true);
+
+    const staleSetRef = doc(
+      db,
+      'users',
+      OWNER_UID,
+      'todaySets',
+      makeTodaySetDocId(DATE_KEY, 'workout_morning_a', 'legs_box_squat', 2)
+    );
+    await assertSucceeds(setDoc(staleSetRef, {
+      ...base,
+      setNumber: 2,
+      reps: 8,
+      recordUpdatedAt: '2026-12-21T14:00:00.000Z',
+    }));
+    await assertSucceeds(runTransaction(db, async transaction => {
+      const current = await transaction.get(staleSetRef);
+      const currentVersion = Date.parse(String(current.data()?.recordUpdatedAt || ''));
+      const deletedAt = Date.parse('2026-12-21T15:00:00.000Z');
+      if (currentVersion <= deletedAt) transaction.delete(staleSetRef);
+    }));
+    const afterStaleRecordDelete = await getDoc(staleSetRef);
+    assert.equal(afterStaleRecordDelete.exists(), false);
   });
 
   it('odbija neispravne enumove, raspone, ghost polja, neispravan docId format i izmjenu nepromjenjivih ključeva', async () => {

@@ -246,6 +246,13 @@ export interface WorkoutMetrics {
   soreAreas?: string[];             // npr. ['Stopala/Ahilova', 'Desni kuk']
 }
 
+export type ExerciseExecutionStatus = 'completed' | 'skipped' | 'unconfirmed';
+
+export interface ExerciseStatusVersion {
+  status: ExerciseExecutionStatus;
+  updatedAt: string;
+}
+
 export type PerformedExerciseStatus = 'completed' | 'skipped' | 'replaced' | 'unconfirmed';
 
 export type WorkoutLoggingCompleteness =
@@ -296,8 +303,10 @@ export interface PerformedSetRecord {
   rir?: number;
   /** Explicitly entered load for this set; NEVER prefilled. */
   load?: PerformedSetLoad;
-  /** Optional ISO timestamp when this set was logged/updated. */
+  /** Optional ISO timestamp when this set was completed. */
   completedAt?: string;
+  /** Per-set mutation version used to resolve cross-device edits/deletions. */
+  updatedAt?: string;
 }
 
 export type BodyLocationId =
@@ -331,6 +340,8 @@ export interface ExercisePainEvent {
   setNumber?: number;
   /** Optional brief note (max 200 chars). */
   note?: string;
+  /** Per-event mutation version used to resolve cross-device deletion/recreation. */
+  updatedAt?: string;
 }
 
 export type PainRatingSource = 'explicit_legacy' | 'projected_from_pain_events';

@@ -399,6 +399,7 @@ service cloud.firestore {
           'rir',
           'load',
           'completedAt',
+          'recordUpdatedAt',
           'createdAt',
           'updatedAt'
         ])
@@ -409,7 +410,8 @@ service cloud.firestore {
         && isValidExerciseKey(data.exerciseId)
         && isValidSetMetricFields(data)
         && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
+        && data.updatedAt is timestamp
+        && (!('recordUpdatedAt' in data) || (data.recordUpdatedAt is string && data.recordUpdatedAt.matches('^.{10,40}$')));
     }
 
     function isValidTodayFeedbackDoc(data) {
@@ -478,6 +480,7 @@ service cloud.firestore {
           'onset',
           'setNumber',
           'note',
+          'recordUpdatedAt',
           'createdAt',
           'updatedAt'
         ])
@@ -488,7 +491,8 @@ service cloud.firestore {
         && isValidExerciseKey(data.exerciseId)
         && isValidPainEventFields(data)
         && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
+        && data.updatedAt is timestamp
+        && (!('recordUpdatedAt' in data) || (data.recordUpdatedAt is string && data.recordUpdatedAt.matches('^.{10,40}$')));
     }
 
     // =========================================================================
@@ -652,6 +656,21 @@ service cloud.firestore {
     // Inline `exerciseSets` and `exerciseFeedback` are forbidden on create and
     // forbidden from being added or mutated on update (legacy read-only until stripped).
     // =========================================================================
+    function isValidTodayStateDeletionDoc(data, dateKey, deletionId) {
+      return data.keys().hasAll(['ownerId', 'dateKey', 'deletionKey', 'deletedAt', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'dateKey', 'deletionKey', 'deletedAt', 'createdAt'])
+        && data.ownerId == request.auth.uid
+        && data.dateKey == dateKey
+        && isValidDateKey(data.dateKey)
+        && data.deletionKey is string
+        && data.deletionKey.size() >= 1
+        && data.deletionKey.size() <= 512
+        && data.deletedAt is string
+        && data.deletedAt.matches('^.{10,40}$')
+        && data.createdAt == request.time
+        && deletionId.matches('^[0-9a-f]{32}$');
+    }
+
     function isValidTodayState(ts) {
       return ts.keys().hasOnly([
           'dateKey',
@@ -666,7 +685,12 @@ service cloud.firestore {
           'customWorkoutSwap',
           'customAiWorkout',
           'warmupCompleted',
-          'updatedAt'
+          'updatedAt',
+          'exerciseStatusVersions',
+          'deletionLedger',
+          'deletedExerciseSets',
+          'deletedExerciseFeedback',
+          'deletedPainEvents'
         ])
         && ts.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
         && (!('workoutId' in ts) || ts.workoutId == null || isValidCanonicalWorkoutId(ts.workoutId))
@@ -676,6 +700,11 @@ service cloud.firestore {
         && ts.get('exerciseReplacements', {}).keys().size() <= 30
         && ts.get('exerciseSets', {}).keys().size() <= 60
         && ts.get('exerciseFeedback', {}).keys().size() <= 60
+        && (!('exerciseStatusVersions' in ts) || (ts.exerciseStatusVersions is map && ts.exerciseStatusVersions.keys().size() <= 60))
+        && (!('deletionLedger' in ts) || (ts.deletionLedger is map && ts.deletionLedger.keys().size() <= 1000))
+        && (!('deletedExerciseSets' in ts) || (ts.deletedExerciseSets is map && ts.deletedExerciseSets.keys().size() <= 60))
+        && (!('deletedExerciseFeedback' in ts) || (ts.deletedExerciseFeedback is map && ts.deletedExerciseFeedback.keys().size() <= 60))
+        && (!('deletedPainEvents' in ts) || (ts.deletedPainEvents is map && ts.deletedPainEvents.keys().size() <= 60))
         && (!('sessionStartedAt' in ts) || ts.sessionStartedAt == null || ts.sessionStartedAt.matches('^.{10,40}$'))
         && (!('customWorkoutSwap' in ts) || ts.customWorkoutSwap == null || ts.customWorkoutSwap.matches('^.{0,40}$'))
         && (!('customAiWorkout' in ts) || ts.customAiWorkout == null || ts.customAiWorkout.keys().size() <= 20)
@@ -916,6 +945,7 @@ service cloud.firestore {
             'rir',
             'load',
             'completedAt',
+            'recordUpdatedAt',
             'updatedAt'
           ])
           && hasValidParentProfile(userId);
@@ -1016,6 +1046,7 @@ service cloud.firestore {
             'onset',
             'setNumber',
             'note',
+            'recordUpdatedAt',
             'updatedAt'
           ])
           && hasValidParentProfile(userId);
@@ -1074,6 +1105,90 @@ service cloud.firestore {
 
         // Deletions are permanent; only account-level lifecycle tooling may remove them.
         allow update, delete: if false;
+      }
+
+      // =======================================================================
+      // Subcollection: /users/{userId}/todayStateDeletions/{dateKey}/items/{deletionId}
+      // Immutable per-element deletion markers for active TodayState.
+      // =======================================================================
+      match /todayStateDeletions/{dateKey}/items/{deletionId} {
+        allow get: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidDateKey(dateKey)
+          && deletionId.matches('^[0-9a-f]{32}$')
+          && resource.data.ownerId == request.auth.uid
+          && resource.data.dateKey == dateKey
+          && hasValidParentProfile(userId);
+
+        allow list: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidDateKey(dateKey)
+          && resource.data.ownerId == request.auth.uid
+          && resource.data.dateKey == dateKey
+          && hasValidParentProfile(userId);
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidTodayStateDeletionDoc(request.resource.data, dateKey, deletionId)
+          && hasValidParentProfile(userId);
+
+        allow update, delete: if false;
+      }
+
+      // =======================================================================
+      // Monotonic per-key deletion heads. Immutable history remains in todayStateDeletions;
+      // these compact heads are transaction-read guards for child upserts.
+      // =======================================================================
+      match /todayStateDeletionHeads/{dateKey}/items/{headId} {
+        allow get: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidDateKey(dateKey)
+          && headId.matches('^[0-9a-f]{32}$')
+          && (
+            !exists(/databases/$(database)/documents/users/$(userId)/todayStateDeletionHeads/$(dateKey)/items/$(headId))
+            || (
+              resource.data.ownerId == request.auth.uid
+              && resource.data.dateKey == dateKey
+            )
+          )
+          && hasValidParentProfile(userId);
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidDateKey(dateKey)
+          && headId.matches('^[0-9a-f]{32}$')
+          && request.resource.data.keys().hasOnly([
+            'ownerId', 'dateKey', 'deletionKey', 'deletedAt', 'updatedAt'
+          ])
+          && request.resource.data.ownerId == userId
+          && request.resource.data.dateKey == dateKey
+          && request.resource.data.deletionKey is string
+          && request.resource.data.deletionKey.size() >= 1
+          && request.resource.data.deletionKey.size() <= 512
+          && request.resource.data.deletedAt is string
+          && request.resource.data.deletedAt.matches('^.{10,40}$')
+          && request.resource.data.updatedAt == request.time
+          && hasValidParentProfile(userId);
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidDateKey(dateKey)
+          && headId.matches('^[0-9a-f]{32}$')
+          && request.resource.data.keys().hasOnly([
+            'ownerId', 'dateKey', 'deletionKey', 'deletedAt', 'updatedAt'
+          ])
+          && request.resource.data.ownerId == resource.data.ownerId
+          && request.resource.data.ownerId == userId
+          && request.resource.data.dateKey == resource.data.dateKey
+          && request.resource.data.dateKey == dateKey
+          && request.resource.data.deletionKey == resource.data.deletionKey
+          && request.resource.data.deletedAt is string
+          && request.resource.data.deletedAt.matches('^.{10,40}$')
+          && request.resource.data.deletedAt >= resource.data.deletedAt
+          && request.resource.data.updatedAt == request.time
+          && hasValidParentProfile(userId);
+
+        allow delete, list: if false;
       }
 
       // =======================================================================

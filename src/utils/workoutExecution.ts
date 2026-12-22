@@ -2,6 +2,7 @@ import {
   DailyWorkout,
   ExerciseItem,
   ExercisePainEvent,
+  ExerciseStatusVersion,
   LateralityMode,
   PerformedSetRecord,
   TataWorkoutMode,
@@ -644,6 +645,52 @@ export function summarizeResolvedWorkoutExecution(
 export interface ExerciseStatusSelection {
   completedExerciseIds: string[];
   skippedExerciseIds: string[];
+  exerciseStatusVersions?: Record<string, ExerciseStatusVersion>;
+  deletionLedger?: Record<string, string>;
+}
+
+export function createExerciseStatusDeletionLedger(
+  previousLedger: Record<string, string> = {},
+  previousCompleted: readonly string[],
+  previousSkipped: readonly string[],
+  nextCompleted: readonly string[],
+  nextSkipped: readonly string[],
+  nowIso = new Date().toISOString()
+): Record<string, string> {
+  const next = new Set([...nextCompleted, ...nextSkipped]);
+  const result = { ...previousLedger };
+  for (const id of new Set([...previousCompleted, ...previousSkipped])) {
+    if (!next.has(id)) result[`status::${id}::${nowIso}`] = nowIso;
+  }
+  return result;
+}
+
+export function createExerciseStatusVersions(
+  completedExerciseIds: readonly string[],
+  skippedExerciseIds: readonly string[],
+  nowIso = new Date().toISOString(),
+  previous: Record<string, ExerciseStatusVersion> = {}
+): Record<string, ExerciseStatusVersion> {
+  const completed = new Set(completedExerciseIds);
+  const skipped = new Set(skippedExerciseIds);
+  const result: Record<string, ExerciseStatusVersion> = { ...previous };
+  for (const id of new Set([
+    ...Object.keys(previous),
+    ...completedExerciseIds,
+    ...skippedExerciseIds,
+  ])) {
+    const status = completed.has(id)
+      ? 'completed'
+      : skipped.has(id)
+        ? 'skipped'
+        : 'unconfirmed';
+    const existing = previous[id];
+    result[id] =
+      existing?.status === status
+        ? existing
+        : { status, updatedAt: nowIso };
+  }
+  return result;
 }
 
 /**
@@ -653,22 +700,32 @@ export interface ExerciseStatusSelection {
  */
 export function toggleExerciseCompletedStatus(
   current: ExerciseStatusSelection,
-  exerciseId: string
+  exerciseId: string,
+  nowIso = new Date().toISOString()
 ): ExerciseStatusSelection {
   const prevCompleted = Array.from(new Set(current.completedExerciseIds || []));
   const prevSkipped = Array.from(new Set(current.skippedExerciseIds || []));
   const isCompleted = prevCompleted.includes(exerciseId);
-
-  if (isCompleted) {
-    return {
-      completedExerciseIds: prevCompleted.filter(id => id !== exerciseId),
-      skippedExerciseIds: prevSkipped.filter(id => id !== exerciseId),
-    };
-  }
+  const completedExerciseIds = isCompleted
+    ? prevCompleted.filter(id => id !== exerciseId)
+    : [...prevCompleted, exerciseId];
+  const skippedExerciseIds = prevSkipped.filter(id => id !== exerciseId);
 
   return {
-    completedExerciseIds: [...prevCompleted, exerciseId],
-    skippedExerciseIds: prevSkipped.filter(id => id !== exerciseId),
+    completedExerciseIds,
+    skippedExerciseIds,
+    exerciseStatusVersions: {
+      ...(current.exerciseStatusVersions || {}),
+      [exerciseId]: { status: isCompleted ? 'unconfirmed' : 'completed', updatedAt: nowIso },
+    },
+    deletionLedger: createExerciseStatusDeletionLedger(
+      current.deletionLedger,
+      prevCompleted,
+      prevSkipped,
+      completedExerciseIds,
+      skippedExerciseIds,
+      nowIso
+    ),
   };
 }
 
@@ -679,22 +736,33 @@ export function toggleExerciseCompletedStatus(
  */
 export function toggleExerciseSkippedStatus(
   current: ExerciseStatusSelection,
-  exerciseId: string
+  exerciseId: string,
+  nowIso = new Date().toISOString()
 ): ExerciseStatusSelection {
   const prevCompleted = Array.from(new Set(current.completedExerciseIds || []));
   const prevSkipped = Array.from(new Set(current.skippedExerciseIds || []));
   const isSkipped = prevSkipped.includes(exerciseId);
 
-  if (isSkipped) {
-    return {
-      completedExerciseIds: prevCompleted.filter(id => id !== exerciseId),
-      skippedExerciseIds: prevSkipped.filter(id => id !== exerciseId),
-    };
-  }
+  const completedExerciseIds = prevCompleted.filter(id => id !== exerciseId);
+  const skippedExerciseIds = isSkipped
+    ? prevSkipped.filter(id => id !== exerciseId)
+    : [...prevSkipped, exerciseId];
 
   return {
-    completedExerciseIds: prevCompleted.filter(id => id !== exerciseId),
-    skippedExerciseIds: [...prevSkipped, exerciseId],
+    completedExerciseIds,
+    skippedExerciseIds,
+    exerciseStatusVersions: {
+      ...(current.exerciseStatusVersions || {}),
+      [exerciseId]: { status: isSkipped ? 'unconfirmed' : 'skipped', updatedAt: nowIso },
+    },
+    deletionLedger: createExerciseStatusDeletionLedger(
+      current.deletionLedger,
+      prevCompleted,
+      prevSkipped,
+      completedExerciseIds,
+      skippedExerciseIds,
+      nowIso
+    ),
   };
 }
 
@@ -706,7 +774,8 @@ export function toggleExerciseSkippedStatus(
 export function setSectionCompletedStatus(
   current: ExerciseStatusSelection,
   exerciseIds: readonly string[],
-  targetCompleted: boolean
+  targetCompleted: boolean,
+  nowIso = new Date().toISOString()
 ): ExerciseStatusSelection {
   const targetSet = new Set(exerciseIds);
   const prevCompleted = Array.from(new Set(current.completedExerciseIds || []));
@@ -719,15 +788,34 @@ export function setSectionCompletedStatus(
         nextCompleted.push(id);
       }
     }
+    const nextSkipped = prevSkipped.filter(id => !targetSet.has(id));
+    const versions = { ...(current.exerciseStatusVersions || {}) };
+    for (const id of exerciseIds) versions[id] = { status: 'completed', updatedAt: nowIso };
     return {
       completedExerciseIds: nextCompleted,
-      skippedExerciseIds: prevSkipped.filter(id => !targetSet.has(id)),
+      skippedExerciseIds: nextSkipped,
+      exerciseStatusVersions: versions,
+      deletionLedger: createExerciseStatusDeletionLedger(
+        current.deletionLedger, prevCompleted, prevSkipped, nextCompleted, nextSkipped, nowIso
+      ),
     };
   }
 
+  const versions = { ...(current.exerciseStatusVersions || {}) };
+  for (const id of exerciseIds) {
+    versions[id] = {
+      status: prevSkipped.includes(id) ? 'skipped' : 'unconfirmed',
+      updatedAt: nowIso,
+    };
+  }
+  const nextCompleted = prevCompleted.filter(id => !targetSet.has(id));
   return {
-    completedExerciseIds: prevCompleted.filter(id => !targetSet.has(id)),
+    completedExerciseIds: nextCompleted,
     skippedExerciseIds: prevSkipped,
+    exerciseStatusVersions: versions,
+    deletionLedger: createExerciseStatusDeletionLedger(
+      current.deletionLedger, prevCompleted, prevSkipped, nextCompleted, prevSkipped, nowIso
+    ),
   };
 }
 

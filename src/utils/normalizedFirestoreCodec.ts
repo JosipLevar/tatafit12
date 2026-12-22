@@ -340,6 +340,7 @@ export interface TodaySetDocData {
   rir?: number;
   load?: PerformedSetLoad;
   completedAt?: string;
+  recordUpdatedAt?: string;
 }
 
 export interface TodayExerciseFeedbackDocData {
@@ -368,6 +369,7 @@ export interface TodayPainEventDocData {
   onset: PainOnset;
   setNumber?: number;
   note?: string;
+  recordUpdatedAt?: string;
 }
 
 export interface NormalizedTodayStateBundle {
@@ -499,6 +501,7 @@ export function buildNormalizedTodayStateBundle(
         ...(s.rir !== undefined ? { rir: s.rir } : {}),
         ...(s.load !== undefined ? { load: s.load } : {}),
         ...(s.completedAt !== undefined ? { completedAt: s.completedAt } : {}),
+        ...(s.updatedAt ? { recordUpdatedAt: s.updatedAt } : {}),
       };
       sets.push({ docId, data });
     }
@@ -551,6 +554,7 @@ export function buildNormalizedTodayStateBundle(
           onset: ev.onset,
           ...(ev.setNumber !== undefined ? { setNumber: ev.setNumber } : {}),
           ...(ev.note !== undefined ? { note: ev.note } : {}),
+          ...(ev.updatedAt ? { recordUpdatedAt: ev.updatedAt } : {}),
         };
         painEvents.push({ docId: painDocId, data: painData });
       }
@@ -581,7 +585,13 @@ export function reassembleTodayStateFromSubcollections(
   for (const raw of subcollections.sets) {
     const exerciseId = typeof raw.exerciseId === 'string' ? raw.exerciseId.trim() : '';
     if (!exerciseId) continue;
-    const clean = sanitizePerformedSetRecord(raw);
+    const updatedMs = extractComparableTimestampMs(raw.recordUpdatedAt);
+    const clean = sanitizePerformedSetRecord({
+      ...raw,
+      // Server-managed timestamps are not record mutation versions. Explicitly clear any
+      // legacy string updatedAt when no recordUpdatedAt exists.
+      updatedAt: updatedMs !== null ? new Date(updatedMs).toISOString() : undefined,
+    });
     if (!clean) continue;
     const list = normalizedSetsByEx.get(exerciseId) || [];
     list.push(clean);
@@ -641,7 +651,14 @@ export function reassembleTodayStateFromSubcollections(
   for (const raw of subcollections.painEvents) {
     const exerciseId = typeof raw.exerciseId === 'string' ? raw.exerciseId.trim() : '';
     if (!exerciseId) continue;
-    const cleanEv = sanitizeExercisePainEvent(raw);
+    // Server-managed createdAt/updatedAt are not mutation versions: a stale offline write
+    // must not appear newer than an immutable deletion marker merely because it re-uploaded.
+    const updatedMs = extractComparableTimestampMs(raw.recordUpdatedAt);
+    const cleanEv = sanitizeExercisePainEvent({
+      ...raw,
+      // Never promote server write timestamps to record mutation versions.
+      updatedAt: updatedMs !== null ? new Date(updatedMs).toISOString() : undefined,
+    });
     if (!cleanEv) continue;
     const eventIndex =
       typeof raw.eventIndex === 'number' && Number.isInteger(raw.eventIndex) ? raw.eventIndex : 0;
@@ -842,7 +859,10 @@ export function reassembleWorkoutLogFromSubcollections(
     const orderIndex =
       typeof raw.orderIndex === 'number' && Number.isInteger(raw.orderIndex) ? raw.orderIndex : -1;
     if (orderIndex < 0) continue;
-    const cleanSet = sanitizePerformedSetRecord(raw);
+    const cleanSet = sanitizePerformedSetRecord({
+      ...raw,
+      ...(typeof raw.recordUpdatedAt === 'string' ? { updatedAt: raw.recordUpdatedAt } : {}),
+    });
     if (!cleanSet) continue;
     const arr = setsByOrder.get(orderIndex) || [];
     arr.push(cleanSet);
@@ -854,7 +874,10 @@ export function reassembleWorkoutLogFromSubcollections(
     const orderIndex =
       typeof raw.orderIndex === 'number' && Number.isInteger(raw.orderIndex) ? raw.orderIndex : -1;
     if (orderIndex < 0) continue;
-    const cleanEv = sanitizeExercisePainEvent(raw);
+    const cleanEv = sanitizeExercisePainEvent({
+      ...raw,
+      ...(typeof raw.recordUpdatedAt === 'string' ? { updatedAt: raw.recordUpdatedAt } : {}),
+    });
     if (!cleanEv) continue;
     const eventIndex =
       typeof raw.eventIndex === 'number' && Number.isInteger(raw.eventIndex) ? raw.eventIndex : 0;

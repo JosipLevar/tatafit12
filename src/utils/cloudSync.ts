@@ -11,6 +11,7 @@ import {
   orderBy,
   query,
   QueryDocumentSnapshot,
+  runTransaction,
   serverTimestamp,
   setDoc,
   startAfter,
@@ -349,6 +350,56 @@ export function sanitizeProgressionForFirestore(
  * - Strictly omits `exerciseSets` and `exerciseFeedback` (persisted in normalized subcollections
  *   `todaySets`, `todayExerciseFeedback`, `todayPainEvents`)
  */
+function sanitizeIsoVersionMap(raw: unknown, maxEntries = 60, maxKeyLength = 120): Record<string, string> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const result: Record<string, string> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>).slice(0, maxEntries)) {
+    if (
+      key.length > maxKeyLength ||
+      typeof value !== 'string' ||
+      value.length < 10 ||
+      value.length > 40 ||
+      !Number.isFinite(Date.parse(value))
+    ) continue;
+    result[key] = value;
+  }
+  return result;
+}
+
+function sanitizeNestedIsoVersionMap(
+  raw: unknown,
+  maxOuter = 60,
+  maxInner = 30
+): Record<string, Record<string, string>> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const result: Record<string, Record<string, string>> = {};
+  for (const [outerKey, nested] of Object.entries(raw as Record<string, unknown>).slice(0, maxOuter)) {
+    const clean = sanitizeIsoVersionMap(nested, maxInner);
+    if (outerKey.length <= 120 && Object.keys(clean).length > 0) result[outerKey] = clean;
+  }
+  return result;
+}
+
+function sanitizeExerciseStatusVersionMap(
+  raw: unknown
+): Record<string, { status: 'completed' | 'skipped' | 'unconfirmed'; updatedAt: string }> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const result: Record<string, { status: 'completed' | 'skipped' | 'unconfirmed'; updatedAt: string }> = {};
+  for (const [exerciseId, value] of Object.entries(raw as Record<string, unknown>).slice(0, 60)) {
+    if (!value || typeof value !== 'object' || Array.isArray(value) || exerciseId.length > 120) continue;
+    const entry = value as Record<string, unknown>;
+    if (
+      (entry.status !== 'completed' && entry.status !== 'skipped' && entry.status !== 'unconfirmed') ||
+      typeof entry.updatedAt !== 'string' ||
+      entry.updatedAt.length < 10 ||
+      entry.updatedAt.length > 40 ||
+      !Number.isFinite(Date.parse(entry.updatedAt))
+    ) continue;
+    result[exerciseId] = { status: entry.status, updatedAt: entry.updatedAt };
+  }
+  return result;
+}
+
 export function sanitizeTodayStateForFirestore(ts: TodayState): Record<string, unknown> {
   const dateKey = /^\d{4}-\d{2}-\d{2}$/.test(ts.dateKey) ? ts.dateKey : getZagrebDateString();
   const workoutId = normalizeWorkoutId(ts.workoutId);
@@ -422,6 +473,21 @@ export function sanitizeTodayStateForFirestore(ts: TodayState): Record<string, u
         ts.updatedAt.length <= 40 &&
         Number.isFinite(Date.parse(ts.updatedAt))
       ? { updatedAt: ts.updatedAt }
+      : {}),
+    ...(Object.keys(sanitizeExerciseStatusVersionMap(ts.exerciseStatusVersions)).length > 0
+      ? { exerciseStatusVersions: sanitizeExerciseStatusVersionMap(ts.exerciseStatusVersions) }
+      : {}),
+    ...(Object.keys(sanitizeIsoVersionMap(ts.deletionLedger, 1000, 512)).length > 0
+      ? { deletionLedger: sanitizeIsoVersionMap(ts.deletionLedger, 1000, 512) }
+      : {}),
+    ...(Object.keys(sanitizeNestedIsoVersionMap(ts.deletedExerciseSets)).length > 0
+      ? { deletedExerciseSets: sanitizeNestedIsoVersionMap(ts.deletedExerciseSets) }
+      : {}),
+    ...(Object.keys(sanitizeIsoVersionMap(ts.deletedExerciseFeedback)).length > 0
+      ? { deletedExerciseFeedback: sanitizeIsoVersionMap(ts.deletedExerciseFeedback) }
+      : {}),
+    ...(Object.keys(sanitizeNestedIsoVersionMap(ts.deletedPainEvents, 60, 20)).length > 0
+      ? { deletedPainEvents: sanitizeNestedIsoVersionMap(ts.deletedPainEvents, 60, 20) }
       : {}),
   };
 }
@@ -1003,6 +1069,166 @@ export function mergeCloudAndLocalData(
 // Cloud Persistence Operations (Architecture 3B)
 // ============================================================================
 
+function shouldWriteTodayStateRecord(
+  incoming: Record<string, unknown>,
+  existing: Record<string, unknown> | undefined,
+  versionField: 'recordUpdatedAt' | 'feedbackUpdatedAt'
+): boolean {
+  if (!existing) return true;
+  const incomingMs = extractComparableTimestampMs(incoming[versionField]);
+  const existingMs = extractComparableTimestampMs(existing[versionField]);
+
+  // A stale or legacy unversioned write must never replace a record that already has
+  // a mutation version. If neither side has one, preserve the existing cloud record.
+  if (existingMs !== null && (incomingMs === null || incomingMs <= existingMs)) return false;
+  if (existingMs === null && incomingMs === null) return false;
+  return true;
+}
+
+type TodayStateVersionField = 'recordUpdatedAt' | 'feedbackUpdatedAt';
+
+interface TodayStateVersionedUpsertOp {
+  ref: ReturnType<typeof doc>;
+  payload: Record<string, unknown>;
+  versionField: TodayStateVersionField;
+  allowReplaceIfDeleted?: (existing: Record<string, unknown>) => boolean;
+}
+
+function todayStateDeletionGuardKeys(payload: Record<string, unknown>): string[] {
+  const exerciseId = typeof payload.exerciseId === 'string' ? payload.exerciseId : '';
+  if (!exerciseId) return ['reset'];
+  if (typeof payload.feedbackUpdatedAt === 'string') {
+    return ['reset', `feedback::${exerciseId}`];
+  }
+  if (typeof payload.location === 'string' && typeof payload.intensity === 'number') {
+    return ['reset', `pain::${exerciseId}::${todayPainEventDeletionKey(payload)}`];
+  }
+  if (typeof payload.setNumber === 'number') {
+    return ['reset', `set::${exerciseId}::${payload.setNumber}`];
+  }
+  return ['reset', `feedback::${exerciseId}`];
+}
+
+/** Pure guard shared by the transaction and deterministic unit tests. */
+export function isTodayStateUpsertBlockedByDeletionLedger(
+  payload: Record<string, unknown>,
+  ledger: Record<string, string>
+): boolean {
+  const versionField = typeof payload.feedbackUpdatedAt === 'string'
+    ? 'feedbackUpdatedAt'
+    : 'recordUpdatedAt';
+  const incomingVersion = extractComparableTimestampMs(payload[versionField]) ?? 0;
+  if (incomingVersion <= 0) return false;
+  return todayStateDeletionGuardKeys(payload).some(key => {
+    const deletedMs = extractComparableTimestampMs(ledger[key]) ?? 0;
+    return deletedMs > 0 && deletedMs >= incomingVersion;
+  });
+}
+
+function todayStateDeletionHeadRef(uid: string, dateKey: string, deletionKey: string) {
+  const id = sha256Hex128(`${dateKey}|${deletionKey}`);
+  return doc(db, 'users', uid, 'todayStateDeletionHeads', dateKey, 'items', id);
+}
+
+async function commitVersionAwareTodayStateUpserts(
+  ops: TodayStateVersionedUpsertOp[]
+): Promise<void> {
+  for (let offset = 0; offset < ops.length; offset += MAX_FIRESTORE_BATCH_OPS) {
+    const chunk = ops.slice(offset, offset + MAX_FIRESTORE_BATCH_OPS);
+    if (chunk.length === 0) continue;
+    const firstPayload = chunk[0].payload;
+    const ownerId = typeof firstPayload.ownerId === 'string' ? firstPayload.ownerId : '';
+    const dateKey = typeof firstPayload.dateKey === 'string' ? firstPayload.dateKey : '';
+    if (!ownerId || !dateKey || chunk.some(op =>
+      op.payload.ownerId !== ownerId || op.payload.dateKey !== dateKey
+    )) {
+      throw new Error('TodayState upsert transaction requires one ownerId/dateKey per chunk.');
+    }
+
+    await runTransaction(db, async transaction => {
+      // Read exact deterministic deletion-head documents inside this transaction. Unlike a
+      // preflight ledger fetch, these document reads participate in Firestore conflict detection.
+      const guardKeys = Array.from(new Set([
+        'reset',
+        ...chunk.flatMap(op => todayStateDeletionGuardKeys(op.payload)),
+      ]));
+      const guardRefs = guardKeys.map(key => todayStateDeletionHeadRef(ownerId, dateKey, key));
+      const guardSnapshots = await Promise.all(guardRefs.map(ref => transaction.get(ref)));
+      const ledger: Record<string, string> = {};
+      guardSnapshots.forEach((snapshot, index) => {
+        if (!snapshot.exists()) return;
+        const data = snapshot.data();
+        if (typeof data.deletedAt === 'string') ledger[guardKeys[index]] = data.deletedAt;
+      });
+
+      const snapshots = await Promise.all(chunk.map(op => transaction.get(op.ref)));
+      for (let index = 0; index < chunk.length; index += 1) {
+        const op = chunk[index];
+        const snapshot = snapshots[index];
+        const existing = snapshot.exists()
+          ? (snapshot.data() as Record<string, unknown>)
+          : undefined;
+        if (isTodayStateUpsertBlockedByDeletionLedger(op.payload, ledger)) continue;
+        if (
+          !shouldWriteTodayStateRecord(op.payload, existing, op.versionField) &&
+          !(existing && op.allowReplaceIfDeleted?.(existing))
+        ) continue;
+        transaction.set(op.ref, {
+          ...op.payload,
+          ...(existing?.createdAt !== undefined ? { createdAt: existing.createdAt } : {}),
+        });
+      }
+    });
+  }
+}
+interface TodayStateConditionalDeleteOp {
+  ref: ReturnType<typeof doc>;
+  shouldDelete: (current: Record<string, unknown>) => boolean;
+}
+
+async function commitConditionalTodayStateDeletes(
+  ops: TodayStateConditionalDeleteOp[]
+): Promise<void> {
+  for (let offset = 0; offset < ops.length; offset += MAX_FIRESTORE_BATCH_OPS) {
+    const chunk = ops.slice(offset, offset + MAX_FIRESTORE_BATCH_OPS);
+    await runTransaction(db, async transaction => {
+      const snapshots = await Promise.all(chunk.map(op => transaction.get(op.ref)));
+      for (let index = 0; index < chunk.length; index += 1) {
+        const snapshot = snapshots[index];
+        if (!snapshot.exists()) continue;
+        const current = snapshot.data() as Record<string, unknown>;
+        if (chunk[index].shouldDelete(current)) transaction.delete(chunk[index].ref);
+      }
+    });
+  }
+}
+
+function todayPainEventDeletionKey(raw: Record<string, unknown>): string {
+  const location = typeof raw.location === 'string' ? raw.location : '';
+  const side = typeof raw.side === 'string' ? raw.side : '';
+  const intensity = typeof raw.intensity === 'number' ? raw.intensity : '';
+  const onset = typeof raw.onset === 'string' ? raw.onset : '';
+  const setNumber = typeof raw.setNumber === 'number' ? raw.setNumber : '';
+  const note = typeof raw.note === 'string' ? raw.note : '';
+  return `${location}|${side}|${intensity}|${onset}|${setNumber}|${note}`;
+}
+
+export function shouldReplaceTodayPainEventSlot(
+  existing: Record<string, unknown>,
+  deletedPainEvents: Record<string, Record<string, string>>,
+  globalResetAt?: string | null
+): boolean {
+  const exerciseId = typeof existing.exerciseId === 'string' ? existing.exerciseId : '';
+  if (!exerciseId) return false;
+  const eventKey = todayPainEventDeletionKey(existing);
+  const specificDeletedAt = deletedPainEvents[exerciseId]?.[eventKey];
+  const specificMs = extractComparableTimestampMs(specificDeletedAt) ?? 0;
+  const resetMs = extractComparableTimestampMs(globalResetAt) ?? 0;
+  const currentVersionMs = extractComparableTimestampMs(existing.recordUpdatedAt) ?? 0;
+  return Math.max(specificMs, resetMs) > 0 &&
+    Math.max(specificMs, resetMs) >= currentVersionMs;
+}
+
 export async function saveProfileToCloud(
   user: User,
   progression: UserProgression,
@@ -1012,79 +1238,165 @@ export async function saveProfileToCloud(
   const profilePath = `users/${user.uid}`;
   const ref = doc(db, 'users', user.uid);
   const safeProg = sanitizeProgressionForFirestore(progression);
-  const safeToday = sanitizeTodayStateForFirestore(todayState);
-  const bundle = buildNormalizedTodayStateBundle(todayState, user.uid);
   const displayName = (user.displayName || 'Joža').slice(0, 80);
 
   try {
-    const snap = await getDoc(ref);
+    let snap = await getDoc(ref);
 
     if (!snap.exists()) {
-      // Master Gate: create parent user profile first (without inline exerciseSets/exerciseFeedback)
-      await setDoc(ref, {
-        ownerId: user.uid,
-        displayName,
-        progression: safeProg,
-        todayState: safeToday,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+      const safeToday = sanitizeTodayStateForFirestore(todayState);
+      const bundle = buildNormalizedTodayStateBundle(todayState, user.uid);
+      // Two devices can both observe a missing profile. Claim creation transactionally so
+      // only one performs first-write initialization; the loser re-enters normal reconciliation.
+      const created = await runTransaction(db, async transaction => {
+        const current = await transaction.get(ref);
+        if (current.exists()) return false;
+        transaction.set(ref, {
+          ownerId: user.uid,
+          displayName,
+          progression: safeProg,
+          todayState: safeToday,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        return true;
       });
 
-      const initialOps: Array<{ ref: ReturnType<typeof doc>; payload: Record<string, unknown> }> = [
-        ...bundle.sets.map(item => ({
-          ref: doc(db, 'users', user.uid, 'todaySets', item.docId),
-          payload: { ...item.data, createdAt: serverTimestamp(), updatedAt: serverTimestamp() },
-        })),
-        ...bundle.feedback.map(item => ({
-          ref: doc(db, 'users', user.uid, 'todayExerciseFeedback', item.docId),
-          payload: { ...item.data, createdAt: serverTimestamp(), updatedAt: serverTimestamp() },
-        })),
-        ...bundle.painEvents.map(item => ({
-          ref: doc(db, 'users', user.uid, 'todayPainEvents', item.docId),
-          payload: { ...item.data, createdAt: serverTimestamp(), updatedAt: serverTimestamp() },
-        })),
-      ];
-      await commitUpsertOpsInBatches(initialOps);
-      return;
+      if (created) {
+        await persistTodayStateDeletionLedger(
+          user.uid,
+          safeToday.dateKey as string,
+          todayState.deletionLedger || {}
+        );
+
+        const initialOps: TodayStateVersionedUpsertOp[] = [
+          ...bundle.sets.map(item => ({
+            ref: doc(db, 'users', user.uid, 'todaySets', item.docId),
+            payload: { ...item.data, createdAt: serverTimestamp(), updatedAt: serverTimestamp() },
+            versionField: 'recordUpdatedAt' as const,
+          })),
+          ...bundle.feedback.map(item => ({
+            ref: doc(db, 'users', user.uid, 'todayExerciseFeedback', item.docId),
+            payload: { ...item.data, createdAt: serverTimestamp(), updatedAt: serverTimestamp() },
+            versionField: 'feedbackUpdatedAt' as const,
+          })),
+          ...bundle.painEvents.map(item => ({
+            ref: doc(db, 'users', user.uid, 'todayPainEvents', item.docId),
+            payload: { ...item.data, createdAt: serverTimestamp(), updatedAt: serverTimestamp() },
+            versionField: 'recordUpdatedAt' as const,
+          })),
+        ];
+        await commitVersionAwareTodayStateUpserts(initialOps);
+        return;
+      }
+
+      snap = await getDoc(ref);
+      if (!snap.exists()) {
+        throw new Error('Cloud profile creation race did not produce a readable profile.');
+      }
     }
 
-    // Existing profile:
-    // Step 1: Exhaustive cursor-paginated read of ALL 3 active session subcollections scoped strictly to
-    // (ownerId, dateKey, sessionKey). If ANY collection fails to complete reading, abort immediately:
-    // NO diff-delete, NO stripping of legacy inline fields.
-    const existingSub = await fetchAllActiveTodaySessionSubcollections(
-      user.uid,
-      bundle.dateKey,
-      bundle.sessionKey
+    // Read the cloud deletion ledger and the currently active cloud session before writing anything.
+    // Profile saves are also triggered by unrelated progression changes, so incoming TodayState may
+    // be stale. Merge first to prevent an old device from overwriting or diff-deleting newer cloud data.
+    const existingRootToday =
+      (snap.data()?.todayState as Partial<TodayState> | undefined) || undefined;
+    const cloudDeletionLedger = await loadTodayStateDeletionLedger(user.uid, todayState.dateKey);
+    const cloudProgression =
+      (snap.data()?.progression as Partial<UserProgression> | undefined) || undefined;
+    const cloudProgressionIsNewer = preferRemoteSyncState(progression, cloudProgression, false);
+    let remoteSessionKey: string | null = null;
+    let remoteSub: Awaited<ReturnType<typeof fetchAllActiveTodaySessionSubcollections>> | null = null;
+    if (existingRootToday?.dateKey === todayState.dateKey) {
+      remoteSessionKey = resolveSessionIdentity(existingRootToday.workoutId).sessionKey;
+      remoteSub = await fetchAllActiveTodaySessionSubcollections(
+        user.uid,
+        todayState.dateKey,
+        remoteSessionKey
+      );
+    }
+    const mergedToday = mergeTodayStateForCloudWrite(
+      todayState,
+      existingRootToday,
+      remoteSub
+        ? {
+            sets: remoteSub.sets.docs.map(d => d.data),
+            feedback: remoteSub.feedback.docs.map(d => d.data),
+            painEvents: remoteSub.painEvents.docs.map(d => d.data),
+          }
+        : null,
+      cloudDeletionLedger,
+      cloudProgressionIsNewer
     );
+    const safeToday = sanitizeTodayStateForFirestore(mergedToday);
+    const bundle = buildNormalizedTodayStateBundle(mergedToday, user.uid);
+
+    // Persist the complete merged deletion ledger before any normalized child writes.
+    await persistTodayStateDeletionLedger(
+      user.uid,
+      safeToday.dateKey as string,
+      mergedToday.deletionLedger || {}
+    );
+
+    // Exhaustively read the destination session before diff-delete. Reuse the remote read
+    // when it is already the active destination; otherwise fetch the destination independently.
+    const existingSub =
+      remoteSub && remoteSessionKey === bundle.sessionKey
+        ? remoteSub
+        : await fetchAllActiveTodaySessionSubcollections(
+            user.uid,
+            bundle.dateKey,
+            bundle.sessionKey
+          );
 
     const existingSetMap = new Map(existingSub.sets.docs.map(d => [d.id, d.data]));
     const existingFeedbackMap = new Map(existingSub.feedback.docs.map(d => [d.id, d.data]));
     const existingPainMap = new Map(existingSub.painEvents.docs.map(d => [d.id, d.data]));
 
+    // The latest date-wide reset marker also permits safe reuse of an index-based pain-event
+    // slot when its previous occupant has already been tombstoned.
+    const globalResetAt = Object.entries(mergedToday.deletionLedger || {})
+      .filter(([key]) => key.startsWith('reset::'))
+      .map(([, value]) => value)
+      .reduce<string | null>(
+        (latest, value) =>
+          !latest || (extractComparableTimestampMs(value) ?? 0) > (extractComparableTimestampMs(latest) ?? 0)
+            ? value
+            : latest,
+        null
+      );
+
     // Step 2: Write-first upsert of normalized subcollection documents
-    const upsertOps: Array<{ ref: ReturnType<typeof doc>; payload: Record<string, unknown> }> = [
-      ...bundle.sets.map(item => {
+    const upsertOps: TodayStateVersionedUpsertOp[] = [
+      ...bundle.sets.flatMap(item => {
         const prev = existingSetMap.get(item.docId);
-        return {
+        if (!shouldWriteTodayStateRecord(item.data as unknown as Record<string, unknown>, prev, 'recordUpdatedAt')) {
+          return [];
+        }
+        return [{
           ref: doc(db, 'users', user.uid, 'todaySets', item.docId),
           payload: {
             ...item.data,
             createdAt: prev?.createdAt ?? serverTimestamp(),
             updatedAt: serverTimestamp(),
           },
-        };
+          versionField: 'recordUpdatedAt' as const,
+        }];
       }),
-      ...bundle.feedback.map(item => {
+      ...bundle.feedback.flatMap(item => {
         const prev = existingFeedbackMap.get(item.docId);
-        return {
+        if (!shouldWriteTodayStateRecord(item.data as unknown as Record<string, unknown>, prev, 'feedbackUpdatedAt')) {
+          return [];
+        }
+        return [{
           ref: doc(db, 'users', user.uid, 'todayExerciseFeedback', item.docId),
           payload: {
             ...item.data,
             createdAt: prev?.createdAt ?? serverTimestamp(),
             updatedAt: serverTimestamp(),
           },
-        };
+          versionField: 'feedbackUpdatedAt' as const,
+        }];
       }),
       ...bundle.painEvents.map(item => {
         const prev = existingPainMap.get(item.docId);
@@ -1095,65 +1407,20 @@ export async function saveProfileToCloud(
             createdAt: prev?.createdAt ?? serverTimestamp(),
             updatedAt: serverTimestamp(),
           },
+          versionField: 'recordUpdatedAt' as const,
+          allowReplaceIfDeleted: (current: Record<string, unknown>) =>
+            shouldReplaceTodayPainEventSlot(
+              current,
+              mergedToday.deletedPainEvents || {},
+              globalResetAt
+            ),
         };
       }),
     ];
-    await commitUpsertOpsInBatches(upsertOps);
+    await commitVersionAwareTodayStateUpserts(upsertOps);
 
-    // Step 3: Targeted diff-delete ONLY within active (ownerId, dateKey, sessionKey),
-    // guarded strictly by `complete === true` from all 3 paginated reads.
-    const deleteSetIds = computeSafeDiffDeleteIds(
-      existingSub.sets.docs.map(d => d.id),
-      new Set(bundle.sets.map(s => s.docId)),
-      existingSub.sets.complete,
-      'todaySets'
-    );
-    const deleteFeedbackIds = computeSafeDiffDeleteIds(
-      existingSub.feedback.docs.map(d => d.id),
-      new Set(bundle.feedback.map(f => f.docId)),
-      existingSub.feedback.complete,
-      'todayExerciseFeedback'
-    );
-    const deletePainIds = computeSafeDiffDeleteIds(
-      existingSub.painEvents.docs.map(d => d.id),
-      new Set(bundle.painEvents.map(p => p.docId)),
-      existingSub.painEvents.complete,
-      'todayPainEvents'
-    );
-
-    const deleteRefs: Array<ReturnType<typeof doc>> = [
-      ...deleteSetIds.map(id => doc(db, 'users', user.uid, 'todaySets', id)),
-      ...deleteFeedbackIds.map(id => doc(db, 'users', user.uid, 'todayExerciseFeedback', id)),
-      ...deletePainIds.map(id => doc(db, 'users', user.uid, 'todayPainEvents', id)),
-    ];
-    await commitDeleteRefsInBatches(deleteRefs);
-
-    // Step 4: Safe handoff cleanup if today's session transitioned from unassigned ('__unassigned__')
-    // to a concrete workoutId (bound docs are already safely committed in Step 2).
-    const existingRootToday = (snap.data()?.todayState as Partial<TodayState> | undefined) || undefined;
-    if (
-      existingRootToday?.dateKey === bundle.dateKey &&
-      normalizeWorkoutId(existingRootToday.workoutId) === null &&
-      bundle.workoutId !== null
-    ) {
-      const unassignedSub = await fetchAllActiveTodaySessionSubcollections(
-        user.uid,
-        bundle.dateKey,
-        UNASSIGNED_SESSION_KEY
-      );
-      const handoffDeleteRefs: Array<ReturnType<typeof doc>> = [
-        ...unassignedSub.sets.docs.map(d => doc(db, 'users', user.uid, 'todaySets', d.id)),
-        ...unassignedSub.feedback.docs.map(d =>
-          doc(db, 'users', user.uid, 'todayExerciseFeedback', d.id)
-        ),
-        ...unassignedSub.painEvents.docs.map(d =>
-          doc(db, 'users', user.uid, 'todayPainEvents', d.id)
-        ),
-      ];
-      await commitDeleteRefsInBatches(handoffDeleteRefs);
-    }
-
-    // Step 5: Update root `/users/{userId}` LAST (strips legacy inline maps only after subcollections succeed).
+    // Step 3: Publish the new TodayState deletion/version metadata before destructive child diff-deletes.
+    // If this root update fails, the function aborts before deleting any child documents.
     // If existing cloud doc already holds an identical untouched legacy pushup calibration (and no new confirmed
     // calibration is replacing it), preserve it verbatim so unrelated profile updates never wipe historical data
     // while strictly honoring Firestore security rules (`incoming == existing && isLegacyPushupRegressionCalibration`).
@@ -1174,11 +1441,180 @@ export async function saveProfileToCloud(
         }
       : safeProg;
 
-    await updateDoc(ref, {
-      progression: safeProgForUpdate,
-      todayState: safeToday,
-      updatedAt: serverTimestamp(),
+    const transactionResult = await runTransaction(db, async transaction => {
+      const latestProfile = await transaction.get(ref);
+      if (!latestProfile.exists()) {
+        throw new Error('Cloud profile disappeared during TodayState reconciliation.');
+      }
+      const latestData = latestProfile.data();
+      const latestProgression =
+        (latestData.progression as Partial<UserProgression> | undefined) || undefined;
+      const cloudProgressionIsNewerNow = preferRemoteSyncState(
+        progression,
+        latestProgression,
+        false
+      );
+      const mergedProgressionForWrite = cloudProgressionIsNewerNow
+        ? { ...safeProgForUpdate, ...(latestProgression || {}) }
+        : { ...(latestProgression || {}), ...safeProgForUpdate };
+      const safeMergedProgression = sanitizeProgressionForFirestore(
+        mergedProgressionForWrite as UserProgression
+      );
+      const latestLegacyCalibration = latestProgression?.pushupRegressionCalibration;
+      if (
+        !incomingHasConfirmedCal &&
+        parseLegacyUnconfirmedPushupCalibration(latestLegacyCalibration)
+      ) {
+        safeMergedProgression.pushupRegressionCalibration = latestLegacyCalibration;
+      }
+
+      const latestRootToday =
+        (latestData.todayState as Partial<TodayState> | undefined) || undefined;
+      const cloudTodayIsNewerNow = preferRemoteSyncState(
+        mergedToday,
+        latestRootToday,
+        cloudProgressionIsNewerNow
+      );
+      const transactionToday = mergeTodayStatesSafely(
+        mergedToday,
+        latestRootToday || null,
+        bundle.dateKey,
+        cloudTodayIsNewerNow
+      );
+      transaction.update(ref, {
+        progression: safeMergedProgression,
+        todayState: sanitizeTodayStateForFirestore(transactionToday),
+        updatedAt: serverTimestamp(),
+      });
+      return { previousRootToday: latestRootToday };
     });
+    const rootTodayAtWrite = transactionResult.previousRootToday;
+
+    // Step 4: Targeted diff-delete ONLY within active (ownerId, dateKey, sessionKey),
+    // guarded strictly by `complete === true` from all 3 paginated reads.
+    const deleteSetIds = computeSafeDiffDeleteIds(
+      existingSub.sets.docs.map(d => d.id),
+      new Set(bundle.sets.map(s => s.docId)),
+      existingSub.sets.complete,
+      'todaySets'
+    );
+    const deleteFeedbackIds = computeSafeDiffDeleteIds(
+      existingSub.feedback.docs.map(d => d.id),
+      new Set(bundle.feedback.map(f => f.docId)),
+      existingSub.feedback.complete,
+      'todayExerciseFeedback'
+    );
+    const deletePainIds = computeSafeDiffDeleteIds(
+      existingSub.painEvents.docs.map(d => d.id),
+      new Set(bundle.painEvents.map(p => p.docId)),
+      existingSub.painEvents.complete,
+      'todayPainEvents'
+    );
+
+    const conditionalDeleteOps: TodayStateConditionalDeleteOp[] = [];
+    const globalResetAtMs = extractComparableTimestampMs(globalResetAt);
+
+    for (const id of deleteSetIds) {
+      const existing = existingSetMap.get(id);
+      if (!existing) continue;
+      const exerciseId = typeof existing.exerciseId === 'string' ? existing.exerciseId : '';
+      const setNumber = typeof existing.setNumber === 'number' ? String(existing.setNumber) : '';
+      const deletedAt = mergedToday.deletedExerciseSets?.[exerciseId]?.[setNumber];
+      const deletedAtMs = Math.max(
+        extractComparableTimestampMs(deletedAt) ?? 0,
+        globalResetAtMs ?? 0
+      );
+      if (!exerciseId || !setNumber || (!deletedAt && globalResetAtMs === null)) continue;
+      conditionalDeleteOps.push({
+        ref: doc(db, 'users', user.uid, 'todaySets', id),
+        shouldDelete: current =>
+          (extractComparableTimestampMs(current.recordUpdatedAt) ?? 0) <= deletedAtMs,
+      });
+    }
+
+    for (const id of deleteFeedbackIds) {
+      const existing = existingFeedbackMap.get(id);
+      if (!existing) continue;
+      const exerciseId = typeof existing.exerciseId === 'string' ? existing.exerciseId : '';
+      const deletedAt = mergedToday.deletedExerciseFeedback?.[exerciseId];
+      const deletedAtMs = Math.max(
+        extractComparableTimestampMs(deletedAt) ?? 0,
+        globalResetAtMs ?? 0
+      );
+      if (!exerciseId || (!deletedAt && globalResetAtMs === null)) continue;
+      conditionalDeleteOps.push({
+        ref: doc(db, 'users', user.uid, 'todayExerciseFeedback', id),
+        shouldDelete: current =>
+          (extractComparableTimestampMs(current.feedbackUpdatedAt) ?? 0) <= deletedAtMs,
+      });
+    }
+
+    const incomingPainVersions = new Map<string, number>();
+    for (const item of bundle.painEvents) {
+      const raw = item.data as unknown as Record<string, unknown>;
+      const key = `${String(raw.exerciseId || '')}::${todayPainEventDeletionKey(raw)}`;
+      const versionMs = extractComparableTimestampMs(raw.recordUpdatedAt) ?? 0;
+      incomingPainVersions.set(key, Math.max(incomingPainVersions.get(key) ?? 0, versionMs));
+    }
+    for (const id of deletePainIds) {
+      const existing = existingPainMap.get(id);
+      if (!existing) continue;
+      const exerciseId = typeof existing.exerciseId === 'string' ? existing.exerciseId : '';
+      const eventKey = todayPainEventDeletionKey(existing);
+      const identity = `${exerciseId}::${eventKey}`;
+      const deletedAt = mergedToday.deletedPainEvents?.[exerciseId]?.[eventKey];
+      const deletedAtMs = Math.max(
+        extractComparableTimestampMs(deletedAt) ?? 0,
+        globalResetAtMs ?? 0
+      );
+      const incomingVersionMs = incomingPainVersions.get(identity);
+      if (!deletedAt && globalResetAtMs === null && incomingVersionMs === undefined) continue;
+      conditionalDeleteOps.push({
+        ref: doc(db, 'users', user.uid, 'todayPainEvents', id),
+        shouldDelete: current => {
+          // Pain-event content can change while its index-based document ID stays the same.
+          // Re-check identity inside the transaction so a concurrent different event is never deleted.
+          if (
+            current.exerciseId !== exerciseId ||
+            todayPainEventDeletionKey(current) !== eventKey
+          ) {
+            return false;
+          }
+          const currentVersionMs = extractComparableTimestampMs(current.recordUpdatedAt) ?? 0;
+          if (incomingVersionMs !== undefined && currentVersionMs <= incomingVersionMs) return true;
+          return deletedAtMs !== null && currentVersionMs <= deletedAtMs;
+        },
+      });
+    }
+
+    // Re-check each candidate in a transaction. A concurrent device may have recreated or
+    // updated an element after our paginated read; never delete a version newer than its marker.
+    await commitConditionalTodayStateDeletes(conditionalDeleteOps);
+
+    // Step 5: Safe handoff cleanup if today's session transitioned from unassigned ('__unassigned__')
+    // to a concrete workoutId (bound docs are already safely committed in Step 2).
+    if (
+      rootTodayAtWrite?.dateKey === bundle.dateKey &&
+      normalizeWorkoutId(rootTodayAtWrite.workoutId) === null &&
+      bundle.workoutId !== null
+    ) {
+      const unassignedSub = await fetchAllActiveTodaySessionSubcollections(
+        user.uid,
+        bundle.dateKey,
+        UNASSIGNED_SESSION_KEY
+      );
+      const handoffDeleteRefs: Array<ReturnType<typeof doc>> = [
+        ...unassignedSub.sets.docs.map(d => doc(db, 'users', user.uid, 'todaySets', d.id)),
+        ...unassignedSub.feedback.docs.map(d =>
+          doc(db, 'users', user.uid, 'todayExerciseFeedback', d.id)
+        ),
+        ...unassignedSub.painEvents.docs.map(d =>
+          doc(db, 'users', user.uid, 'todayPainEvents', d.id)
+        ),
+      ];
+      await commitDeleteRefsInBatches(handoffDeleteRefs);
+    }
+
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, profilePath);
   }
@@ -1330,6 +1766,221 @@ async function fetchAllUserWorkoutLogParentSnaps(
     }
   );
   return allLogSnaps.docs;
+}
+
+interface TodayStateDeletionDocSnapshot {
+  id: string;
+  data: Record<string, unknown>;
+}
+
+async function fetchAllTodayStateDeletionDocs(
+  uid: string,
+  dateKey: string
+): Promise<TodayStateDeletionDocSnapshot[]> {
+  const collectionRef = collection(db, 'users', uid, 'todayStateDeletions', dateKey, 'items');
+  const result = await readAllPagesWithCursor<
+    TodayStateDeletionDocSnapshot,
+    QueryDocumentSnapshot
+  >(
+    async (cursor, pageSize) => {
+      const q = cursor
+        ? query(
+            collectionRef,
+            where('ownerId', '==', uid),
+            where('dateKey', '==', dateKey),
+            orderBy(documentId(), 'asc'),
+            startAfter(cursor),
+            limit(pageSize)
+          )
+        : query(
+            collectionRef,
+            where('ownerId', '==', uid),
+            where('dateKey', '==', dateKey),
+            orderBy(documentId(), 'asc'),
+            limit(pageSize)
+          );
+      const snap = await getDocs(q);
+      const docs = snap.docs.map(d => ({
+        id: d.id,
+        data: d.data() as Record<string, unknown>,
+      }));
+      return {
+        docs,
+        lastCursor: snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null,
+      };
+    },
+    {
+      pageSize: DEFAULT_SESSION_READ_PAGE_SIZE,
+      maxPages: DEFAULT_SESSION_READ_MAX_PAGES,
+      collectionName: `users/${uid}/todayStateDeletions/${dateKey}/items`,
+    }
+  );
+  return result.docs;
+}
+
+function mergeDeletionLedgerEntries(
+  local: Record<string, string> | undefined,
+  remote: Record<string, string> | undefined
+): Record<string, string> {
+  const merged: Record<string, string> = { ...(local || {}) };
+  for (const [key, remoteAt] of Object.entries(remote || {})) {
+    const localAt = merged[key];
+    if (!localAt || Date.parse(remoteAt) > Date.parse(localAt)) merged[key] = remoteAt;
+  }
+  return merged;
+}
+
+export function mergeTodayStateForCloudWrite(
+  localToday: TodayState,
+  remoteRootToday: Partial<TodayState> | null | undefined,
+  remoteSubcollections: {
+    sets: Array<Record<string, unknown>>;
+    feedback: Array<Record<string, unknown>>;
+    painEvents: Array<Record<string, unknown>>;
+  } | null,
+  cloudDeletionLedger: Record<string, string>,
+  preferRemoteOnLegacyConflict = false
+): TodayState {
+  const localWithLedger: TodayState = {
+    ...localToday,
+    deletionLedger: mergeDeletionLedgerEntries(localToday.deletionLedger, cloudDeletionLedger),
+  };
+  if (
+    !remoteRootToday ||
+    remoteRootToday.dateKey !== localToday.dateKey ||
+    !remoteSubcollections
+  ) {
+    // Even without a matching cloud root, apply any durable deletion markers already stored
+    // for this date to the local elements before publishing them.
+    return mergeTodayStatesSafely(
+      localWithLedger,
+      localWithLedger,
+      localToday.dateKey,
+      preferRemoteOnLegacyConflict
+    );
+  }
+
+  const reassembledRemote = reassembleTodayStateFromSubcollections(
+    remoteRootToday,
+    remoteSubcollections
+  );
+  if (!reassembledRemote) return localWithLedger;
+
+  const remoteWithLedger: Partial<TodayState> = {
+    ...reassembledRemote,
+    deletionLedger: mergeDeletionLedgerEntries(
+      reassembledRemote.deletionLedger,
+      cloudDeletionLedger
+    ),
+  };
+  const preferRemote = preferRemoteSyncState(
+    localWithLedger,
+    remoteWithLedger,
+    preferRemoteOnLegacyConflict
+  );
+  return mergeTodayStatesSafely(
+    localWithLedger,
+    remoteWithLedger,
+    localToday.dateKey,
+    preferRemote
+  );
+}
+
+async function loadTodayStateDeletionLedger(
+  uid: string,
+  dateKey: string
+): Promise<Record<string, string>> {
+  const docs = await fetchAllTodayStateDeletionDocs(uid, dateKey);
+  const ledger: Record<string, string> = {};
+  for (const snapshot of docs) {
+    const key = snapshot.data.deletionKey;
+    const deletedAt = snapshot.data.deletedAt;
+    if (typeof key !== 'string' || typeof deletedAt !== 'string' || !Number.isFinite(Date.parse(deletedAt))) {
+      continue;
+    }
+    const previous = ledger[key];
+    if (!previous || Date.parse(deletedAt) > Date.parse(previous)) ledger[key] = deletedAt;
+  }
+  return ledger;
+}
+
+async function persistTodayStateDeletionLedger(
+  uid: string,
+  dateKey: string,
+  ledger: Record<string, string>
+): Promise<void> {
+  const entries = Object.entries(ledger);
+  if (entries.length === 0) return;
+  const existingDocs = await fetchAllTodayStateDeletionDocs(uid, dateKey);
+  const existingIds = new Set(existingDocs.map(item => item.id));
+  const pending = entries
+    .filter(([key, deletedAt]) => typeof key === 'string' && typeof deletedAt === 'string' && Number.isFinite(Date.parse(deletedAt)))
+    .map(([deletionKey, deletedAt]) => ({
+      id: sha256Hex128(`${dateKey}|${deletionKey}|${deletedAt}`),
+      payload: {
+        ownerId: uid,
+        dateKey,
+        deletionKey,
+        deletedAt,
+        createdAt: serverTimestamp(),
+      },
+    }))
+    .filter(item => !existingIds.has(item.id));
+
+  for (let offset = 0; offset < pending.length; offset += 450) {
+    const chunk = pending.slice(offset, offset + 450);
+    const batch = writeBatch(db);
+    for (const item of chunk) {
+      batch.set(
+        doc(db, 'users', uid, 'todayStateDeletions', dateKey, 'items', item.id),
+        item.payload
+      );
+    }
+    try {
+      await batch.commit();
+    } catch (error) {
+      // Concurrent devices may create the same deterministic immutable marker.
+      const refreshed = await fetchAllTodayStateDeletionDocs(uid, dateKey);
+      const refreshedIds = new Set(refreshed.map(item => item.id));
+      if (chunk.some(item => !refreshedIds.has(item.id))) throw error;
+    }
+  }
+
+  // Maintain one monotonic, deterministic head per logical deletion key. Upsert transactions
+  // read these exact documents, so a deletion committed after a device's preflight fetch still
+  // conflicts with and invalidates that device's stale child write.
+  const latestByKey = new Map<string, string>();
+  for (const [fullKey, deletedAt] of entries) {
+    const separator = fullKey.lastIndexOf('::');
+    if (separator <= 0) continue;
+    const deletionKey = fullKey.slice(0, separator);
+    const previous = latestByKey.get(deletionKey);
+    if (!previous || Date.parse(deletedAt) > Date.parse(previous)) {
+      latestByKey.set(deletionKey, deletedAt);
+    }
+  }
+  const headEntries = Array.from(latestByKey.entries());
+  for (let offset = 0; offset < headEntries.length; offset += 200) {
+    const chunk = headEntries.slice(offset, offset + 200);
+    await runTransaction(db, async transaction => {
+      const refs = chunk.map(([key]) => todayStateDeletionHeadRef(uid, dateKey, key));
+      const snapshots = await Promise.all(refs.map(ref => transaction.get(ref)));
+      chunk.forEach(([deletionKey, deletedAt], index) => {
+        const snapshot = snapshots[index];
+        const existingAt = snapshot.exists() && typeof snapshot.data().deletedAt === 'string'
+          ? snapshot.data().deletedAt as string
+          : null;
+        if (existingAt && Date.parse(existingAt) >= Date.parse(deletedAt)) return;
+        transaction.set(refs[index], {
+          ownerId: uid,
+          dateKey,
+          deletionKey,
+          deletedAt,
+          updatedAt: serverTimestamp(),
+        });
+      });
+    });
+  }
 }
 
 export interface SaveWorkoutLogOptions {
@@ -1588,6 +2239,8 @@ export async function syncAllWithCloud(
 
   let cloudProgression: Partial<UserProgression> | null = null;
   let cloudToday: Partial<TodayState> | null = null;
+  let profileExists = false;
+  let localTodayForMerge: TodayState = localToday;
   let cloudLogs: WorkoutLog[] = [];
   const existingCloudLogIds = new Set<string>();
   let incompleteWritingLogs: IncompleteWritingCloudLogInfo[] = [];
@@ -1596,6 +2249,7 @@ export async function syncAllWithCloud(
   try {
     const profileSnap: DocumentSnapshot = await getDoc(userRef);
     if (profileSnap.exists()) {
+      profileExists = true;
       const data = profileSnap.data();
       cloudProgression = (data.progression as Partial<UserProgression>) || null;
       const rootToday = (data.todayState as Partial<TodayState>) || null;
@@ -1619,6 +2273,33 @@ export async function syncAllWithCloud(
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, profilePath);
+  }
+
+  if (profileExists) {
+    try {
+      const localDeletionLedger = await loadTodayStateDeletionLedger(user.uid, localToday.dateKey);
+      localTodayForMerge = {
+        ...localToday,
+        deletionLedger: mergeDeletionLedgerEntries(localToday.deletionLedger, localDeletionLedger),
+      };
+
+      if (cloudToday && typeof cloudToday.dateKey === 'string') {
+        const cloudDeletionLedger =
+          cloudToday.dateKey === localToday.dateKey
+            ? localDeletionLedger
+            : await loadTodayStateDeletionLedger(user.uid, cloudToday.dateKey);
+        cloudToday = {
+          ...cloudToday,
+          deletionLedger: mergeDeletionLedgerEntries(
+            cloudToday.deletionLedger as Record<string, string> | undefined,
+            cloudDeletionLedger
+          ),
+        };
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, `${profilePath}/todayStateDeletions`);
+      throw error;
+    }
   }
 
   try {
@@ -1685,7 +2366,7 @@ export async function syncAllWithCloud(
   const merged = mergeCloudAndLocalData(
     localProgression,
     protectedLocalLogs,
-    localToday,
+    localTodayForMerge,
     cloudProgression,
     cloudLogs,
     cloudToday,
@@ -1813,8 +2494,11 @@ export function subscribeToCloudData(
         /^\d{4}-\d{2}-\d{2}$/.test(rootToday.dateKey)
       ) {
         const { sessionKey } = resolveSessionIdentity(rootToday.workoutId);
-        void fetchAllActiveTodaySessionSubcollections(user.uid, rootToday.dateKey, sessionKey)
-          .then(sub => {
+        void Promise.all([
+          fetchAllActiveTodaySessionSubcollections(user.uid, rootToday.dateKey, sessionKey),
+          loadTodayStateDeletionLedger(user.uid, rootToday.dateKey),
+        ])
+          .then(([sub, deletionLedger]) => {
             if (!active || currentSeq !== profileSeq) return;
             const hydratedToday =
               reassembleTodayStateFromSubcollections(rootToday, {
@@ -1822,12 +2506,18 @@ export function subscribeToCloudData(
                 feedback: sub.feedback.docs.map(d => d.data),
                 painEvents: sub.painEvents.docs.map(d => d.data),
               }) || rootToday;
-            onProfileUpdate(progression, hydratedToday);
+            onProfileUpdate(progression, {
+              ...hydratedToday,
+              deletionLedger: mergeDeletionLedgerEntries(
+                hydratedToday.deletionLedger,
+                deletionLedger
+              ),
+            });
           })
           .catch(error => {
-            // Operational Rule #1: Never overwrite local TodayState with partial subcollection data
+            // Operational Rule #1: Never overwrite local TodayState without complete children and deletion markers.
             try {
-              handleFirestoreError(error, OperationType.LIST, `${profilePath}/todaySets`);
+              handleFirestoreError(error, OperationType.LIST, `${profilePath}/todayStateDeletions`);
             } catch {
               // Logged structured error; aborted cleanly without emitting partial update
             }
