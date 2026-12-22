@@ -470,7 +470,7 @@ describe('P1.8 TodayState deletion integrity', () => {
     const events = reassembled?.exerciseFeedback?.squat?.painEvents || [];
     assert.equal(events.length, 20);
     assert.ok(events.some(event => event.note === 'normalized-new-event'));
-    assert.equal(events.some(event => event.note === 'legacy-0'), false);
+    assert.equal(events.some(event => event.note === 'legacy-19'), false, 'oldest overflow event is trimmed after normalized event is retained');
   });
 
   it('preserves newer cloud child records when a stale device saves an unrelated profile change', () => {
