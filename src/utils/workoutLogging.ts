@@ -882,10 +882,97 @@ function mergeSetRecordPair(
   return preferRemoteOnConflict ? remoteSet : localSet;
 }
 
+function timestampMs(value: unknown): number {
+  if (typeof value !== 'string') return 0;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function mergeDeletionTimestampMaps(
+  localRaw: Record<string, string> | undefined,
+  remoteRaw: Record<string, string> | undefined
+): Record<string, string> {
+  const merged: Record<string, string> = {};
+  for (const key of new Set([...Object.keys(localRaw || {}), ...Object.keys(remoteRaw || {})])) {
+    const localValue = localRaw?.[key];
+    const remoteValue = remoteRaw?.[key];
+    if (!localValue) {
+      if (remoteValue) merged[key] = remoteValue;
+    } else if (!remoteValue || timestampMs(localValue) >= timestampMs(remoteValue)) {
+      merged[key] = localValue;
+    } else {
+      merged[key] = remoteValue;
+    }
+  }
+  return merged;
+}
+
+function mergeNestedDeletionTimestampMaps(
+  localRaw: Record<string, Record<string, string>> | undefined,
+  remoteRaw: Record<string, Record<string, string>> | undefined
+): Record<string, Record<string, string>> {
+  const merged: Record<string, Record<string, string>> = {};
+  for (const exerciseId of new Set([
+    ...Object.keys(localRaw || {}),
+    ...Object.keys(remoteRaw || {}),
+  ])) {
+    const entries = mergeDeletionTimestampMaps(
+      localRaw?.[exerciseId],
+      remoteRaw?.[exerciseId]
+    );
+    if (Object.keys(entries).length > 0) merged[exerciseId] = entries;
+  }
+  return merged;
+}
+
+function buildExerciseStatusVersions(state: TodayState): Record<string, ExerciseStatusVersion> {
+  const result: Record<string, ExerciseStatusVersion> = {
+    ...(state.exerciseStatusVersions || {}),
+  };
+  const fallbackAt = state.updatedAt || '1970-01-01T00:00:00.000Z';
+  for (const id of state.completedExerciseIds || []) {
+    if (!result[id]) result[id] = { status: 'completed', updatedAt: fallbackAt };
+  }
+  for (const id of state.skippedExerciseIds || []) {
+    if (!result[id]) result[id] = { status: 'skipped', updatedAt: fallbackAt };
+  }
+  return result;
+}
+
+function mergeExerciseStatusVersions(
+  localToday: TodayState,
+  remoteToday: Partial<TodayState>,
+  preferRemoteOnConflict: boolean
+): Record<string, ExerciseStatusVersion> {
+  const local = buildExerciseStatusVersions(localToday);
+  const remote = buildExerciseStatusVersions({
+    ...localToday,
+    ...remoteToday,
+    completedExerciseIds: remoteToday.completedExerciseIds || [],
+    skippedExerciseIds: remoteToday.skippedExerciseIds || [],
+  } as TodayState);
+  const merged: Record<string, ExerciseStatusVersion> = {};
+  for (const id of new Set([...Object.keys(local), ...Object.keys(remote)])) {
+    const l = local[id];
+    const r = remote[id];
+    if (!l) merged[id] = r;
+    else if (!r) merged[id] = l;
+    else if (timestampMs(l.updatedAt) === timestampMs(r.updatedAt)) {
+      merged[id] = preferRemoteOnConflict ? r : l;
+    } else {
+      merged[id] = timestampMs(r.updatedAt) > timestampMs(l.updatedAt) ? r : l;
+    }
+  }
+  return merged;
+}
+
 function mergeExerciseSetsMaps(
   localSetsRaw: Record<string, PerformedSetRecord[]> | undefined,
   remoteSetsRaw: Record<string, PerformedSetRecord[]> | undefined,
-  preferRemoteOnConflict: boolean
+  preferRemoteOnConflict: boolean,
+  deletedSets: Record<string, Record<string, string>>,
+  localUpdatedAt?: string,
+  remoteUpdatedAt?: string
 ): Record<string, PerformedSetRecord[]> {
   const localSets = sanitizeExerciseSetsMap(localSetsRaw);
   const remoteSets = sanitizeExerciseSetsMap(remoteSetsRaw);
@@ -893,34 +980,35 @@ function mergeExerciseSetsMaps(
   const merged: Record<string, PerformedSetRecord[]> = {};
 
   for (const exId of allExerciseIds) {
-    const lList = localSets[exId];
-    const rList = remoteSets[exId];
-    if (!lList) {
-      merged[exId] = rList;
-      continue;
-    }
-    if (!rList) {
-      merged[exId] = lList;
-      continue;
-    }
-
+    const lList = localSets[exId] || [];
+    const rList = remoteSets[exId] || [];
     const bySetNum = new Map<number, PerformedSetRecord>();
-    for (const s of lList) bySetNum.set(s.setNumber, s);
-    for (const r of rList) {
-      const existing = bySetNum.get(r.setNumber);
-      if (!existing) {
-        bySetNum.set(r.setNumber, r);
-      } else {
-        bySetNum.set(r.setNumber, mergeSetRecordPair(existing, r, preferRemoteOnConflict));
+    for (const setNumber of new Set([
+      ...lList.map(item => item.setNumber),
+      ...rList.map(item => item.setNumber),
+    ])) {
+      const l = lList.find(item => item.setNumber === setNumber);
+      const r = rList.find(item => item.setNumber === setNumber);
+      let winner: PerformedSetRecord | undefined;
+      if (!l) winner = r;
+      else if (!r) winner = l;
+      else {
+        const lAt = timestampMs(l.updatedAt || localUpdatedAt);
+        const rAt = timestampMs(r.updatedAt || remoteUpdatedAt);
+        if (lAt === rAt) winner = mergeSetRecordPair(l, r, preferRemoteOnConflict);
+        else winner = rAt > lAt ? r : l;
       }
+      if (!winner) continue;
+      const deletedAt = timestampMs(deletedSets[exId]?.[String(setNumber)]);
+      const itemAt = timestampMs(winner.updatedAt || (winner === r ? remoteUpdatedAt : localUpdatedAt));
+      if (deletedAt >= itemAt && deletedAt > 0) continue;
+      bySetNum.set(setNumber, winner);
     }
 
     const sorted = Array.from(bySetNum.values())
       .sort((a, b) => a.setNumber - b.setNumber)
       .slice(0, 30);
-    if (sorted.length > 0) {
-      merged[exId] = sorted;
-    }
+    if (sorted.length > 0) merged[exId] = sorted;
   }
 
   return merged;
@@ -933,7 +1021,11 @@ function painEventKey(e: ExercisePainEvent): string {
 function mergeExerciseFeedbackMaps(
   localFbRaw: Record<string, ExerciseExecutionFeedback> | undefined,
   remoteFbRaw: Record<string, ExerciseExecutionFeedback> | undefined,
-  preferRemoteOnConflict: boolean
+  preferRemoteOnConflict: boolean,
+  deletedFeedback: Record<string, string>,
+  deletedPainEvents: Record<string, Record<string, string>>,
+  localUpdatedAt?: string,
+  remoteUpdatedAt?: string
 ): Record<string, ExerciseExecutionFeedback> {
   const localFb = sanitizeExerciseFeedbackMap(localFbRaw);
   const remoteFb = sanitizeExerciseFeedbackMap(remoteFbRaw);
@@ -943,74 +1035,58 @@ function mergeExerciseFeedbackMaps(
   for (const exId of allExerciseIds) {
     const l = localFb[exId];
     const r = remoteFb[exId];
-    if (!l) {
-      merged[exId] = r;
-      continue;
-    }
-    if (!r) {
-      merged[exId] = l;
-      continue;
-    }
+    const lTs = l?.updatedAt || localUpdatedAt || '1970-01-01T00:00:00.000Z';
+    const rTs = r?.updatedAt || remoteUpdatedAt || '1970-01-01T00:00:00.000Z';
+    const deletedAt = timestampMs(deletedFeedback[exId]);
+    const latestFeedbackAt = Math.max(timestampMs(lTs), timestampMs(rTs));
+    if (deletedAt > 0 && deletedAt >= latestFeedbackAt) continue;
 
-    const lTs = l.updatedAt || '';
-    const rTs = r.updatedAt || '';
+    if (!l && !r) continue;
     const remoteWinsScalar =
-      lTs && rTs && lTs !== rTs
-        ? rTs > lTs
-        : rTs && !lTs
-          ? true
-          : lTs && !rTs
-            ? false
-            : preferRemoteOnConflict;
-
-    const primary = remoteWinsScalar ? r : l;
+      timestampMs(rTs) === timestampMs(lTs)
+        ? preferRemoteOnConflict
+        : timestampMs(rTs) > timestampMs(lTs);
+    const primary = remoteWinsScalar ? (r || l)! : (l || r)!;
     const secondary = remoteWinsScalar ? l : r;
 
-    // Union-deduplicate painEvents so pain recorded on any device is never silently dropped
     const painMap = new Map<string, ExercisePainEvent>();
-    for (const ev of [...(secondary.painEvents || []), ...(primary.painEvents || [])]) {
-      painMap.set(painEventKey(ev), ev);
+    for (const event of [...(secondary?.painEvents || []), ...(primary.painEvents || [])]) {
+      const key = painEventKey(event);
+      const existing = painMap.get(key);
+      if (!existing || timestampMs(event.updatedAt) >= timestampMs(existing.updatedAt)) {
+        painMap.set(key, event);
+      }
     }
-    const mergedPainEvents = Array.from(painMap.values()).slice(0, 20);
+    const mergedPainEvents = Array.from(painMap.entries())
+      .filter(([key, event]) => {
+        const deletedEventAt = timestampMs(deletedPainEvents[exId]?.[key]);
+        return deletedEventAt === 0 || timestampMs(event.updatedAt || (event === primary.painEvents?.find(e => painEventKey(e) === key) ? rTs : lTs)) > deletedEventAt;
+      })
+      .map(([, event]) => event)
+      .slice(0, 20);
 
     const latestUpdatedAt =
-      lTs && rTs ? (rTs >= lTs ? rTs : lTs) : lTs || rTs || undefined;
-
+      timestampMs(lTs) >= timestampMs(rTs) ? lTs : rTs;
     const hasExerciseInducedPain = mergedPainEvents.some(
-      ev =>
-        (ev.onset === 'during_exercise' || ev.onset === 'after_exercise') &&
-        ev.intensity > 0
+      event =>
+        (event.onset === 'during_exercise' || event.onset === 'after_exercise') &&
+        event.intensity > 0
     );
 
     const combined: ExerciseExecutionFeedback = {
-      ...(primary.rpe !== undefined
-        ? { rpe: primary.rpe }
-        : secondary.rpe !== undefined
-          ? { rpe: secondary.rpe }
-          : {}),
-      ...(primary.executionQuality !== undefined
-        ? { executionQuality: primary.executionQuality }
-        : secondary.executionQuality !== undefined
-          ? { executionQuality: secondary.executionQuality }
-          : {}),
-      ...(primary.painRating !== undefined
-        ? { painRating: primary.painRating }
-        : secondary.painRating !== undefined
-          ? { painRating: secondary.painRating }
-          : {}),
+      ...(primary.rpe !== undefined ? { rpe: primary.rpe } : {}),
+      ...(primary.executionQuality !== undefined ? { executionQuality: primary.executionQuality } : {}),
+      ...(primary.painRating !== undefined ? { painRating: primary.painRating } : {}),
       ...(mergedPainEvents.length > 0 ? { painEvents: mergedPainEvents } : {}),
       ...(primary.explicitPainFreeConfirmed === true && !hasExerciseInducedPain
         ? { explicitPainFreeConfirmed: true }
-        : secondary.explicitPainFreeConfirmed === true && !hasExerciseInducedPain
+        : secondary?.explicitPainFreeConfirmed === true && !hasExerciseInducedPain
           ? { explicitPainFreeConfirmed: true }
           : {}),
       ...(latestUpdatedAt ? { updatedAt: latestUpdatedAt } : {}),
     };
-
     const clean = sanitizeExerciseExecutionFeedback(combined);
-    if (clean) {
-      merged[exId] = clean;
-    }
+    if (clean) merged[exId] = clean;
   }
 
   return merged;
