@@ -46,7 +46,7 @@ import {
   MIN_WORKOUT_SESSION_ID_LENGTH,
   parseHistoricalWorkoutSessionId,
   resolveAnyStoredWorkoutSessionId,
-  sanitizeExerciseStatusGenerationIdsMap,
+  sanitizeExerciseStatusUpdatedAtMap,
   sanitizeTodayStateDeletionTombstones,
   sanitizeWorkoutLogForFirestore,
   sanitizeWorkoutSessionId,
@@ -359,7 +359,7 @@ export function sanitizeTodayStateForFirestore(ts: TodayState): Record<string, u
   const skippedExerciseIds = Array.from(
     new Set((ts.skippedExerciseIds || []).filter((id): id is string => typeof id === 'string' && id.length > 0))
   ).slice(0, 60);
-  const statusGenerationIds = sanitizeExerciseStatusGenerationIdsMap(ts.statusGenerationIds);
+  const statusUpdatedAt = sanitizeExerciseStatusUpdatedAtMap(ts.statusUpdatedAt);
 
   const exerciseRepsEntries = Object.entries(ts.exerciseReps || {})
     .filter(([, v]) => typeof v === 'number' && !Number.isNaN(v))
@@ -411,7 +411,7 @@ export function sanitizeTodayStateForFirestore(ts: TodayState): Record<string, u
     workoutId,
     completedExerciseIds,
     skippedExerciseIds,
-    ...(Object.keys(statusGenerationIds).length > 0 ? { statusGenerationIds } : {}),
+    ...(Object.keys(statusUpdatedAt).length > 0 ? { statusUpdatedAt } : {}),
     exerciseReps,
     exerciseReplacements,
     ...(sessionStartedAt !== null ? { sessionStartedAt } : {}),
