@@ -1190,11 +1190,14 @@ export function mergeTodayStatesSafely(
       : localUpdatedAt || remoteUpdatedAt || undefined;
 
   if (!remoteToday || remoteToday.dateKey !== currentZagrebDate) {
-    const cleanSets = sanitizeExerciseSetsMap(localToday.exerciseSets);
-    const cleanFeedback = sanitizeExerciseFeedbackMap(localToday.exerciseFeedback);
-    const cleanStartedAt = normalizeSessionStartedAt(localToday.sessionStartedAt);
+    const localTombstones = sanitizeTodayStateDeletionTombstones(localToday.deletionTombstones);
+    const filteredLocal = filterTodayStateElementsByTombstones(localToday, localTombstones);
+    const cleanSets = sanitizeExerciseSetsMap(filteredLocal.exerciseSets);
+    const cleanFeedback = sanitizeExerciseFeedbackMap(filteredLocal.exerciseFeedback);
+    const cleanStartedAt = normalizeSessionStartedAt(filteredLocal.sessionStartedAt);
     return {
-      ...localToday,
+      ...filteredLocal,
+      deletionTombstones: localTombstones,
       skippedExerciseIds: localToday.skippedExerciseIds || [],
       workoutId: localToday.workoutId ?? null,
       ...(localToday.exerciseSets !== undefined || Object.keys(cleanSets).length > 0
@@ -1226,11 +1229,14 @@ export function mergeTodayStatesSafely(
 
   if (workoutIdsConflict || customSwapConflict) {
     if (preferRemoteOnConflict) {
-      const remoteSets = sanitizeExerciseSetsMap(remoteToday.exerciseSets);
-      const remoteFeedback = sanitizeExerciseFeedbackMap(remoteToday.exerciseFeedback);
-      const remoteStartedAt = normalizeSessionStartedAt(remoteToday.sessionStartedAt);
+      const remoteTombstones = sanitizeTodayStateDeletionTombstones(remoteToday.deletionTombstones);
+      const filteredRemote = filterTodayStateElementsByTombstones(remoteToday, remoteTombstones);
+      const remoteSets = sanitizeExerciseSetsMap(filteredRemote.exerciseSets);
+      const remoteFeedback = sanitizeExerciseFeedbackMap(filteredRemote.exerciseFeedback);
+      const remoteStartedAt = normalizeSessionStartedAt(filteredRemote.sessionStartedAt);
       return {
         dateKey: currentZagrebDate,
+        deletionTombstones: remoteTombstones,
         ...(mergedUpdatedAt ? { updatedAt: mergedUpdatedAt } : {}),
         workoutId: remoteWid,
         completedExerciseIds: Array.from(new Set(remoteToday.completedExerciseIds || [])),
@@ -1245,11 +1251,14 @@ export function mergeTodayStatesSafely(
         warmupCompleted: Boolean(remoteToday.warmupCompleted),
       };
     }
-    const localSets = sanitizeExerciseSetsMap(localToday.exerciseSets);
-    const localFeedback = sanitizeExerciseFeedbackMap(localToday.exerciseFeedback);
-    const localStartedAt = normalizeSessionStartedAt(localToday.sessionStartedAt);
+    const localTombstones = sanitizeTodayStateDeletionTombstones(localToday.deletionTombstones);
+    const filteredLocal = filterTodayStateElementsByTombstones(localToday, localTombstones);
+    const localSets = sanitizeExerciseSetsMap(filteredLocal.exerciseSets);
+    const localFeedback = sanitizeExerciseFeedbackMap(filteredLocal.exerciseFeedback);
+    const localStartedAt = normalizeSessionStartedAt(filteredLocal.sessionStartedAt);
     return {
-      ...localToday,
+      ...filteredLocal,
+      deletionTombstones: localTombstones,
       dateKey: currentZagrebDate,
       ...(mergedUpdatedAt ? { updatedAt: mergedUpdatedAt } : {}),
       workoutId: localWid,
@@ -1266,6 +1275,20 @@ export function mergeTodayStatesSafely(
     };
   }
 
+  const mergedTombstones = sanitizeTodayStateDeletionTombstones([
+    ...(localToday.deletionTombstones || []),
+    ...(remoteToday.deletionTombstones || []),
+  ]);
+  const effectiveWorkoutId = localWid || remoteWid || null;
+  const filteredLocal = filterTodayStateElementsByTombstones(
+    { ...localToday, workoutId: effectiveWorkoutId },
+    mergedTombstones
+  );
+  const filteredRemote = filterTodayStateElementsByTombstones(
+    { ...remoteToday, workoutId: effectiveWorkoutId },
+    mergedTombstones
+  );
+
   const mergedCompleted = Array.from(
     new Set([
       ...(localToday.completedExerciseIds || []),
@@ -1281,13 +1304,13 @@ export function mergeTodayStatesSafely(
   ).filter(id => !completedSet.has(id));
 
   const mergedSets = mergeExerciseSetsMaps(
-    localToday.exerciseSets,
-    remoteToday.exerciseSets,
+    filteredLocal.exerciseSets,
+    filteredRemote.exerciseSets,
     preferRemoteOnConflict
   );
   const mergedFeedback = mergeExerciseFeedbackMaps(
-    localToday.exerciseFeedback,
-    remoteToday.exerciseFeedback,
+    filteredLocal.exerciseFeedback,
+    filteredRemote.exerciseFeedback,
     preferRemoteOnConflict
   );
   const mergedStartedAt = pickEarlierSessionStartedAt(
@@ -1298,6 +1321,7 @@ export function mergeTodayStatesSafely(
   return {
     dateKey: currentZagrebDate,
     ...(mergedUpdatedAt ? { updatedAt: mergedUpdatedAt } : {}),
+    deletionTombstones: mergedTombstones,
     workoutId: localWid || remoteWid || null,
     completedExerciseIds: mergedCompleted,
     skippedExerciseIds: mergedSkipped,
