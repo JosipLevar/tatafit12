@@ -4,6 +4,7 @@ import {
   DailyReadiness,
   DailyWorkout,
   EquipmentId,
+  ExerciseItem,
   ReadinessLevel,
   StrengthQueueSlot,
   StrengthQueueState,
