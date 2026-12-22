@@ -1360,11 +1360,21 @@ describe('TataFit 2.0 – Korekcija Koraka 2.2: Eksplicitna povratna informacija
       progression: BASE_PROGRESSION,
       workoutLogs: [log],
       readinessLevel: 'green',
+      benchmarkShouldRunToday: true,
     });
     assert.notEqual(
       recommendation.recommendedWorkoutType,
       'strength_a',
       'Rolling Queue must not recommend a candidate containing exercises constrained by recent knee pain'
+    );
+    assert.notEqual(
+      recommendation.recommendedWorkoutType,
+      'benchmark',
+      'A benchmark must be deferred when its test movements overlap with recent anatomical pain'
+    );
+    assert.ok(
+      recommendation.alternativeOptions.every(option => option.isEquipmentFeasible && option.isAnatomicallySafe),
+      'Alternative options must exclude equipment-infeasible and anatomically unsafe workouts'
     );
   });
 
