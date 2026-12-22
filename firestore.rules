@@ -925,7 +925,7 @@ service cloud.firestore {
           && request.resource.data.ownerId == userId
           && isValidDateKey(request.resource.data.dateKey)
           && isValidSessionIdentity(request.resource.data)
-          && request.resource.data.kind in ['set', 'feedback', 'pain_event']
+          && request.resource.data.kind in ['set', 'feedback', 'pain_event', 'exercise_status']
           && isValidExerciseKey(request.resource.data.exerciseId)
           && request.resource.data.deletedAt == request.time
           && request.resource.data.schemaVersion == 1
