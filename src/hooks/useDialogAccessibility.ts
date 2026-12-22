@@ -4,12 +4,13 @@ import { useEffect, useRef } from 'react';
  * Gives a mounted modal dialog an initial focus target, a Tab focus trap,
  * Escape-to-close behavior, and focus restoration when the dialog unmounts.
  */
-export function useDialogAccessibility(onClose: () => void) {
+export function useDialogAccessibility(isOpen: boolean, onClose: () => void) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
   useEffect(() => {
+    if (!isOpen) return;
     const dialog = dialogRef.current;
     if (!dialog) return;
 
@@ -60,7 +61,7 @@ export function useDialogAccessibility(onClose: () => void) {
       document.removeEventListener('keydown', handleKeyDown);
       if (previouslyFocused?.isConnected) previouslyFocused.focus();
     };
-  }, []);
+  }, [isOpen]);
 
   return dialogRef;
 }
