@@ -192,17 +192,47 @@ export function scopeTodayStateToWorkout(
     ? {}
     : { ...(todayState.exerciseStatusVersions || {}) };
   const nextDeletionLedger: Record<string, string> = { ...(todayState.deletionLedger || {}) };
-  const nextDeletedExerciseSets: Record<string, Record<string, string>> = isDifferentWorkout
-    ? {}
-    : { ...(todayState.deletedExerciseSets || {}) };
-  const nextDeletedExerciseFeedback: Record<string, string> = isDifferentWorkout
-    ? {}
-    : { ...(todayState.deletedExerciseFeedback || {}) };
-  const nextDeletedPainEvents: Record<string, Record<string, string>> = isDifferentWorkout
-    ? {}
-    : { ...(todayState.deletedPainEvents || {}) };
+  // Deletion metadata is date-scoped, not workout-scoped. Preserve it across workout switches
+  // so returning to a previous workout cannot rehydrate its stale normalized child documents.
+  const nextDeletedExerciseSets: Record<string, Record<string, string>> = {
+    ...(todayState.deletedExerciseSets || {}),
+  };
+  const nextDeletedExerciseFeedback: Record<string, string> = {
+    ...(todayState.deletedExerciseFeedback || {}),
+  };
+  const nextDeletedPainEvents: Record<string, Record<string, string>> = {
+    ...(todayState.deletedPainEvents || {}),
+  };
 
-  if (!isDifferentWorkout) {
+  if (isDifferentWorkout) {
+    // Switching the active workout explicitly discards the previous workout's live execution
+    // state. Record durable deletions before clearing it; otherwise switching back on the same
+    // date can rehydrate stale sets/feedback from the old session subcollections.
+    for (const id of new Set([...currentCompleted, ...currentSkipped])) {
+      nextStatusVersions[id] = { status: 'unconfirmed', updatedAt: mutationAt };
+      nextDeletionLedger[`status::${id}::${mutationAt}`] = mutationAt;
+    }
+    for (const [id, sets] of Object.entries(currentSets)) {
+      if (!Array.isArray(sets) || sets.length === 0) continue;
+      const setDeletions = { ...(nextDeletedExerciseSets[id] || {}) };
+      for (const set of sets) {
+        setDeletions[String(set.setNumber)] = mutationAt;
+        nextDeletionLedger[`set::${id}::${set.setNumber}::${mutationAt}`] = mutationAt;
+      }
+      nextDeletedExerciseSets[id] = setDeletions;
+    }
+    for (const [id, feedback] of Object.entries(currentFeedback)) {
+      nextDeletedExerciseFeedback[id] = mutationAt;
+      nextDeletionLedger[`feedback::${id}::${mutationAt}`] = mutationAt;
+      const painDeletions = { ...(nextDeletedPainEvents[id] || {}) };
+      for (const event of feedback.painEvents || []) {
+        const key = painEventKey(event);
+        painDeletions[key] = mutationAt;
+        nextDeletionLedger[`pain::${id}::${key}::${mutationAt}`] = mutationAt;
+      }
+      if (Object.keys(painDeletions).length > 0) nextDeletedPainEvents[id] = painDeletions;
+    }
+  } else {
     for (const id of uniqueStripped) {
       if (currentCompleted.includes(id) || currentSkipped.includes(id)) {
         nextStatusVersions[id] = { status: 'unconfirmed', updatedAt: mutationAt };
