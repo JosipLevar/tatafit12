@@ -1117,7 +1117,8 @@ function resolveExerciseStatusSnapshot(state: TodayState): ExerciseStatusMergeRe
   const versions: Record<string, ExerciseStatusVersion> = {
     ...(state.exerciseStatusVersions || {}),
   };
-  const statusDeletions = expandTodayStateDeletionLedger(state.deletionLedger || {}).exerciseStatuses;
+  const deletionInfo = expandTodayStateDeletionLedger(state.deletionLedger || {});
+  const statusDeletions = deletionInfo.exerciseStatuses;
   const completed = new Set<string>();
   const skipped = new Set<string>();
   const allIds = new Set([
@@ -1134,7 +1135,11 @@ function resolveExerciseStatusSnapshot(state: TodayState): ExerciseStatusMergeRe
           ? { status: 'skipped' as const, updatedAt: '1970-01-01T00:00:00.000Z' }
           : undefined
     );
-    const deletedAt = statusDeletions[id];
+    const specificDeletedAt = statusDeletions[id];
+    const deletedAt =
+      timestampMs(deletionInfo.globalResetAt) > timestampMs(specificDeletedAt)
+        ? deletionInfo.globalResetAt || undefined
+        : specificDeletedAt;
     const effectiveVersion =
       deletedAt && timestampMs(deletedAt) >= timestampMs(version?.updatedAt)
         ? { status: 'unconfirmed' as const, updatedAt: deletedAt }
