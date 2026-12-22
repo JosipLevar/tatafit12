@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { useDialogAccessibility } from '../hooks/useDialogAccessibility';
 import {
   X,
   Play,
@@ -588,6 +589,11 @@ export const IntervalTimerModal: React.FC<IntervalTimerModalProps> = ({
     soundEffects.stopBackgroundAudioKeepalive();
   };
 
+  const dialogRef = useDialogAccessibility(isOpen, () => {
+    handlePause();
+    onClose();
+  });
+
   const handleReset = () => {
     setIsRunning(false);
     setIsFinished(false);
@@ -637,6 +643,8 @@ export const IntervalTimerModal: React.FC<IntervalTimerModalProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/85 backdrop-blur-md animate-in fade-in duration-200">
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby="interval-timer-title"
