@@ -1259,6 +1259,8 @@ describe('Phase 5.6.1 – Identity-bound Save Guard i deterministički mainSlotL
     const reverse = getDailyActivityStatus([sessionA, sessionB], TODAY);
     assert.equal(forward.primaryLog?.sessionId, 'session-a');
     assert.equal(reverse.primaryLog?.sessionId, 'session-a');
+    assert.equal(forward.mainSlotLog?.sessionId, 'session-a');
+    assert.equal(reverse.mainSlotLog?.sessionId, 'session-a');
 
     const progression = makeFreshProgression();
     const historicalForward = generateWorkoutForDate(TODAY, TOMORROW, progression, [sessionB, sessionA]);

@@ -413,6 +413,46 @@ describe('P1.8 TodayState deletion integrity', () => {
     assert.equal(merged.exerciseFeedback?.squat?.painEvents?.length, 2);
   });
 
+  it('keeps normalized pain events inside the per-exercise cap when the legacy list is already full', () => {
+    const legacyEvents = Array.from({ length: 20 }, (_, index) => ({
+      location: 'hip',
+      side: 'left',
+      intensity: (index % 5) + 1,
+      onset: 'after_exercise',
+      setNumber: index + 1,
+      note: `legacy-${index}`,
+      updatedAt: `2026-12-21T14:${String(index).padStart(2, '0')}:00.000Z`,
+    }));
+    const root = {
+      ...makeToday('2026-12-21T16:00:00.000Z', 'same_workout'),
+      exerciseFeedback: {
+        squat: {
+          painEvents: legacyEvents,
+          updatedAt: '2026-12-21T14:20:00.000Z',
+        },
+      },
+    } as unknown as TodayState;
+    const reassembled = reassembleTodayStateFromSubcollections(root, {
+      sets: [],
+      feedback: [],
+      painEvents: [{
+        exerciseId: 'squat',
+        eventIndex: 0,
+        location: 'knee',
+        side: 'right',
+        intensity: 3,
+        onset: 'during_exercise',
+        setNumber: 21,
+        note: 'normalized-new-event',
+        recordUpdatedAt: '2026-12-21T15:00:00.000Z',
+      }],
+    });
+    const events = reassembled?.exerciseFeedback?.squat?.painEvents || [];
+    assert.equal(events.length, 20);
+    assert.ok(events.some(event => event.note === 'normalized-new-event'));
+    assert.equal(events.some(event => event.note === 'legacy-0'), false);
+  });
+
   it('preserves newer cloud child records when a stale device saves an unrelated profile change', () => {
     const local = {
       ...makeToday('2026-12-21T15:00:00.000Z', 'same_workout'),
