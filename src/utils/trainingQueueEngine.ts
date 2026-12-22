@@ -31,7 +31,6 @@ import {
   BenchmarkScaling,
   enforceBenchmarkPushupConstraintsOnWorkout,
 } from './benchmarkProgression';
-import { assessExerciseAnatomicalSafety } from './anatomicalSafetyEngine';
 import {
   AnalyzedLogExecution,
   analyzeCompletedLogExecution,
@@ -784,12 +783,6 @@ export function computeAdaptiveRecommendation(
   const priorLogs = workoutLogs.filter(l => l.dateKey < dateKey);
   const balanceReport = computeTrainingBalance(priorLogs, dateKey, ownedEquipment);
   const queueState = computeStrengthQueueState(priorLogs, dateKey, balanceReport);
-  const recentAnatomicalPainEvents = priorLogs
-    .filter(log => log.status === 'completed' && diffDaysBetweenDateKeys(dateKey, log.dateKey) <= 7)
-    .flatMap(log => (log.performedExercises || [])
-      .filter(record => record.status === 'completed')
-      .flatMap(record => record.painEvents || []));
-  const anatomicallySafeCandidateTypes = new Set<WorkoutType>();
 
   const database = getWorkoutDatabase(progression, priorLogs, dateKey);
   const topUnderrepresentedAreas = buildTopUnderrepresentedSummary(balanceReport);
@@ -865,10 +858,6 @@ export function computeAdaptiveRecommendation(
 
     const mapping = WORKOUT_ROLE_MAPPINGS[wType];
     const feasibility = checkWorkoutEquipmentFeasibility(template, ownedEquipment);
-    const hasAnatomicalConstraint = template.exercises.some(ex =>
-      assessExerciseAnatomicalSafety(getExerciseMetadata(ex), recentAnatomicalPainEvents).level !== 'clear'
-    );
-    if (!hasAnatomicalConstraint) anatomicallySafeCandidateTypes.add(wType);
     const cats = getWorkoutCategories(template, ownedEquipment);
 
     // 1. Category need alignment (average + top need of exercises that are equipment-feasible)
@@ -1007,10 +996,9 @@ export function computeAdaptiveRecommendation(
       : feasibility.compatibleCount === 0
       ? 100
       : 28;
-    const anatomicalPenalty = hasAnatomicalConstraint ? 100 : 0;
 
     const totalScore = Math.round(
-      (avgNeed * 1.1 + maxNeed * 0.45 + queueBonus + readinessMod - highLoadPenalty - sameTypeYesterdayPenalty - equipmentPenalty - anatomicalPenalty) *
+      (avgNeed * 1.1 + maxNeed * 0.45 + queueBonus + readinessMod - highLoadPenalty - sameTypeYesterdayPenalty - equipmentPenalty) *
         10
     ) / 10;
 
@@ -1057,11 +1045,7 @@ export function computeAdaptiveRecommendation(
   let headlineHr: string;
   let explanationHr: string;
 
-  const hasSafeFeasibleCandidate = scoredCandidates.some(c =>
-    c.isEquipmentFeasible && anatomicallySafeCandidateTypes.has(c.workoutType)
-  );
-
-  if (effectiveReadinessLevel === 'red' || !hasSafeFeasibleCandidate) {
+  if (effectiveReadinessLevel === 'red') {
     const recoveryTemplate = database.find(w => w.type === 'recovery_choice');
     const topPriority = scoredCandidates[0];
     winner = {
@@ -1080,10 +1064,8 @@ export function computeAdaptiveRecommendation(
     const preservedFocus = topPriority
       ? WORKOUT_ROLE_MAPPINGS[topPriority.workoutType].focusAreaHr
       : 'sljedeći trening snage';
-    headlineHr = effectiveReadinessLevel === 'red' ? 'Oporavak ili Dan odmora (niska spremnost)' : 'Oporavak ili Dan odmora (anatomska sigurnost)';
-    explanationHr = effectiveReadinessLevel === 'red'
-      ? `Predlažemo laganu regeneraciju ili Dan odmora zbog niske spremnosti i umora. Prioritet (${preservedFocus}) ostaje sačuvan u redu bez gubitka napretka.`
-      : `Nijedan trening iz trenutačne ponude nije prošao anatomsku sigurnosnu provjeru prema nedavno prijavljenoj boli. Predlažemo oporavak ili odmor; red treninga ostaje sačuvan.`;
+    headlineHr = 'Oporavak ili Dan odmora (niska spremnost)';
+    explanationHr = `Predlažemo laganu regeneraciju ili Dan odmora zbog niske spremnosti i umora. Prioritet (${preservedFocus}) ostaje sačuvan u redu bez gubitka napretka.`;
   } else if (benchmarkShouldRunToday) {
     const benchTemplate = database.find(w => w.type === 'benchmark');
     winner = {
@@ -1105,8 +1087,7 @@ export function computeAdaptiveRecommendation(
   } else {
     // Pick top feasible candidate (fallback to highest scored if all require equipment adaptation)
     winner =
-      scoredCandidates.find(c => c.isEquipmentFeasible && anatomicallySafeCandidateTypes.has(c.workoutType)) ||
-      scoredCandidates.find(c => anatomicallySafeCandidateTypes.has(c.workoutType)) ||
+      scoredCandidates.find(c => c.isEquipmentFeasible) ||
       scoredCandidates[0];
 
     const winnerMapping = WORKOUT_ROLE_MAPPINGS[winner.workoutType];

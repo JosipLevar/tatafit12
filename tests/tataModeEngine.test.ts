@@ -27,6 +27,7 @@ import {
   buildTataModeWorkoutLog,
   canConfirmWholeTataModeSession,
   deriveMicroCompletionStatus,
+  extractTataModeSafetyContext,
   getRecommendedTataModeCategory,
   getTataModeSwapAlternatives,
   getTodayTataModeLogs,
@@ -1316,6 +1317,52 @@ describe('TataFit 2.0 – Korekcija Koraka 2.2: Eksplicitna povratna informacija
     assert.equal(validation.isPainSelected, true);
     assert.equal(validation.isDifficultySelected, true);
     assert.equal(validation.missingFieldsHintHr, null);
+  });
+
+  it('P1 anatomical pain propagates through Tata Mode, Training Balance and Rolling Queue', () => {
+    const log = makeMainStrengthLog('2026-04-14', 'strength_a', [
+      'legs_tempo_box_squat',
+      'hip_hinge_b_stance_rdl',
+      'back_glute_bridge',
+    ]);
+    log.performedExercises![0].painEvents = [{
+      location: 'knee',
+      side: 'left',
+      intensity: 4,
+      onset: 'during_exercise',
+    }];
+
+    const safety = extractTataModeSafetyContext(BASE_DATE, [log]);
+    assert.equal(safety.hasKneeOrLowerConcern, true);
+    assert.equal(safety.anatomicalPainEvents.length, 1);
+    assert.equal(safety.anatomicalPainEvents[0].side, 'left');
+
+    const balance = computeTrainingBalance([log], BASE_DATE);
+    assert.equal(balance.categories.knee_dominant.avgPainRating7d, 3);
+
+    const lowerSession = buildTataModeSession({
+      categoryId: 'lower_micro',
+      durationMin: 10,
+      dateKey: BASE_DATE,
+      workoutLogs: [log],
+      ownedEquipment: DEFAULT_USER_EQUIPMENT,
+    });
+    assert.ok(
+      !lowerSession.plannedExercises.some(ex => ex.id === 'legs_tempo_box_squat'),
+      'Tata Mode must not select the exercise that provoked matching knee pain'
+    );
+
+    const recommendation = computeAdaptiveRecommendation({
+      dateKey: BASE_DATE,
+      progression: BASE_PROGRESSION,
+      workoutLogs: [log],
+      readinessLevel: 'green',
+    });
+    assert.notEqual(
+      recommendation.recommendedWorkoutType,
+      'strength_a',
+      'Rolling Queue must not recommend a candidate containing exercises constrained by recent knee pain'
+    );
   });
 
   it('2.2.5: exact user-selected painRating and difficulty are preserved in WorkoutLog and Firestore round-trip', () => {
