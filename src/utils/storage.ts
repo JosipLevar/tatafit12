@@ -550,6 +550,10 @@ export interface TodayState {
   deletedExerciseSets?: Record<string, Record<string, string>>;
   /** Whole-feedback deletion versions keyed by exerciseId. */
   deletedExerciseFeedback?: Record<string, string>;
+  /** Per-exercise replacement mutation versions keyed by original exerciseId. */
+  exerciseReplacementVersions?: Record<string, string>;
+  /** Per-exercise replacement deletion versions keyed by original exerciseId. */
+  deletedExerciseReplacements?: Record<string, string>;
   /** Pain-event deletion versions keyed by exerciseId then stable event fingerprint. */
   deletedPainEvents?: Record<string, Record<string, string>>;
   exerciseReps: Record<string, number>;
