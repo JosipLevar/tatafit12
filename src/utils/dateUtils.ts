@@ -2,6 +2,13 @@
  * Date and timezone utilities locked to Europe/Zagreb
  */
 
+/** Strict calendar-date validation for canonical YYYY-MM-DD keys (UTC-safe). */
+export function isValidDateKey(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
 export function getZagrebDateString(date: Date = new Date()): string {
   // Use 'sv-SE' locale which natively formats as YYYY-MM-DD
   const formatter = new Intl.DateTimeFormat('sv-SE', {
