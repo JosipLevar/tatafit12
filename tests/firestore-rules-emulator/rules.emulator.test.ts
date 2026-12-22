@@ -2028,6 +2028,11 @@ describe('WorkoutLog deletion tombstones – stale-device resurrection guard', (
     const previousFormatId = `${DATE_KEY}__workout_morning_a__${sessionId}`;
     const staleLocalPathId = `${DATE_KEY}__workout_evening_b__${sessionId}`;
 
+    // A verified owner must be able to check a not-yet-created tombstone path before saving.
+    await assertSucceeds(
+      getDoc(doc(db, 'users', OWNER_UID, 'workoutLogDeletions', 'not_deleted_yet'))
+    );
+
     const existingLog = makeBaseWorkoutLogDoc(OWNER_UID, { sessionId });
     const canonicalRef = doc(db, 'users', OWNER_UID, 'workoutLogs', canonicalId);
     const previousRef = doc(db, 'users', OWNER_UID, 'workoutLogs', previousFormatId);
