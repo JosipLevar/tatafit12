@@ -194,6 +194,7 @@ describe('P1.8 TodayState deletion integrity', () => {
       exerciseStatusVersions: {
         squat: { status: 'unconfirmed', updatedAt: '2026-12-21T15:00:00.000Z' },
       },
+      deletionLedger: { 'status::squat::2026-12-21T15:00:00.000Z': '2026-12-21T15:00:00.000Z' },
       deletedExerciseSets: { squat: { '2': '2026-12-21T15:00:00.000Z' } },
       deletedExerciseFeedback: { lunge: '2026-12-21T15:10:00.000Z' },
       deletedPainEvents: {
@@ -220,6 +221,7 @@ describe('P1.8 TodayState deletion integrity', () => {
 
     const root = sanitizeTodayStateForFirestore(today) as Partial<TodayState>;
     assert.deepEqual(root.exerciseStatusVersions, today.exerciseStatusVersions);
+    assert.deepEqual(root.deletionLedger, today.deletionLedger);
     assert.deepEqual(root.deletedExerciseSets, today.deletedExerciseSets);
     assert.deepEqual(root.deletedExerciseFeedback, today.deletedExerciseFeedback);
     assert.deepEqual(root.deletedPainEvents, today.deletedPainEvents);
@@ -236,6 +238,7 @@ describe('P1.8 TodayState deletion integrity', () => {
     assert.equal(reassembled?.exerciseSets?.squat?.[0]?.updatedAt, setUpdatedAt);
     assert.equal(reassembled?.exerciseFeedback?.squat?.painEvents?.[0]?.updatedAt, painUpdatedAt);
     assert.deepEqual(reassembled?.deletedExerciseSets, today.deletedExerciseSets);
+    assert.deepEqual(reassembled?.deletionLedger, today.deletionLedger);
   });
 
   it('allows an explicitly recreated set/event whose version is newer than its deletion marker', () => {
