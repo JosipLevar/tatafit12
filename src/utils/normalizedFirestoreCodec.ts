@@ -854,7 +854,10 @@ export function reassembleWorkoutLogFromSubcollections(
     const orderIndex =
       typeof raw.orderIndex === 'number' && Number.isInteger(raw.orderIndex) ? raw.orderIndex : -1;
     if (orderIndex < 0) continue;
-    const cleanSet = sanitizePerformedSetRecord(raw);
+    const cleanSet = sanitizePerformedSetRecord({
+      ...raw,
+      ...(typeof raw.recordUpdatedAt === 'string' ? { updatedAt: raw.recordUpdatedAt } : {}),
+    });
     if (!cleanSet) continue;
     const arr = setsByOrder.get(orderIndex) || [];
     arr.push(cleanSet);
@@ -866,7 +869,10 @@ export function reassembleWorkoutLogFromSubcollections(
     const orderIndex =
       typeof raw.orderIndex === 'number' && Number.isInteger(raw.orderIndex) ? raw.orderIndex : -1;
     if (orderIndex < 0) continue;
-    const cleanEv = sanitizeExercisePainEvent(raw);
+    const cleanEv = sanitizeExercisePainEvent({
+      ...raw,
+      ...(typeof raw.recordUpdatedAt === 'string' ? { updatedAt: raw.recordUpdatedAt } : {}),
+    });
     if (!cleanEv) continue;
     const eventIndex =
       typeof raw.eventIndex === 'number' && Number.isInteger(raw.eventIndex) ? raw.eventIndex : 0;
