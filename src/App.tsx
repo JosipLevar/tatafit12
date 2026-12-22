@@ -881,19 +881,18 @@ function TataFitDashboard({
         new Date().toISOString(),
         base.exerciseStatusVersions
       ),
-      deletionLedger: createExerciseStatusDeletionLedger(
-        base.deletionLedger,
-        base.completedExerciseIds,
-        base.skippedExerciseIds || [],
-        base.completedExerciseIds.filter(id => id !== original.id),
-        (base.skippedExerciseIds || []).filter(id => id !== original.id),
-        new Date().toISOString()
-      ),
-      exerciseReplacements: updated,
       deletionLedger: {
-        ...(base.deletionLedger || {}),
+        ...createExerciseStatusDeletionLedger(
+          base.deletionLedger,
+          base.completedExerciseIds,
+          base.skippedExerciseIds || [],
+          base.completedExerciseIds.filter(id => id !== original.id),
+          (base.skippedExerciseIds || []).filter(id => id !== original.id),
+          mutationAt
+        ),
         [`replacement::${original.id}::active::${mutationAt}`]: mutationAt,
       },
+      exerciseReplacements: updated,
     };
     todayStateRef.current = updatedState;
     setTodayState(updatedState);
@@ -933,17 +932,15 @@ function TataFitDashboard({
         new Date().toISOString(),
         base.exerciseStatusVersions
       ),
-      deletionLedger: createExerciseStatusDeletionLedger(
-        base.deletionLedger,
-        base.completedExerciseIds,
-        base.skippedExerciseIds || [],
-        base.completedExerciseIds.filter(id => !removedIds.has(id)),
-        (base.skippedExerciseIds || []).filter(id => !removedIds.has(id)),
-        new Date().toISOString()
-      ),
-      exerciseReplacements: copy,
       deletionLedger: {
-        ...(base.deletionLedger || {}),
+        ...createExerciseStatusDeletionLedger(
+          base.deletionLedger,
+          base.completedExerciseIds,
+          base.skippedExerciseIds || [],
+          base.completedExerciseIds.filter(id => !removedIds.has(id)),
+          (base.skippedExerciseIds || []).filter(id => !removedIds.has(id)),
+          mutationAt
+        ),
         ...Object.fromEntries(
           Array.from(removedReplacementIds, id => [
             `replacement::${id}::deleted::${mutationAt}`,
@@ -951,6 +948,7 @@ function TataFitDashboard({
           ])
         ),
       },
+      exerciseReplacements: copy,
     };
     todayStateRef.current = updatedState;
     setTodayState(updatedState);
