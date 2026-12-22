@@ -280,7 +280,7 @@ export function sanitizePerformedSetRecord(raw: unknown): PerformedSetRecord | u
   const status = obj.status as SetStatus;
   const load = sanitizePerformedSetLoad(obj.load);
   const completedAt = parseIsoTimestampString(obj.completedAt);
-  const updatedAt = parseIsoTimestampString(obj.updatedAt);
+  const updatedAt = parseIsoTimestampString(obj.elementUpdatedAt ?? obj.updatedAt);
   const recordId = typeof obj.recordId === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(obj.recordId)
     ? obj.recordId
     : undefined;
