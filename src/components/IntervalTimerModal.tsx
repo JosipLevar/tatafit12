@@ -636,7 +636,12 @@ export const IntervalTimerModal: React.FC<IntervalTimerModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/85 backdrop-blur-md animate-in fade-in duration-200">
-      <div className="w-full max-w-lg bg-slate-900 border border-slate-800 rounded-3xl p-4 sm:p-6 shadow-2xl flex flex-col space-y-4 max-h-[95vh] overflow-y-auto">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="interval-timer-title"
+        className="w-full max-w-lg bg-slate-900 border border-slate-800 rounded-3xl p-4 sm:p-6 shadow-2xl flex flex-col space-y-4 max-h-[95vh] overflow-y-auto"
+      >
 
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-800/80 pb-3">
@@ -646,7 +651,7 @@ export const IntervalTimerModal: React.FC<IntervalTimerModalProps> = ({
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h3 className="text-base font-extrabold text-white">Trening Timer</h3>
+                <h3 id="interval-timer-title" className="text-base font-extrabold text-white">Trening Timer</h3>
                 {wakeLockActive && (
                   <span className="flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 animate-pulse">
                     <Sun className="w-3 h-3 text-emerald-400" />
@@ -669,6 +674,7 @@ export const IntervalTimerModal: React.FC<IntervalTimerModalProps> = ({
                   : 'bg-slate-800 text-slate-500 border-slate-700'
               }`}
               title={voiceCuesOn ? 'Glasovno navođenje uključeno (HR)' : 'Glasovno navođenje isključeno'}
+              aria-label={voiceCuesOn ? 'Isključi glasovno navođenje' : 'Uključi glasovno navođenje'}
             >
               <Volume2 className="w-3.5 h-3.5" />
               <span>Glas</span>
@@ -681,14 +687,17 @@ export const IntervalTimerModal: React.FC<IntervalTimerModalProps> = ({
                   : 'bg-slate-800 text-slate-500 border-slate-700'
               }`}
               title={soundOn ? 'Zvučni tonovi uključeni' : 'Zvučni tonovi isključeni'}
+              aria-label={soundOn ? 'Isključi zvučne tonove' : 'Uključi zvučne tonove'}
             >
               {soundOn ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
             </button>
             <button
+              type="button"
               onClick={() => {
                 handlePause();
                 onClose();
               }}
+              aria-label="Zatvori timer"
               className="w-9 h-9 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white flex items-center justify-center transition-colors"
             >
               <X className="w-4 h-4" />
