@@ -941,34 +941,26 @@ function TataFitDashboard({
   const handleApplyWorkoutSwap = (type: WorkoutType) => {
     const db = getWorkoutDatabase(progression, workoutLogs, currentDateStr);
     const targetSwapped = db.find(w => w.type === type);
+    const targetWorkoutId = targetSwapped ? `${targetSwapped.id}_${currentDateStr}` : null;
+    const targetWorkout = targetSwapped
+      ? ({ ...targetSwapped, id: targetWorkoutId as string } as DailyWorkout)
+      : ({ ...displayedWorkout, id: '', exercises: [] } as DailyWorkout);
+    const { scopedState } = scopeTodayStateToWorkout(
+      todayStateRef.current,
+      targetWorkout,
+      tataWorkoutMode,
+      !!todayReadiness?.isVolumeReduced,
+      true
+    );
     setCustomWorkoutSwap(type);
     setExerciseReplacements({});
     const updatedState: TodayState = {
-      ...todayStateRef.current,
+      ...scopedState,
       dateKey: currentDateStr,
-      workoutId: targetSwapped ? `${targetSwapped.id}_${currentDateStr}` : null,
-      completedExerciseIds: [],
-      skippedExerciseIds: [],
-      exerciseStatusVersions: {},
-      deletionLedger: createExerciseStatusDeletionLedger(
-        todayStateRef.current.deletionLedger,
-        todayStateRef.current.completedExerciseIds,
-        todayStateRef.current.skippedExerciseIds || [],
-        [],
-        [],
-        new Date().toISOString()
-      ),
-      deletedExerciseSets: {},
-      deletedExerciseFeedback: {},
-      deletedPainEvents: {},
-      exerciseReps: {},
+      workoutId: targetWorkoutId,
       exerciseReplacements: {},
-      exerciseSets: {},
-      exerciseFeedback: {},
-      sessionStartedAt: null,
       customWorkoutSwap: type,
       customAiWorkout: null,
-      warmupCompleted: false,
     };
     todayStateRef.current = updatedState;
     setTodayState(updatedState);
@@ -977,34 +969,22 @@ function TataFitDashboard({
   };
 
   const handleResetWorkoutSwap = () => {
+    const { scopedState } = scopeTodayStateToWorkout(
+      todayStateRef.current,
+      generatedWorkout,
+      tataWorkoutMode,
+      !!todayReadiness?.isVolumeReduced,
+      true
+    );
     setCustomWorkoutSwap(null);
     setExerciseReplacements({});
     const updatedState: TodayState = {
-      ...todayStateRef.current,
+      ...scopedState,
       dateKey: currentDateStr,
       workoutId: generatedWorkout.id,
-      completedExerciseIds: [],
-      skippedExerciseIds: [],
-      exerciseStatusVersions: {},
-      deletionLedger: createExerciseStatusDeletionLedger(
-        todayStateRef.current.deletionLedger,
-        todayStateRef.current.completedExerciseIds,
-        todayStateRef.current.skippedExerciseIds || [],
-        [],
-        [],
-        new Date().toISOString()
-      ),
-      deletedExerciseSets: {},
-      deletedExerciseFeedback: {},
-      deletedPainEvents: {},
-      exerciseReps: {},
       exerciseReplacements: {},
-      exerciseSets: {},
-      exerciseFeedback: {},
-      sessionStartedAt: null,
       customWorkoutSwap: null,
       customAiWorkout: null,
-      warmupCompleted: false,
     };
     todayStateRef.current = updatedState;
     setTodayState(updatedState);
