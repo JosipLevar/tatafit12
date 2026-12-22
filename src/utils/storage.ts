@@ -821,7 +821,16 @@ export async function syncUserDataWithServer(profileId: ProfileId = 'joza'): Pro
       return { progression: migratedLocal, workoutLogs: localLogs, todayState: localToday, synced: true };
     }
 
-    const serverLogs: WorkoutLog[] = Array.isArray(serverData.workoutLogs) ? serverData.workoutLogs : [];
+    const rawServerLogs: unknown[] = Array.isArray(serverData.workoutLogs) ? serverData.workoutLogs : [];
+    const sanitizedServerLogs = rawServerLogs
+      .map(log => sanitizeWorkoutLogForImport(log))
+      .filter((log): log is WorkoutLog => Boolean(log));
+    if (sanitizedServerLogs.length !== rawServerLogs.length) {
+      console.warn(
+        `Ignored ${rawServerLogs.length - sanitizedServerLogs.length} invalid WorkoutLog record(s) from legacy server sync.`
+      );
+    }
+    const serverLogs: WorkoutLog[] = sanitizedServerLogs;
     const logMap = new Map<string, WorkoutLog>();
     serverLogs.forEach((l: WorkoutLog) => {
       logMap.set(getWorkoutLogKey(l), l);
