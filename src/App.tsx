@@ -67,6 +67,7 @@ import { applyTransparentProgressionToWorkout } from './utils/exerciseProgressio
 import {
   applyExerciseFeedbackToTodayState,
   applyExerciseSetsToTodayState,
+  trackTodayStateStatusChanges,
   buildReliableWorkoutLog,
   scopeTodayStateToWorkout,
 } from './utils/workoutLogging';
@@ -1252,11 +1253,17 @@ function TataFitDashboard({
 
   // Handlers for exercise completion (uses todayStateRef to avoid stale overwrites on rapid back-to-back calls)
   const commitTodayState = (next: TodayState) => {
+    const previous = todayStateRef.current;
+    const nextWorkoutId = next.workoutId ?? previous.workoutId ?? displayedWorkout.id;
+    const sameWorkout = previous.workoutId === nextWorkoutId;
+    const trackedNext = sameWorkout
+      ? trackTodayStateStatusChanges(previous, { ...next, workoutId: nextWorkoutId })
+      : next;
     const boundNext: TodayState = {
-      ...next,
+      ...trackedNext,
       dateKey: currentDateStr,
-      workoutId: next.workoutId ?? displayedWorkout.id,
-      skippedExerciseIds: next.skippedExerciseIds || [],
+      workoutId: nextWorkoutId,
+      skippedExerciseIds: trackedNext.skippedExerciseIds || [],
     };
     todayStateRef.current = boundNext;
     setTodayState(boundNext);
