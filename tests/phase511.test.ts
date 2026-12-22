@@ -222,6 +222,7 @@ describe('Phase 5.1.1 – Fix 1: Integracija exerciseFeedback u TodayState i mig
             onset: 'during_exercise',
             setNumber: 1,
             note: 'Lagani pritisak',
+            updatedAt: '2026-12-18T11:00:00.000Z',
           },
         ],
         explicitPainFreeConfirmed: true,
