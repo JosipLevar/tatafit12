@@ -72,5 +72,28 @@ test('development login, readiness, navigation, rest-day logging and re-authenti
   await signInWithDevelopmentPin(page, false);
   await expect(page.getByTestId('daily-rest-day-card')).toBeVisible();
 
+  // 7. Move the rest-day log to yesterday; today's training slot must become available again.
+  await page.getByRole('button', { name: /Prebaci na/ }).click();
+  await expect(page.getByTestId('daily-rest-day-card')).toBeHidden();
+
+  // 8. Complete a real workout through the completion modal, explicitly confirming the session.
+  const skipWarmupAfterMove = page.getByRole('button', { name: 'Preskoči zagrijavanje i prikaži vježbe' });
+  if (await skipWarmupAfterMove.isVisible().catch(() => false)) {
+    await skipWarmupAfterMove.click();
+  }
+  await page.getByRole('button', { name: 'Završi & Spremi Trening' }).click();
+  await expect(page.getByRole('heading', { name: /Trening Odrađen/ })).toBeVisible();
+  await page.getByTestId('confirm-whole-session-checkbox').check();
+  await page.getByTestId('session-rpe-6').click();
+  await page.getByRole('button', { name: 'Taman', exact: true }).click();
+  await page.getByRole('button', { name: '1', exact: true }).last().click();
+  await page.getByRole('button', { name: 'Spremi Trening & Preuzmi XP' }).click();
+  await expect(page.getByTestId('daily-completion-card')).toBeVisible();
+  await expect(page.getByTestId('daily-completion-card')).toContainText('Današnja aktivnost je završena');
+
+  // 9. History must render after the completed activity has been persisted.
+  await page.getByRole('button', { name: 'Dnevnik' }).click();
+  await expect(page.getByRole('region', { name: 'Tjedni pregled' })).toBeVisible();
+
   expect(pageErrors).toEqual([]);
 });
