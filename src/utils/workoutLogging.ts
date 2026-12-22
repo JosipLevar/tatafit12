@@ -234,6 +234,7 @@ export function scopeTodayStateToWorkout(
     for (const [id, version] of Object.entries(nextStatusVersions)) {
       if (!validIds.has(id) && version.status !== 'unconfirmed') {
         nextStatusVersions[id] = { status: 'unconfirmed', updatedAt: mutationAt };
+        nextDeletionLedger[`status::${id}::${mutationAt}`] = mutationAt;
       }
     }
   }
