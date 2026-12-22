@@ -1346,6 +1346,8 @@ export async function saveWorkoutLogToCloud(
   const userRef = doc(db, 'users', user.uid);
 
   try {
+    // Durable deletion markers are authoritative across devices and block stale local re-uploads.
+    await assertWorkoutLogNotDeleted(user.uid, log, logId);
     // Master Gate: ensure parent profile document exists before writing subcollection
     const parentSnap = await getDoc(userRef);
     if (!parentSnap.exists() && fallbackProgression && fallbackTodayState) {
@@ -1492,6 +1494,19 @@ export async function deleteWorkoutLogFromCloud(
           return snap.exists() ? (snap.data() as Record<string, unknown>) : null;
         },
         listAllParentDocs: () => fetchAllUserWorkoutLogParentSnaps(user.uid),
+        beforeDelete: async matchedDocIds => {
+          // Include canonical and previous-format IDs even when no parent currently exists:
+          // an offline device may still try to recreate either path after this deletion.
+          const tombstoneIds = new Set<string>([
+            ...matchedDocIds,
+            makeSafeLogDocId(log),
+          ]);
+          const previousId = makePreviousSessionLogDocId(log);
+          if (previousId) tombstoneIds.add(previousId);
+          for (const tombstoneId of Array.from(tombstoneIds).sort()) {
+            await ensureWorkoutLogDeletionTombstone(user.uid, log, tombstoneId);
+          }
+        },
         deleteDocAndChildren: docId => deleteWorkoutLogDocAndChildrenByDocId(user.uid, docId),
       },
     });
