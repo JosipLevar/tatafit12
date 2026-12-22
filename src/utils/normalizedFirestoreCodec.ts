@@ -690,7 +690,13 @@ export function reassembleTodayStateFromSubcollections(
   for (const [exerciseId, normalizedList] of Object.entries(normalizedSetsMap)) {
     const bySetNumber = new Map<number, PerformedSetRecord>();
     for (const item of legacySets[exerciseId] || []) bySetNumber.set(item.setNumber, item);
-    for (const item of normalizedList) bySetNumber.set(item.setNumber, item);
+    for (const item of normalizedList) {
+      const previous = bySetNumber.get(item.setNumber);
+      const previousMs = previous?.updatedAt ? Date.parse(previous.updatedAt) : 0;
+      const normalizedMs = item.updatedAt ? Date.parse(item.updatedAt) : 0;
+      // Prefer the newest logical mutation; normalized wins an exact timestamp tie.
+      if (!previous || normalizedMs >= previousMs) bySetNumber.set(item.setNumber, item);
+    }
     finalSets[exerciseId] = Array.from(bySetNumber.values())
       .sort((a, b) => a.setNumber - b.setNumber)
       .slice(0, MAX_SETS_PER_EXERCISE_SUBCOLLECTION);
@@ -699,7 +705,12 @@ export function reassembleTodayStateFromSubcollections(
   const finalFeedback: Record<string, ExerciseExecutionFeedback> = { ...legacyFeedback };
   for (const [exerciseId, normalizedEntry] of Object.entries(normalizedFeedbackMap)) {
     const legacyEntry = legacyFeedback[exerciseId] || {};
-    const mergedEntry: ExerciseExecutionFeedback = { ...legacyEntry, ...normalizedEntry };
+    const legacyFeedbackMs = legacyEntry.updatedAt ? Date.parse(legacyEntry.updatedAt) : 0;
+    const normalizedFeedbackMs = normalizedEntry.updatedAt ? Date.parse(normalizedEntry.updatedAt) : 0;
+    const normalizedWins = normalizedFeedbackMs >= legacyFeedbackMs;
+    const primaryEntry = normalizedWins ? normalizedEntry : legacyEntry;
+    const secondaryEntry = normalizedWins ? legacyEntry : normalizedEntry;
+    const mergedEntry: ExerciseExecutionFeedback = { ...secondaryEntry, ...primaryEntry };
 
     // Normalized pain-event documents may be only partially present during migration.
     // Preserve legacy-only events and dedupe using the same logical key as deletion markers.
