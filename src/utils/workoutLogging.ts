@@ -247,11 +247,10 @@ export function applyExerciseFeedbackToTodayState(
 
   const nextEvents = nextEventsRaw.map(event => {
     const oldEvent = previousEvents.find(candidate => painEventKey(candidate) === painEventKey(event));
+    const updatedAt = oldEvent ? oldEvent.updatedAt : event.updatedAt || mutationAt;
     return {
       ...event,
-      updatedAt: oldEvent
-        ? oldEvent.updatedAt || '1970-01-01T00:00:00.000Z'
-        : event.updatedAt || mutationAt,
+      ...(updatedAt ? { updatedAt } : {}),
     };
   });
 
@@ -1355,11 +1354,10 @@ export function applyExerciseSetsToTodayState(
     const previousComparable = { ...previous, updatedAt: undefined };
     const nextComparable = { ...item, updatedAt: undefined };
     const changed = JSON.stringify(previousComparable) !== JSON.stringify(nextComparable);
+    const updatedAt = changed ? nowIso : previous.updatedAt || item.updatedAt;
     return {
       ...item,
-      updatedAt: changed
-        ? nowIso
-        : previous.updatedAt || item.updatedAt || '1970-01-01T00:00:00.000Z',
+      ...(updatedAt ? { updatedAt } : {}),
     };
   });
 
