@@ -965,7 +965,7 @@ service cloud.firestore {
 
         allow create: if isVerifiedOwner(userId)
           && isValidId(userId)
-          && isTodayStateElementWriteAllowed(userId, docId, incoming().recordId)
+          && isTodayStateElementWriteAllowed(userId, docId, incoming().get('recordId', null))
           && isValidTodaySetDoc(incoming())
           && isValidTodaySetDocId(docId, incoming().dateKey, incoming().setNumber)
           && incoming().ownerId == userId
@@ -975,7 +975,7 @@ service cloud.firestore {
 
         allow update: if isVerifiedOwner(userId)
           && isValidId(userId)
-          && isTodayStateElementWriteAllowed(userId, docId, incoming().recordId)
+          && isTodayStateElementWriteAllowed(userId, docId, incoming().get('recordId', null))
           && isValidTodaySetDoc(incoming())
           && isValidTodaySetDocId(docId, incoming().dateKey, incoming().setNumber)
           && incoming().ownerId == existing().ownerId
@@ -1024,7 +1024,7 @@ service cloud.firestore {
 
         allow create: if isVerifiedOwner(userId)
           && isValidId(userId)
-          && isTodayStateElementWriteAllowed(userId, docId, incoming().feedbackId)
+          && isTodayStateElementWriteAllowed(userId, docId, incoming().get('feedbackId', null))
           && isValidTodayFeedbackDoc(incoming())
           && isValidTodayFeedbackDocId(docId, incoming().dateKey)
           && incoming().ownerId == userId
@@ -1034,7 +1034,7 @@ service cloud.firestore {
 
         allow update: if isVerifiedOwner(userId)
           && isValidId(userId)
-          && isTodayStateElementWriteAllowed(userId, docId, incoming().feedbackId)
+          && isTodayStateElementWriteAllowed(userId, docId, incoming().get('feedbackId', null))
           && isValidTodayFeedbackDoc(incoming())
           && isValidTodayFeedbackDocId(docId, incoming().dateKey)
           && incoming().ownerId == existing().ownerId
@@ -1076,7 +1076,7 @@ service cloud.firestore {
 
         allow create: if isVerifiedOwner(userId)
           && isValidId(userId)
-          && isTodayStateElementWriteAllowed(userId, docId, incoming().eventId)
+          && isTodayStateElementWriteAllowed(userId, docId, incoming().get('eventId', null))
           && isValidTodayPainEventDoc(incoming())
           && isValidTodayPainEventDocId(docId, incoming().dateKey, incoming().eventIndex)
           && incoming().ownerId == userId
@@ -1086,7 +1086,7 @@ service cloud.firestore {
 
         allow update: if isVerifiedOwner(userId)
           && isValidId(userId)
-          && isTodayStateElementWriteAllowed(userId, docId, incoming().eventId)
+          && isTodayStateElementWriteAllowed(userId, docId, incoming().get('eventId', null))
           && isValidTodayPainEventDoc(incoming())
           && isValidTodayPainEventDocId(docId, incoming().dateKey, incoming().eventIndex)
           && incoming().ownerId == existing().ownerId
