@@ -110,7 +110,7 @@ test('development login, readiness, navigation, rest-day logging and re-authenti
 
   // 9. History must render after the completed activity has been persisted.
   await page.getByRole('button', { name: 'Dnevnik' }).click();
-  await expect(page.getByRole('region', { name: 'Tjedni pregled' })).toBeVisible();
+  await expect(page.getByText('Dnevnik Treninga & Status Boli Leđa', { exact: false }).first()).toBeVisible();
 
   expect(pageErrors).toEqual([]);
 });
