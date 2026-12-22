@@ -719,7 +719,7 @@ service cloud.firestore {
     function hasMonotonicTodayStateDeletionLedger(incomingToday, existingToday) {
       let incomingLedger = incomingToday.get('deletionLedger', {});
       let existingLedger = existingToday.get('deletionLedger', {});
-      return incomingToday.dateKey != existingToday.dateKey
+      return incomingToday.dateKey > existingToday.dateKey
         || (
           incomingLedger is map
           && existingLedger is map
