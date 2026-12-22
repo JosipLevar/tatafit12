@@ -861,6 +861,7 @@ function TataFitDashboard({
       replacement,
       activeBenchmarkScaling
     );
+    const mutationAt = new Date().toISOString();
     const updated = {
       ...exerciseReplacements,
       [original.id]: safeReplacement,
@@ -889,6 +890,10 @@ function TataFitDashboard({
         new Date().toISOString()
       ),
       exerciseReplacements: updated,
+      exerciseReplacementVersions: {
+        ...(base.exerciseReplacementVersions || {}),
+        [original.id]: mutationAt,
+      },
     };
     todayStateRef.current = updatedState;
     setTodayState(updatedState);
@@ -898,14 +903,18 @@ function TataFitDashboard({
 
   const handleResetExercise = (exerciseId: string) => {
     const copy = { ...exerciseReplacements };
+    const mutationAt = new Date().toISOString();
     const removedIds = new Set<string>([exerciseId]);
+    const removedReplacementIds = new Set<string>();
     if (copy[exerciseId]?.id) {
       removedIds.add(copy[exerciseId].id);
+      removedReplacementIds.add(exerciseId);
     }
     delete copy[exerciseId];
     for (const [origId, repEx] of Object.entries(copy)) {
       if (repEx.id === exerciseId) {
         removedIds.add(repEx.id);
+        removedReplacementIds.add(origId);
         delete copy[origId];
       }
     }
@@ -933,6 +942,10 @@ function TataFitDashboard({
         new Date().toISOString()
       ),
       exerciseReplacements: copy,
+      deletedExerciseReplacements: {
+        ...(base.deletedExerciseReplacements || {}),
+        ...Object.fromEntries(Array.from(removedReplacementIds, id => [id, mutationAt])),
+      },
     };
     todayStateRef.current = updatedState;
     setTodayState(updatedState);
