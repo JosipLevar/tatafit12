@@ -210,7 +210,7 @@ export function sanitizeBenchmarkResult(raw: unknown): BenchmarkResult | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
   const dateKey = typeof obj.dateKey === 'string' ? obj.dateKey.trim() : '';
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) return null;
+  if (!isValidDateKey(dateKey)) return null;
 
   const id =
     typeof obj.id === 'string' && obj.id.trim().length > 0
