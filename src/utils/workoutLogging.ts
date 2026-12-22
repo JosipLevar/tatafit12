@@ -1269,38 +1269,75 @@ export function applyExerciseSetsToTodayState(
   exerciseId: string,
   nextSets: PerformedSetRecord[]
 ): TodayState {
-  const previousSets = state.exerciseSets?.[exerciseId];
-  const cleanSets = sanitizePerformedSetRecords(nextSets);
+  const previousSets = state.exerciseSets?.[exerciseId] || [];
+  const cleanSets = sanitizePerformedSetRecords(nextSets) || [];
+  const timestamp = new Date().toISOString();
+  const deletionOps: TodayStateDeletionTombstone[] = [];
+  const previousBySetNumber = new Map(previousSets.map(item => [item.setNumber, item]));
+
+  const identifiedSets = cleanSets.map(set => {
+    const previous = previousBySetNumber.get(set.setNumber);
+    if (previous && !previous.recordId) {
+      // Upgrade a legacy element to a stable ID and block stale pre-ID clients for this slot.
+      deletionOps.push(makeTodayStateDeletionTombstone(
+        state, 'set', exerciseId, { legacyKey: `setNumber:${set.setNumber}` }, timestamp
+      ));
+    }
+    return {
+      ...set,
+      recordId: set.recordId || previous?.recordId || generateWorkoutSessionId(state.dateKey, `set_${exerciseId}`),
+      updatedAt: timestamp,
+    };
+  });
+
+  const nextRecordIds = new Set(identifiedSets.map(item => item.recordId));
+  const nextSetNumbers = new Set(identifiedSets.map(item => item.setNumber));
+  for (const previous of previousSets) {
+    if (previous.recordId) {
+      if (!nextRecordIds.has(previous.recordId)) {
+        deletionOps.push(makeTodayStateDeletionTombstone(
+          state, 'set', exerciseId, { elementId: previous.recordId }, timestamp
+        ));
+      }
+    } else if (!nextSetNumbers.has(previous.setNumber)) {
+      deletionOps.push(makeTodayStateDeletionTombstone(
+        state, 'set', exerciseId, { legacyKey: `setNumber:${previous.setNumber}` }, timestamp
+      ));
+    }
+  }
+
   const nextExerciseSets: Record<string, PerformedSetRecord[]> = {
     ...(state.exerciseSets || {}),
   };
 
-  if (cleanSets && cleanSets.length > 0) {
-    nextExerciseSets[exerciseId] = cleanSets;
+  if (identifiedSets.length > 0) {
+    nextExerciseSets[exerciseId] = identifiedSets;
   } else {
     delete nextExerciseSets[exerciseId];
   }
 
   const existingFeedback = state.exerciseFeedback?.[exerciseId];
-  const unlinkedFeedback = unlinkDeletedSetsFromFeedback(existingFeedback, previousSets, cleanSets);
+  const unlinkedFeedback = unlinkDeletedSetsFromFeedback(existingFeedback, previousSets, identifiedSets);
   if (unlinkedFeedback && unlinkedFeedback !== existingFeedback) {
     const updatedFeedbackMap: Record<string, ExerciseExecutionFeedback> = {
       ...(state.exerciseFeedback || {}),
       [exerciseId]: {
         ...unlinkedFeedback,
-        updatedAt: new Date().toISOString(),
+        updatedAt: timestamp,
       },
     };
     return {
       ...state,
       exerciseSets: nextExerciseSets,
       exerciseFeedback: updatedFeedbackMap,
+      deletionTombstones: mergeTodayStateDeletionTombstones(state.deletionTombstones, deletionOps),
     };
   }
 
   return {
     ...state,
     exerciseSets: nextExerciseSets,
+    deletionTombstones: mergeTodayStateDeletionTombstones(state.deletionTombstones, deletionOps),
   };
 }
 
