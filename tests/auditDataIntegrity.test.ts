@@ -80,3 +80,25 @@ test('XP reconciliation excludes future-dated completed activity', () => {
   assert.equal(result.breakdown.length, 0);
   assert.equal(result.totalXp, 0);
 });
+
+
+test('benchmark scaling without an explicit date still excludes future measurements', () => {
+  const progression = {
+    calisthenicsLevel: 1,
+    animalFlowLevel: 1,
+    shadowBoxingLevel: 1,
+    challengePushups: 100,
+    benchmarkHistory: [{
+      id: 'future-benchmark-default-cutoff',
+      dateKey: '2999-01-01',
+      wallSitSeconds: 300,
+      plankSeconds: 300,
+      maxPushups: 50,
+      upperBackHoldSeconds: 100,
+      notes: '',
+    }],
+  } as unknown as UserProgression;
+  const scaling = computeBenchmarkScaling(progression, []);
+  assert.equal(scaling.hasBenchmark, false);
+  assert.equal(scaling.latestBenchmark, null);
+});
