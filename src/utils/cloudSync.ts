@@ -1788,6 +1788,7 @@ export async function syncAllWithCloud(
 
   let cloudProgression: Partial<UserProgression> | null = null;
   let cloudToday: Partial<TodayState> | null = null;
+  let profileExists = false;
   let localTodayForMerge: TodayState = localToday;
   let cloudLogs: WorkoutLog[] = [];
   const existingCloudLogIds = new Set<string>();
@@ -1797,6 +1798,7 @@ export async function syncAllWithCloud(
   try {
     const profileSnap: DocumentSnapshot = await getDoc(userRef);
     if (profileSnap.exists()) {
+      profileExists = true;
       const data = profileSnap.data();
       cloudProgression = (data.progression as Partial<UserProgression>) || null;
       const rootToday = (data.todayState as Partial<TodayState>) || null;
@@ -1822,29 +1824,31 @@ export async function syncAllWithCloud(
     handleFirestoreError(error, OperationType.GET, profilePath);
   }
 
-  try {
-    const localDeletionLedger = await loadTodayStateDeletionLedger(user.uid, localToday.dateKey);
-    localTodayForMerge = {
-      ...localToday,
-      deletionLedger: mergeDeletionLedgerEntries(localToday.deletionLedger, localDeletionLedger),
-    };
-
-    if (cloudToday && typeof cloudToday.dateKey === 'string') {
-      const cloudDeletionLedger =
-        cloudToday.dateKey === localToday.dateKey
-          ? localDeletionLedger
-          : await loadTodayStateDeletionLedger(user.uid, cloudToday.dateKey);
-      cloudToday = {
-        ...cloudToday,
-        deletionLedger: mergeDeletionLedgerEntries(
-          cloudToday.deletionLedger as Record<string, string> | undefined,
-          cloudDeletionLedger
-        ),
+  if (profileExists) {
+    try {
+      const localDeletionLedger = await loadTodayStateDeletionLedger(user.uid, localToday.dateKey);
+      localTodayForMerge = {
+        ...localToday,
+        deletionLedger: mergeDeletionLedgerEntries(localToday.deletionLedger, localDeletionLedger),
       };
+
+      if (cloudToday && typeof cloudToday.dateKey === 'string') {
+        const cloudDeletionLedger =
+          cloudToday.dateKey === localToday.dateKey
+            ? localDeletionLedger
+            : await loadTodayStateDeletionLedger(user.uid, cloudToday.dateKey);
+        cloudToday = {
+          ...cloudToday,
+          deletionLedger: mergeDeletionLedgerEntries(
+            cloudToday.deletionLedger as Record<string, string> | undefined,
+            cloudDeletionLedger
+          ),
+        };
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, `${profilePath}/todayStateDeletions`);
+      throw error;
     }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, `${profilePath}/todayStateDeletions`);
-    throw error;
   }
 
   try {
