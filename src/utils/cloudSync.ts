@@ -1788,6 +1788,7 @@ export async function syncAllWithCloud(
 
   let cloudProgression: Partial<UserProgression> | null = null;
   let cloudToday: Partial<TodayState> | null = null;
+  let localTodayForMerge: TodayState = localToday;
   let cloudLogs: WorkoutLog[] = [];
   const existingCloudLogIds = new Set<string>();
   let incompleteWritingLogs: IncompleteWritingCloudLogInfo[] = [];
@@ -1819,6 +1820,31 @@ export async function syncAllWithCloud(
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, profilePath);
+  }
+
+  try {
+    const localDeletionLedger = await loadTodayStateDeletionLedger(user.uid, localToday.dateKey);
+    localTodayForMerge = {
+      ...localToday,
+      deletionLedger: mergeDeletionLedgerEntries(localToday.deletionLedger, localDeletionLedger),
+    };
+
+    if (cloudToday && typeof cloudToday.dateKey === 'string') {
+      const cloudDeletionLedger =
+        cloudToday.dateKey === localToday.dateKey
+          ? localDeletionLedger
+          : await loadTodayStateDeletionLedger(user.uid, cloudToday.dateKey);
+      cloudToday = {
+        ...cloudToday,
+        deletionLedger: mergeDeletionLedgerEntries(
+          cloudToday.deletionLedger as Record<string, string> | undefined,
+          cloudDeletionLedger
+        ),
+      };
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, `${profilePath}/todayStateDeletions`);
+    throw error;
   }
 
   try {
