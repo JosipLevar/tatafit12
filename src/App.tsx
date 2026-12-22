@@ -1167,10 +1167,11 @@ function TataFitDashboard({
 
   const handleMoveTodayLogToYesterday = () => {
     const yesterdayStr = getZagrebYesterdayDateString(currentDateStr);
-    const todayActiveLog = getMovableMainSlotLog(workoutLogsRef.current, currentDateStr);
+    const currentLogs = workoutLogsRef.current;
+    const todayActiveLog = getMovableMainSlotLog(currentLogs, currentDateStr);
     if (!todayActiveLog) return;
 
-    const yesterdayOccupied = workoutLogs.some(
+    const yesterdayOccupied = currentLogs.some(
       l =>
         l.dateKey === yesterdayStr &&
         !isStandaloneTataModeLog(l) &&
@@ -1194,7 +1195,7 @@ function TataFitDashboard({
     const nextLogs = replaceWorkoutLogs(
       [
         movedLog,
-        ...workoutLogs.filter(
+        ...currentLogs.filter(
           l =>
             getCanonicalWorkoutLogIdentity(l) !== originalIdentity &&
             !(l.dateKey === yesterdayStr && l.status === 'skipped')
