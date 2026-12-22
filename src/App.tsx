@@ -950,6 +950,7 @@ function TataFitDashboard({
       completedExerciseIds: [],
       skippedExerciseIds: [],
       exerciseStatusVersions: {},
+      deletionLedger: todayStateRef.current.deletionLedger,
       deletedExerciseSets: {},
       deletedExerciseFeedback: {},
       deletedPainEvents: {},
