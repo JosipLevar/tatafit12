@@ -52,9 +52,22 @@ test('development login, readiness, navigation, rest-day logging and re-authenti
   await page.getByRole('button', { name: 'Spremi procjenu' }).click();
   await expect(readinessHeading).toBeHidden();
 
-  // 3. Bottom navigation must switch between all three primary application areas.
+  // 3. Five-destination navigation and Rewards store route must work with browser history.
   await page.getByRole('button', { name: 'Nagrade', exact: true }).click();
   await expect(page).toHaveURL(/\/rewards$/);
+  await expect(page.getByText('Sustav Nagrada & Bedževi')).toBeVisible();
+  await page.getByTestId('rewards-section-store').click();
+  await expect.poll(() => page.url()).toContain('/rewards/store');
+  const xpStoreDialog = page.getByRole('dialog', { name: 'Tata Trgovina Nagrada' });
+  await expect(xpStoreDialog).toBeVisible();
+  await page.goBack();
+  await expect.poll(() => page.url()).toContain('/rewards');
+  await expect(xpStoreDialog).toBeHidden();
+  await page.goForward();
+  await expect.poll(() => page.url()).toContain('/rewards/store');
+  await expect(xpStoreDialog).toBeVisible();
+  await page.getByRole('button', { name: 'Zatvori trgovinu' }).click();
+  await expect.poll(() => page.url()).toContain('/rewards');
   await page.getByRole('button', { name: 'Dnevnik', exact: true }).click();
   await expect(page).toHaveURL(/\/diary$/);
   await expect(page.getByText('Dnevnik Treninga & Status Boli Leđa', { exact: false }).first()).toBeVisible();
