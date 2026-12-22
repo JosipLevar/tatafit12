@@ -4,6 +4,7 @@ import {
   getDefaultProgression,
   TodayState,
 } from '../src/utils/storage';
+import { mergeTodayStatesSafely } from '../src/utils/workoutLogging';
 import {
   mergeCloudAndLocalData,
   sanitizeProgressionForFirestore,
@@ -37,6 +38,122 @@ function makeProgression(updatedAt: string, overrides: Record<string, unknown> =
     ...overrides,
   };
 }
+
+describe('P1.8 TodayState deletion integrity', () => {
+  it('does not resurrect a completed/skipped status removed on the newer device', () => {
+    const local = {
+      ...makeToday('2026-12-21T15:00:00.000Z', 'same_workout'),
+      completedExerciseIds: [],
+      skippedExerciseIds: [],
+      exerciseStatusVersions: {
+        squat: { status: 'unconfirmed', updatedAt: '2026-12-21T15:00:00.000Z' },
+      },
+    } as TodayState;
+    const remote = {
+      ...makeToday('2026-12-21T14:00:00.000Z', 'same_workout'),
+      completedExerciseIds: ['squat'],
+      skippedExerciseIds: [],
+      exerciseStatusVersions: {
+        squat: { status: 'completed', updatedAt: '2026-12-21T14:00:00.000Z' },
+      },
+    } as TodayState;
+
+    const merged = mergeTodayStatesSafely(local, remote, DATE);
+    assert.deepEqual(merged.completedExerciseIds, []);
+    assert.deepEqual(merged.skippedExerciseIds, []);
+  });
+
+  it('keeps deleted set tombstones while preserving a different newer remote set', () => {
+    const set = (setNumber: number, updatedAt: string) => ({
+      setNumber,
+      status: 'completed' as const,
+      reps: 10,
+      updatedAt,
+    });
+    const local = {
+      ...makeToday('2026-12-21T15:00:00.000Z', 'same_workout'),
+      exerciseSets: { squat: [set(1, '2026-12-21T12:00:00.000Z')] },
+      deletedExerciseSets: { squat: { '2': '2026-12-21T15:00:00.000Z' } },
+    } as TodayState;
+    const remote = {
+      ...makeToday('2026-12-21T16:00:00.000Z', 'same_workout'),
+      exerciseSets: {
+        squat: [
+          set(1, '2026-12-21T12:00:00.000Z'),
+          set(2, '2026-12-21T14:00:00.000Z'),
+          set(3, '2026-12-21T16:00:00.000Z'),
+        ],
+      },
+    } as TodayState;
+
+    const merged = mergeTodayStatesSafely(local, remote, DATE);
+    assert.deepEqual(merged.exerciseSets?.squat.map(item => item.setNumber), [1, 3]);
+    assert.equal((merged as TodayState & { deletedExerciseSets?: Record<string, Record<string, string>> })
+      .deletedExerciseSets?.squat?.['2'], '2026-12-21T15:00:00.000Z');
+  });
+
+  it('does not resurrect a deleted pain event but preserves another independently recorded event', () => {
+    const removed = {
+      location: 'knee', side: 'left', intensity: 3, onset: 'during_exercise', setNumber: 1,
+    };
+    const kept = {
+      location: 'hip', side: 'right', intensity: 2, onset: 'after_exercise', setNumber: 2,
+    };
+    const local = {
+      ...makeToday('2026-12-21T15:00:00.000Z', 'same_workout'),
+      exerciseFeedback: { squat: { rpe: 6, updatedAt: '2026-12-21T15:00:00.000Z' } },
+      deletedPainEvents: {
+        squat: { 'knee|left|3|during_exercise|1|': '2026-12-21T15:00:00.000Z' },
+      },
+    } as TodayState;
+    const remote = {
+      ...makeToday('2026-12-21T16:00:00.000Z', 'same_workout'),
+      exerciseFeedback: {
+        squat: {
+          rpe: 7,
+          updatedAt: '2026-12-21T16:00:00.000Z',
+          painEvents: [
+            { ...removed, updatedAt: '2026-12-21T14:00:00.000Z' },
+            { ...kept, updatedAt: '2026-12-21T16:00:00.000Z' },
+          ],
+        },
+      },
+    } as TodayState;
+
+    const merged = mergeTodayStatesSafely(local, remote, DATE);
+    assert.deepEqual(
+      merged.exerciseFeedback?.squat.painEvents?.map(event => event.location),
+      ['hip']
+    );
+  });
+
+  it('does not resurrect an entire feedback entry after an explicit deletion', () => {
+    const local = {
+      ...makeToday('2026-12-21T15:00:00.000Z', 'same_workout'),
+      exerciseFeedback: {},
+      deletedExerciseFeedback: { squat: '2026-12-21T15:00:00.000Z' },
+    } as TodayState;
+    const remote = {
+      ...makeToday('2026-12-21T14:00:00.000Z', 'same_workout'),
+      exerciseFeedback: { squat: { rpe: 8, updatedAt: '2026-12-21T14:00:00.000Z' } },
+    } as TodayState;
+
+    const merged = mergeTodayStatesSafely(local, remote, DATE);
+    assert.equal(merged.exerciseFeedback?.squat, undefined);
+  });
+
+  it('allows an explicitly recreated set/event whose version is newer than its deletion marker', () => {
+    const local = {
+      ...makeToday('2026-12-21T16:00:00.000Z', 'same_workout'),
+      exerciseSets: {
+        squat: [{ setNumber: 2, status: 'completed', reps: 8, updatedAt: '2026-12-21T16:00:00.000Z' }],
+      },
+      deletedExerciseSets: { squat: { '2': '2026-12-21T15:00:00.000Z' } },
+    } as TodayState;
+    const merged = mergeTodayStatesSafely(local, null, DATE);
+    assert.deepEqual(merged.exerciseSets?.squat.map(item => item.setNumber), [2]);
+  });
+});
 
 describe('C6.3 cross-device sync conflict resolution', () => {
   it('uses progression mutation timestamps instead of unrelated XP activity to resolve mutable fields', () => {
