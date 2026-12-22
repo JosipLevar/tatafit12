@@ -580,6 +580,7 @@ export function loadTodayState(
           exerciseSets: sanitizeExerciseSetsMap(parsed.exerciseSets),
           exerciseFeedback: sanitizeExerciseFeedbackMap(parsed.exerciseFeedback),
           deletionTombstones: sanitizeTodayStateDeletionTombstones(parsed.deletionTombstones),
+          statusUpdatedAt: sanitizeExerciseStatusUpdatedAtMap(parsed.statusUpdatedAt),
           sessionStartedAt,
           customWorkoutSwap: parsed.customWorkoutSwap || null,
           customAiWorkout: parsed.customAiWorkout || null,
