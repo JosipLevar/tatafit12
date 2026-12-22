@@ -3670,43 +3670,26 @@ export async function deleteWorkoutLogWithAdapter(params: {
   const resolved = resolveAnyStoredWorkoutSessionId(log.sessionId);
   const matchedDocIds = new Set<string>();
 
+  // Always enumerate the complete parent collection for session-bound deletions.
+  // Candidate docIds are only hints: legacy migrations and stale devices can leave
+  // duplicate copies under other workoutId-derived paths even when one canonical
+  // copy is already present. A partial candidate hit must never suppress the scan.
   if (resolved) {
-    const candidateDocIds = new Set<string>();
-    candidateDocIds.add(makeSafeLogDocId(log));
-    const previousDocId = makePreviousSessionLogDocId(log);
-    if (previousDocId) {
-      candidateDocIds.add(previousDocId);
-    }
-
-    for (const candidateId of candidateDocIds) {
-      const parentData = await adapter.getParentDoc(candidateId);
+    const allParents = await adapter.listAllParentDocs();
+    for (const snap of allParents) {
       if (
-        parentData &&
-        parentData.sessionId === resolved.sessionId &&
-        parentData.dateKey === log.dateKey
+        snap.data.sessionId === resolved.sessionId &&
+        snap.data.dateKey === log.dateKey
       ) {
-        matchedDocIds.add(candidateId);
-      }
-    }
-
-    // Fallback scan if unmigrated doc lives under a different workoutId-derived docId on the SAME dateKey
-    if (matchedDocIds.size === 0) {
-      const allParents = await adapter.listAllParentDocs();
-      for (const snap of allParents) {
-        if (
-          snap.data.sessionId === resolved.sessionId &&
-          snap.data.dateKey === log.dateKey
-        ) {
-          matchedDocIds.add(snap.id);
-        }
+        matchedDocIds.add(snap.id);
       }
     }
   } else {
-    // Legacy log without sessionId: target strictly `${dateKey}__${cleanWorkout}` and refuse
+    // Legacy log without sessionId: target strictly its exact docId and refuse
     // to delete any document that belongs to a session-bound log.
     const legacyDocId = makeSafeLogDocId(log);
     const parentData = await adapter.getParentDoc(legacyDocId);
-    if (!parentData || !resolveAnyStoredWorkoutSessionId(parentData.sessionId)) {
+    if (parentData && !resolveAnyStoredWorkoutSessionId(parentData.sessionId)) {
       matchedDocIds.add(legacyDocId);
     }
   }
