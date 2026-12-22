@@ -31,6 +31,7 @@ import {
 } from '../data/exerciseCatalog';
 import {
   clearPendingWorkoutLogDeletion,
+  loadPendingWorkoutLogDeletions,
   TodayState,
 } from './storage';
 import { getZagrebDateString } from './dateUtils';
@@ -1786,7 +1787,8 @@ export async function loadCloudOnlyForUser(
 export function subscribeToCloudData(
   user: User,
   onProfileUpdate: (progression: Partial<UserProgression>, todayState: Partial<TodayState>) => void,
-  onLogsUpdate: (logs: WorkoutLog[]) => void
+  onLogsUpdate: (logs: WorkoutLog[]) => void,
+  getPendingLocalDeletionLogs?: () => WorkoutLog[]
 ): Unsubscribe {
   if (!user.emailVerified) {
     return () => {};
@@ -1851,6 +1853,9 @@ export function subscribeToCloudData(
     const tombstones = await fetchAllWorkoutLogDeletionTombstones(user.uid);
     if (!active || currentSeq !== logsSeq) return;
     const deletedIdentities = new Set(tombstones.map(item => item.identityKey));
+    const pendingLocalIdentities = new Set(
+      (getPendingLocalDeletionLogs?.() || []).map(log => getCanonicalWorkoutLogIdentity(log))
+    );
     const deletedDocIds = new Set(tombstones.map(item => item.id));
     const activeRawDocs = rawDocs.filter(snap => {
       if (deletedDocIds.has(snap.id)) return false;
@@ -1859,14 +1864,18 @@ export function subscribeToCloudData(
         workoutId: typeof snap.data.workoutId === 'string' ? snap.data.workoutId : '',
         sessionId: typeof snap.data.sessionId === 'string' ? snap.data.sessionId : undefined,
       });
-      return !deletedIdentities.has(identity);
+      return !deletedIdentities.has(identity) && !pendingLocalIdentities.has(identity);
     });
     const hydrated = await hydrateNormalizedWorkoutLogDocs(user.uid, activeRawDocs);
     if (!active || currentSeq !== logsSeq) return;
     const logsForMerge = filterWorkoutLogsByDeletionTombstones([
       ...hydrated.completeLogs,
       ...hydrated.incompleteWritingLogs.map(w => w.incompleteMarkerLog),
-    ], tombstones);
+    ], tombstones).filter(
+      log => !new Set((getPendingLocalDeletionLogs?.() || []).map(item => getCanonicalWorkoutLogIdentity(item))).has(
+        getCanonicalWorkoutLogIdentity(log)
+      )
+    );
     logsForMerge.sort((a, b) => b.dateKey.localeCompare(a.dateKey));
     onLogsUpdate(logsForMerge);
   };
