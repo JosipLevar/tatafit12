@@ -10,6 +10,7 @@ import {
   TataWorkoutMode,
   WorkoutLog,
   WorkoutMetrics,
+  TodayStateDeletionTombstone,
 } from '../types/workout';
 import { getExerciseMetadata } from '../data/exerciseCatalog';
 import {
@@ -27,6 +28,7 @@ import {
   sanitizeExerciseSetsMap,
   sanitizePerformedSetRecords,
   sanitizeWorkoutSessionId,
+  sanitizeTodayStateDeletionTombstones,
   validatePerformedSetLoad,
 } from './workoutLogSanitizer';
 import { unlinkDeletedSetsFromFeedback } from './painTracking';
@@ -220,34 +222,138 @@ export function scopeTodayStateToWorkout(
  * (`rpe`, `executionQuality`, `painRating`, `painEvents`, `explicitPainFreeConfirmed`, `updatedAt`).
  * Removes the entry cleanly when all feedback fields are cleared.
  */
+function mergeTodayStateDeletionTombstones(
+  existing: TodayStateDeletionTombstone[] | undefined,
+  additions: TodayStateDeletionTombstone[]
+): TodayStateDeletionTombstone[] {
+  return sanitizeTodayStateDeletionTombstones([...(existing || []), ...additions]);
+}
+
+function makeTodayStateDeletionTombstone(
+  state: TodayState,
+  kind: TodayStateDeletionTombstone['kind'],
+  exerciseId: string,
+  identity: { elementId?: string; legacyKey?: string },
+  deletedAt: string
+): TodayStateDeletionTombstone {
+  return {
+    kind,
+    exerciseId,
+    workoutId: state.workoutId || null,
+    ...identity,
+    deletedAt,
+  };
+}
+
+function getPainEventIdentityKey(event: ExercisePainEvent): string {
+  return `${event.location}|${event.side}|${event.intensity}|${event.onset}|${event.setNumber ?? ''}|${event.note ?? ''}`;
+}
+
 export function applyExerciseFeedbackToTodayState(
   state: TodayState,
   exId: string,
   nextEntry: ExerciseExecutionFeedback,
   nowIso?: string
 ): TodayState {
+  const timestamp = nowIso || new Date().toISOString();
+  const previous = state.exerciseFeedback?.[exId];
   const sanitizedWithoutTimestamp = sanitizeExerciseExecutionFeedback(nextEntry);
   const nextMap: Record<string, ExerciseExecutionFeedback> = {
     ...(state.exerciseFeedback || {}),
   };
+  const deletionOps: TodayStateDeletionTombstone[] = [];
 
   if (!sanitizedWithoutTimestamp) {
-    delete nextMap[exId];
-  } else {
-    const withTimestamp = sanitizeExerciseExecutionFeedback({
-      ...sanitizedWithoutTimestamp,
-      updatedAt: sanitizedWithoutTimestamp.updatedAt || nowIso || new Date().toISOString(),
-    });
-    if (withTimestamp) {
-      nextMap[exId] = withTimestamp;
-    } else {
-      delete nextMap[exId];
+    if (previous) {
+      deletionOps.push(makeTodayStateDeletionTombstone(
+        state, 'feedback', exId,
+        previous.feedbackId ? { elementId: previous.feedbackId } : { legacyKey: 'feedback' },
+        timestamp
+      ));
+      (previous.painEvents || []).forEach((event, index) => {
+        deletionOps.push(makeTodayStateDeletionTombstone(
+          state, 'pain_event', exId,
+          event.eventId
+            ? { elementId: event.eventId }
+            : { legacyKey: `eventIndex:${event.legacyEventIndex ?? index}` },
+          timestamp
+        ));
+      });
     }
+    delete nextMap[exId];
+    return {
+      ...state,
+      exerciseFeedback: nextMap,
+      deletionTombstones: mergeTodayStateDeletionTombstones(state.deletionTombstones, deletionOps),
+    };
+  }
+
+  const feedbackId = sanitizedWithoutTimestamp.feedbackId || previous?.feedbackId ||
+    generateWorkoutSessionId(state.dateKey, `feedback_${exId}`);
+  const previousEvents = previous?.painEvents || [];
+  const usedPreviousEventIndexes = new Set<number>();
+  const nextPainEvents = (sanitizedWithoutTimestamp.painEvents || []).map((event, index) => {
+    let previousIndex = -1;
+    if (event.eventId) {
+      previousIndex = previousEvents.findIndex((candidate, candidateIndex) =>
+        candidate.eventId === event.eventId && !usedPreviousEventIndexes.has(candidateIndex)
+      );
+    } else {
+      previousIndex = previousEvents.findIndex((candidate, candidateIndex) =>
+        !usedPreviousEventIndexes.has(candidateIndex) &&
+        getPainEventIdentityKey(candidate) === getPainEventIdentityKey(event)
+      );
+    }
+
+    const prior = previousIndex >= 0 ? previousEvents[previousIndex] : undefined;
+    if (previousIndex >= 0) usedPreviousEventIndexes.add(previousIndex);
+    if (prior && !prior.eventId) {
+      deletionOps.push(makeTodayStateDeletionTombstone(
+        state, 'pain_event', exId,
+        { legacyKey: `eventIndex:${prior.legacyEventIndex ?? previousIndex}` },
+        timestamp
+      ));
+    }
+    return {
+      ...event,
+      eventId: event.eventId || prior?.eventId || generateWorkoutSessionId(state.dateKey, `pain_${exId}`),
+      ...(event.legacyEventIndex !== undefined ? { legacyEventIndex: event.legacyEventIndex } : {}),
+    };
+  });
+
+  previousEvents.forEach((event, index) => {
+    if (usedPreviousEventIndexes.has(index)) return;
+    deletionOps.push(makeTodayStateDeletionTombstone(
+      state, 'pain_event', exId,
+      event.eventId
+        ? { elementId: event.eventId }
+        : { legacyKey: `eventIndex:${event.legacyEventIndex ?? index}` },
+      timestamp
+    ));
+  });
+
+  if (previous && !previous.feedbackId) {
+    deletionOps.push(makeTodayStateDeletionTombstone(
+      state, 'feedback', exId, { legacyKey: 'feedback' }, timestamp
+    ));
+  }
+
+  const withTimestamp = sanitizeExerciseExecutionFeedback({
+    ...sanitizedWithoutTimestamp,
+    feedbackId,
+    painEvents: nextPainEvents,
+    updatedAt: sanitizedWithoutTimestamp.updatedAt || timestamp,
+  });
+  if (withTimestamp) {
+    nextMap[exId] = withTimestamp;
+  } else {
+    delete nextMap[exId];
   }
 
   return {
     ...state,
     exerciseFeedback: nextMap,
+    deletionTombstones: mergeTodayStateDeletionTombstones(state.deletionTombstones, deletionOps),
   };
 }
 
