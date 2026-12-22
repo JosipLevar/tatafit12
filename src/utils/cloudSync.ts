@@ -2039,8 +2039,11 @@ export function subscribeToCloudData(
         /^\d{4}-\d{2}-\d{2}$/.test(rootToday.dateKey)
       ) {
         const { sessionKey } = resolveSessionIdentity(rootToday.workoutId);
-        void fetchAllActiveTodaySessionSubcollections(user.uid, rootToday.dateKey, sessionKey)
-          .then(sub => {
+        void Promise.all([
+          fetchAllActiveTodaySessionSubcollections(user.uid, rootToday.dateKey, sessionKey),
+          loadTodayStateDeletionLedger(user.uid, rootToday.dateKey),
+        ])
+          .then(([sub, deletionLedger]) => {
             if (!active || currentSeq !== profileSeq) return;
             const hydratedToday =
               reassembleTodayStateFromSubcollections(rootToday, {
@@ -2048,12 +2051,18 @@ export function subscribeToCloudData(
                 feedback: sub.feedback.docs.map(d => d.data),
                 painEvents: sub.painEvents.docs.map(d => d.data),
               }) || rootToday;
-            onProfileUpdate(progression, hydratedToday);
+            onProfileUpdate(progression, {
+              ...hydratedToday,
+              deletionLedger: mergeDeletionLedgerEntries(
+                hydratedToday.deletionLedger,
+                deletionLedger
+              ),
+            });
           })
           .catch(error => {
-            // Operational Rule #1: Never overwrite local TodayState with partial subcollection data
+            // Operational Rule #1: Never overwrite local TodayState without complete children and deletion markers.
             try {
-              handleFirestoreError(error, OperationType.LIST, `${profilePath}/todaySets`);
+              handleFirestoreError(error, OperationType.LIST, `${profilePath}/todayStateDeletions`);
             } catch {
               // Logged structured error; aborted cleanly without emitting partial update
             }
