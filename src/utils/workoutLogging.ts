@@ -239,9 +239,9 @@ export function trackTodayStateStatusChanges(
   const nextCompleted = new Set(next.completedExerciseIds || []);
   const previousSkipped = new Set(previous.skippedExerciseIds || []);
   const nextSkipped = new Set(next.skippedExerciseIds || []);
-  const statusGenerationIds = mergeExerciseStatusGenerationIdsMaps(
-    previous.statusGenerationIds,
-    next.statusGenerationIds
+  const statusUpdatedAt = mergeExerciseStatusUpdatedAtMaps(
+    previous.statusUpdatedAt,
+    next.statusUpdatedAt
   );
   const deletionOps: TodayStateDeletionTombstone[] = [];
 
@@ -269,17 +269,17 @@ export function trackTodayStateStatusChanges(
   }
 
   for (const exerciseId of nextCompleted) {
-    if (!previousCompleted.has(exerciseId) || !statusGenerationIds[exerciseId]?.completed) {
-      statusGenerationIds[exerciseId] = {
-        ...(statusGenerationIds[exerciseId] || {}),
+    if (!previousCompleted.has(exerciseId) || !statusUpdatedAt[exerciseId]?.completed) {
+      statusUpdatedAt[exerciseId] = {
+        ...(statusUpdatedAt[exerciseId] || {}),
         completed: timestamp,
       };
     }
   }
   for (const exerciseId of nextSkipped) {
-    if (!previousSkipped.has(exerciseId) || !statusGenerationIds[exerciseId]?.skipped) {
-      statusGenerationIds[exerciseId] = {
-        ...(statusGenerationIds[exerciseId] || {}),
+    if (!previousSkipped.has(exerciseId) || !statusUpdatedAt[exerciseId]?.skipped) {
+      statusUpdatedAt[exerciseId] = {
+        ...(statusUpdatedAt[exerciseId] || {}),
         skipped: timestamp,
       };
     }
@@ -287,7 +287,7 @@ export function trackTodayStateStatusChanges(
 
   return {
     ...next,
-    statusGenerationIds,
+    statusUpdatedAt,
     deletionTombstones: mergeTodayStateDeletionTombstones(next.deletionTombstones, deletionOps),
   };
 }
@@ -319,7 +319,7 @@ export function filterTodayStateElementsByTombstones<T extends Partial<TodayStat
   const feedbackTombstones = relevant.filter(item => item.kind === 'feedback');
   const painTombstones = relevant.filter(item => item.kind === 'pain_event');
   const statusTombstones = relevant.filter(item => item.kind === 'exercise_status');
-  const statusGenerationIds = sanitizeExerciseStatusGenerationIdsMap(state.statusGenerationIds);
+  const statusUpdatedAt = sanitizeExerciseStatusUpdatedAtMap(state.statusUpdatedAt);
   const completedDeletes = new Map<string, string>();
   const skippedDeletes = new Map<string, string>();
   for (const item of statusTombstones) {
@@ -338,12 +338,12 @@ export function filterTodayStateElementsByTombstones<T extends Partial<TodayStat
   }
   const completedExerciseIds = (state.completedExerciseIds || []).filter(id => {
     const deletedAt = completedDeletes.get(id);
-    const updatedAt = statusGenerationIds[id]?.completed;
+    const updatedAt = statusUpdatedAt[id]?.completed;
     return !deletedAt || Boolean(updatedAt && updatedAt > deletedAt);
   });
   const skippedExerciseIds = (state.skippedExerciseIds || []).filter(id => {
     const deletedAt = skippedDeletes.get(id);
-    const updatedAt = statusGenerationIds[id]?.skipped;
+    const updatedAt = statusUpdatedAt[id]?.skipped;
     return !deletedAt || Boolean(updatedAt && updatedAt > deletedAt);
   });
 
@@ -394,7 +394,7 @@ export function filterTodayStateElementsByTombstones<T extends Partial<TodayStat
     ...state,
     ...(state.completedExerciseIds !== undefined || completedDeletes.size > 0 ? { completedExerciseIds } : {}),
     ...(state.skippedExerciseIds !== undefined || skippedDeletes.size > 0 ? { skippedExerciseIds } : {}),
-    ...(state.statusGenerationIds !== undefined ? { statusGenerationIds } : {}),
+    ...(state.statusUpdatedAt !== undefined ? { statusUpdatedAt } : {}),
     ...(state.exerciseSets !== undefined ? { exerciseSets } : {}),
     ...(state.exerciseFeedback !== undefined ? { exerciseFeedback } : {}),
   } as T;
@@ -1172,12 +1172,12 @@ function painEventKey(e: ExercisePainEvent): string {
   return `${e.location}|${e.side}|${e.intensity}|${e.onset}|${e.setNumber ?? ''}|${e.note ?? ''}`;
 }
 
-export function mergeExerciseStatusGenerationIdsMaps(
+export function mergeExerciseStatusUpdatedAtMaps(
   local: Record<string, { completed?: string; skipped?: string }> | undefined,
   remote: Record<string, { completed?: string; skipped?: string }> | undefined
 ): Record<string, { completed?: string; skipped?: string }> {
-  const localClean = sanitizeExerciseStatusGenerationIdsMap(local);
-  const remoteClean = sanitizeExerciseStatusGenerationIdsMap(remote);
+  const localClean = sanitizeExerciseStatusUpdatedAtMap(local);
+  const remoteClean = sanitizeExerciseStatusUpdatedAtMap(remote);
   const result: Record<string, { completed?: string; skipped?: string }> = { ...localClean };
   for (const [exerciseId, remoteValue] of Object.entries(remoteClean)) {
     const current = result[exerciseId] || {};
@@ -1447,9 +1447,9 @@ export function mergeTodayStatesSafely(
     filteredRemote.exerciseFeedback,
     preferRemoteOnConflict
   );
-  const mergedStatusUpdatedAt = mergeExerciseStatusGenerationIdsMaps(
-    filteredLocal.statusGenerationIds,
-    filteredRemote.statusGenerationIds
+  const mergedStatusUpdatedAt = mergeExerciseStatusUpdatedAtMaps(
+    filteredLocal.statusUpdatedAt,
+    filteredRemote.statusUpdatedAt
   );
   const mergedStartedAt = pickEarlierSessionStartedAt(
     localToday.sessionStartedAt,
@@ -1460,7 +1460,7 @@ export function mergeTodayStatesSafely(
     dateKey: currentZagrebDate,
     ...(mergedUpdatedAt ? { updatedAt: mergedUpdatedAt } : {}),
     deletionTombstones: mergedTombstones,
-    statusGenerationIds: mergedStatusUpdatedAt,
+    statusUpdatedAt: mergedStatusUpdatedAt,
     workoutId: localWid || remoteWid || null,
     completedExerciseIds: mergedCompleted,
     skippedExerciseIds: mergedSkipped,
