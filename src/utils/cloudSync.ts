@@ -1214,8 +1214,12 @@ export async function saveProfileToCloud(
   const profilePath = `users/${user.uid}`;
   const ref = doc(db, 'users', user.uid);
   const safeProg = sanitizeProgressionForFirestore(progression);
-  const safeToday = sanitizeTodayStateForFirestore(todayState);
-  const bundle = buildNormalizedTodayStateBundle(todayState, user.uid);
+  let effectiveToday = filterTodayStateElementsByTombstones(
+    todayState,
+    sanitizeTodayStateDeletionTombstones(todayState.deletionTombstones)
+  );
+  let safeToday = sanitizeTodayStateForFirestore(effectiveToday);
+  let bundle = buildNormalizedTodayStateBundle(effectiveToday, user.uid);
   const displayName = (user.displayName || 'Joža').slice(0, 80);
 
   try {
@@ -1231,6 +1235,13 @@ export async function saveProfileToCloud(
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+
+      // The parent must exist before Security Rules permit creation of deletion markers.
+      await persistTodayStateDeletionTombstones(user.uid, effectiveToday);
+      const initialLedger = await fetchAllTodayStateDeletionTombstones(user.uid);
+      effectiveToday = attachTodayStateDeletionTombstones(effectiveToday, initialLedger) as TodayState;
+      safeToday = sanitizeTodayStateForFirestore(effectiveToday);
+      bundle = buildNormalizedTodayStateBundle(effectiveToday, user.uid);
 
       const initialOps: Array<{ ref: ReturnType<typeof doc>; payload: Record<string, unknown> }> = [
         ...bundle.sets.map(item => ({
@@ -1250,7 +1261,13 @@ export async function saveProfileToCloud(
       return;
     }
 
-    // Existing profile:
+    // Existing profile: publish pending deletion markers before any child upsert or diff-delete.
+    await persistTodayStateDeletionTombstones(user.uid, effectiveToday);
+    const deletionLedger = await fetchAllTodayStateDeletionTombstones(user.uid);
+    effectiveToday = attachTodayStateDeletionTombstones(effectiveToday, deletionLedger) as TodayState;
+    safeToday = sanitizeTodayStateForFirestore(effectiveToday);
+    bundle = buildNormalizedTodayStateBundle(effectiveToday, user.uid);
+
     // Step 1: Exhaustive cursor-paginated read of ALL 3 active session subcollections scoped strictly to
     // (ownerId, dateKey, sessionKey). If ANY collection fails to complete reading, abort immediately:
     // NO diff-delete, NO stripping of legacy inline fields.
