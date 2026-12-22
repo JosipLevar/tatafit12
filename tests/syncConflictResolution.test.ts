@@ -12,6 +12,10 @@ import {
 } from '../src/utils/workoutLogging';
 import { toggleExerciseCompletedStatus } from '../src/utils/workoutExecution';
 import {
+  buildNormalizedTodayStateBundle,
+  reassembleTodayStateFromSubcollections,
+} from '../src/utils/normalizedFirestoreCodec';
+import {
   mergeCloudAndLocalData,
   sanitizeProgressionForFirestore,
   sanitizeTodayStateForFirestore,
@@ -180,6 +184,58 @@ describe('P1.8 TodayState deletion integrity', () => {
 
     const merged = mergeTodayStatesSafely(local, remote, DATE);
     assert.equal(merged.exerciseFeedback?.squat, undefined);
+  });
+
+  it('persists deletion ledgers and logical set/pain versions through normalized Firestore round-trip', () => {
+    const setUpdatedAt = '2026-12-21T16:00:00.000Z';
+    const painUpdatedAt = '2026-12-21T16:05:00.000Z';
+    const today = {
+      ...makeToday('2026-12-21T16:10:00.000Z', 'same_workout'),
+      exerciseStatusVersions: {
+        squat: { status: 'unconfirmed', updatedAt: '2026-12-21T15:00:00.000Z' },
+      },
+      deletedExerciseSets: { squat: { '2': '2026-12-21T15:00:00.000Z' } },
+      deletedExerciseFeedback: { lunge: '2026-12-21T15:10:00.000Z' },
+      deletedPainEvents: {
+        squat: { 'knee|left|3|during_exercise|1|': '2026-12-21T15:20:00.000Z' },
+      },
+      exerciseSets: {
+        squat: [{ setNumber: 3, status: 'completed', reps: 8, updatedAt: setUpdatedAt }],
+      },
+      exerciseFeedback: {
+        squat: {
+          rpe: 6,
+          updatedAt: painUpdatedAt,
+          painEvents: [{
+            location: 'hip',
+            side: 'right',
+            intensity: 2,
+            onset: 'after_exercise',
+            setNumber: 3,
+            updatedAt: painUpdatedAt,
+          }],
+        },
+      },
+    } as unknown as TodayState;
+
+    const root = sanitizeTodayStateForFirestore(today) as Partial<TodayState>;
+    assert.deepEqual(root.exerciseStatusVersions, today.exerciseStatusVersions);
+    assert.deepEqual(root.deletedExerciseSets, today.deletedExerciseSets);
+    assert.deepEqual(root.deletedExerciseFeedback, today.deletedExerciseFeedback);
+    assert.deepEqual(root.deletedPainEvents, today.deletedPainEvents);
+
+    const bundle = buildNormalizedTodayStateBundle(today, 'uid_test');
+    assert.equal(bundle.sets[0].data.recordUpdatedAt, setUpdatedAt);
+    assert.equal(bundle.painEvents[0].data.recordUpdatedAt, painUpdatedAt);
+
+    const reassembled = reassembleTodayStateFromSubcollections(root, {
+      sets: bundle.sets.map(item => item.data as unknown as Record<string, unknown>),
+      feedback: bundle.feedback.map(item => item.data as unknown as Record<string, unknown>),
+      painEvents: bundle.painEvents.map(item => item.data as unknown as Record<string, unknown>),
+    });
+    assert.equal(reassembled?.exerciseSets?.squat?.[0]?.updatedAt, setUpdatedAt);
+    assert.equal(reassembled?.exerciseFeedback?.squat?.painEvents?.[0]?.updatedAt, painUpdatedAt);
+    assert.deepEqual(reassembled?.deletedExerciseSets, today.deletedExerciseSets);
   });
 
   it('allows an explicitly recreated set/event whose version is newer than its deletion marker', () => {
