@@ -2,9 +2,9 @@
 
 **Decision:** Hybrid Navigation (Model C) approved by the product owner on 2026-12-22.  
 **Repository:** `JosipLevar/tatafit12`  
-**Target branch:** `work/phase6-ux-navigation`  
-**Baseline:** `main` at `22976d5d9d02e01958d7d83647a0d747c0b67aba`  
-**Status:** Approved by the product owner on 2026-12-22; implementation is authorized phase by phase after UX-0 technical verification.  
+**Target branch:** `main`  
+**Baseline:** `main` at `8529b07b5062ea89daf711f9a7902817e527e2da`  
+**Status:** Approved by the product owner on 2026-12-22; UX-0 and UX-1 are complete. UX-2 shell/navigation is in implementation; later screen phases remain open.  
 **Source discovery audit:** `docs/ux-navigation-audit.md`
 
 ---

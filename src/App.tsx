@@ -343,14 +343,21 @@ function TataFitDashboard({
   }, []);
   const activeTab: NavTab =
     activeRoute.name === 'today' ? 'daily'
+    : activeRoute.name === 'diary' ? 'history'
+    : activeRoute.name === 'progress' || activeRoute.name === 'progress-weekly' || activeRoute.name === 'progress-benchmarks' || activeRoute.name === 'progress-load' ? 'progress'
     : activeRoute.name === 'rewards' || activeRoute.name === 'rewards-store' ? 'badges'
-    : 'history';
+    : activeRoute.name === 'more' || activeRoute.name.startsWith('more-') ? 'more'
+    : 'daily';
   const handleTabChange = (tab: NavTab) => {
     const route: AppRoute = tab === 'daily'
       ? { name: 'today' }
+      : tab === 'history'
+      ? { name: 'diary' }
+      : tab === 'progress'
+      ? { name: 'progress' }
       : tab === 'badges'
       ? { name: 'rewards' }
-      : { name: 'diary' };
+      : { name: 'more' };
     navigateToAppRoute(route);
   };
   const [customWorkoutSwap, setCustomWorkoutSwap] = useState<WorkoutType | null>(todayState.customWorkoutSwap || null);
@@ -2325,8 +2332,9 @@ function TataFitDashboard({
         )}
 
         {/* Tab 4: History, Interactive Calendar & Integrated Dad Guide */}
-        {activeTab === 'history' && (
+        {(activeTab === 'history' || activeTab === 'progress' || activeTab === 'more') && (
           <ProgressionStats
+            view={activeTab === 'history' ? 'diary' : activeTab === 'progress' ? 'progress' : 'more'}
             progression={progression}
             logs={workoutLogs}
             todayReadinessLevel={todayReadiness?.level}

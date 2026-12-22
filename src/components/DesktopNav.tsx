@@ -1,5 +1,5 @@
 import React from 'react';
-import { CalendarDays, Home, Trophy } from 'lucide-react';
+import { CalendarDays, Home, Trophy, TrendingUp, MoreHorizontal } from 'lucide-react';
 import type { NavTab } from './BottomNav';
 
 interface DesktopNavProps {
@@ -15,7 +15,9 @@ const items: {
 }[] = [
   { id: 'daily', label: 'Danas', description: 'Dnevni trening', icon: Home },
   { id: 'history', label: 'Dnevnik', description: 'Povijest aktivnosti', icon: CalendarDays },
+  { id: 'progress', label: 'Napredak', description: 'Trendovi i opterećenje', icon: TrendingUp },
   { id: 'badges', label: 'Nagrade', description: 'Bedževi i XP', icon: Trophy },
+  { id: 'more', label: 'Više', description: 'Oprema i postavke', icon: MoreHorizontal },
 ];
 
 export const DesktopNav: React.FC<DesktopNavProps> = ({ activeTab, onTabChange }) => (
