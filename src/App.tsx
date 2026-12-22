@@ -359,7 +359,7 @@ function TataFitDashboard({
   };
 
   const handleTabChange = (tab: NavTab) => {
-    if (tab === activeTab) return;
+    if (tab === activeTab && !(tab === 'badges' && activeRoute.name === 'rewards-store')) return;
     const route: AppRoute = tab === 'daily'
       ? { name: 'today' }
       : tab === 'history'
@@ -416,7 +416,7 @@ function TataFitDashboard({
       return false;
     }
   });
-  const [isXpStoreModalOpen, setIsXpStoreModalOpen] = useState<boolean>(false);
+  const isXpStoreModalOpen = activeRoute.name === 'rewards-store';
   const [isBenchmarkModalOpen, setIsBenchmarkModalOpen] = useState<boolean>(false);
   const [benchmarkTargetDateKey, setBenchmarkTargetDateKey] = useState<string | null>(null);
   const benchmarkModalEditTargetRef = useRef<WorkoutLogEditTarget | null>(null);
@@ -2056,7 +2056,7 @@ function TataFitDashboard({
         onOpenReadinessModal={() => setIsReadinessModalOpen(true)}
         onOpenDadGuide={() => setIsDadGuideOpen(true)}
         onOpenBackupSync={() => setIsBackupModalOpen(true)}
-        onOpenXpStore={() => setIsXpStoreModalOpen(true)}
+        onOpenXpStore={() => navigateToAppRoute({ name: 'rewards-store' })}
         onSwitchProfile={onSwitchProfile}
       />
 
@@ -2351,7 +2351,14 @@ function TataFitDashboard({
 
         {/* Tab: Badges */}
         {activeTab === 'badges' && (
-          <BadgesLocker badges={badges} progression={progression} />
+          <BadgesLocker
+            badges={badges}
+            progression={progression}
+            activeSection={activeRoute.name === 'rewards-store' ? 'store' : 'badges'}
+            onSelectSection={section =>
+              navigateToAppRoute({ name: section === 'store' ? 'rewards-store' : 'rewards' })
+            }
+          />
         )}
 
         {/* Tab 4: History, Interactive Calendar & Integrated Dad Guide */}
@@ -2562,7 +2569,7 @@ function TataFitDashboard({
 
       <XpStoreModal
         isOpen={isXpStoreModalOpen}
-        onClose={() => setIsXpStoreModalOpen(false)}
+        onClose={() => navigateToAppRoute({ name: 'rewards' })}
         progression={progression}
         onUpdateProgression={handleUpdateProgression}
       />
