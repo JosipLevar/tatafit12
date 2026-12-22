@@ -242,6 +242,84 @@ describe('P1.8 TodayState deletion integrity', () => {
     assert.deepEqual(reassembled?.deletionLedger, today.deletionLedger);
   });
 
+  it('allows explicit exercise-status recreation after a newer deletion marker', () => {
+    const markedCompleted = toggleExerciseCompletedStatus(
+      {
+        completedExerciseIds: ['squat'],
+        skippedExerciseIds: [],
+        exerciseStatusVersions: {
+          squat: { status: 'completed', updatedAt: '2026-12-21T14:00:00.000Z' },
+        },
+      },
+      'squat',
+      '2026-12-21T15:00:00.000Z'
+    );
+    const completedAgain = toggleExerciseCompletedStatus(
+      markedCompleted,
+      'squat',
+      '2026-12-21T16:00:00.000Z'
+    );
+    const local = {
+      ...makeToday('2026-12-21T16:00:00.000Z', 'same_workout'),
+      ...completedAgain,
+    } as TodayState;
+    const remote = {
+      ...makeToday('2026-12-21T14:00:00.000Z', 'same_workout'),
+      completedExerciseIds: ['squat'],
+      skippedExerciseIds: [],
+      exerciseStatusVersions: {
+        squat: { status: 'completed', updatedAt: '2026-12-21T14:00:00.000Z' },
+      },
+    } as unknown as TodayState;
+
+    const merged = mergeTodayStatesSafely(local, remote, DATE);
+    assert.deepEqual(merged.completedExerciseIds, ['squat']);
+    assert.equal(merged.exerciseStatusVersions?.squat?.updatedAt, '2026-12-21T16:00:00.000Z');
+  });
+
+  it('allows explicit pain-event recreation after a newer deletion marker', () => {
+    const event: ExercisePainEvent = {
+      location: 'knee',
+      side: 'left',
+      intensity: 3,
+      onset: 'during_exercise',
+      setNumber: 1,
+    };
+    const previous = {
+      ...makeToday('2026-12-21T14:00:00.000Z', 'same_workout'),
+      exerciseFeedback: {
+        squat: {
+          rpe: 6,
+          updatedAt: '2026-12-21T14:00:00.000Z',
+          painEvents: [{ ...event, updatedAt: '2026-12-21T14:00:00.000Z' }],
+        },
+      },
+    } as unknown as TodayState;
+    const afterDelete = applyExerciseFeedbackToTodayState(
+      previous,
+      'squat',
+      { rpe: 6 },
+      '2026-12-21T15:00:00.000Z'
+    );
+    const afterRecreate = applyExerciseFeedbackToTodayState(
+      afterDelete,
+      'squat',
+      { rpe: 6, painEvents: [event] },
+      '2026-12-21T16:00:00.000Z'
+    );
+    const remote = {
+      ...previous,
+      updatedAt: '2026-12-21T14:00:00.000Z',
+    };
+
+    const merged = mergeTodayStatesSafely(afterRecreate, remote, DATE);
+    assert.equal(merged.exerciseFeedback?.squat?.painEvents?.length, 1);
+    assert.equal(
+      merged.exerciseFeedback?.squat?.painEvents?.[0]?.updatedAt,
+      '2026-12-21T16:00:00.000Z'
+    );
+  });
+
   it('records deletions for the previous workout before clearing its live TodayState', () => {
     const painEvent: ExercisePainEvent = {
       location: 'knee',
