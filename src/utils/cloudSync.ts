@@ -2366,7 +2366,7 @@ export async function syncAllWithCloud(
   const merged = mergeCloudAndLocalData(
     localProgression,
     protectedLocalLogs,
-    localToday,
+    localTodayForMerge,
     cloudProgression,
     cloudLogs,
     cloudToday,
