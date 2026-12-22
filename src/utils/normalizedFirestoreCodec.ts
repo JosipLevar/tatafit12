@@ -329,6 +329,7 @@ export interface TodaySetDocData {
   workoutId: string | null;
   sessionKey: string;
   exerciseId: string;
+  recordId?: string;
   setNumber: number;
   status: SetStatus;
   reps?: number;
@@ -340,6 +341,7 @@ export interface TodaySetDocData {
   rir?: number;
   load?: PerformedSetLoad;
   completedAt?: string;
+  updatedAt?: string;
 }
 
 export interface TodayExerciseFeedbackDocData {
@@ -348,6 +350,7 @@ export interface TodayExerciseFeedbackDocData {
   workoutId: string | null;
   sessionKey: string;
   exerciseId: string;
+  feedbackId?: string;
   rpe?: number;
   executionQuality?: 'clean' | 'solid' | 'compromised';
   painRating?: number;
@@ -362,6 +365,7 @@ export interface TodayPainEventDocData {
   sessionKey: string;
   exerciseId: string;
   eventIndex: number;
+  eventId?: string;
   location: BodyLocationId;
   side: BodySide;
   intensity: number;
@@ -488,6 +492,7 @@ export function buildNormalizedTodayStateBundle(
         workoutId,
         sessionKey,
         exerciseId,
+        ...(s.recordId ? { recordId: s.recordId } : {}),
         setNumber: s.setNumber,
         status: s.status,
         ...(s.reps !== undefined ? { reps: s.reps } : {}),
@@ -499,6 +504,7 @@ export function buildNormalizedTodayStateBundle(
         ...(s.rir !== undefined ? { rir: s.rir } : {}),
         ...(s.load !== undefined ? { load: s.load } : {}),
         ...(s.completedAt !== undefined ? { completedAt: s.completedAt } : {}),
+        ...(s.updatedAt !== undefined ? { updatedAt: s.updatedAt } : {}),
       };
       sets.push({ docId, data });
     }
@@ -508,6 +514,7 @@ export function buildNormalizedTodayStateBundle(
     if (!allowedExerciseIds.has(exerciseId)) continue;
 
     const hasScalarFields =
+      fb.feedbackId !== undefined ||
       fb.rpe !== undefined ||
       fb.executionQuality !== undefined ||
       fb.painRating !== undefined ||
@@ -522,6 +529,7 @@ export function buildNormalizedTodayStateBundle(
         workoutId,
         sessionKey,
         exerciseId,
+        ...(fb.feedbackId ? { feedbackId: fb.feedbackId } : {}),
         ...(fb.rpe !== undefined ? { rpe: fb.rpe } : {}),
         ...(fb.executionQuality !== undefined ? { executionQuality: fb.executionQuality } : {}),
         ...(fb.painRating !== undefined ? { painRating: fb.painRating } : {}),
@@ -545,6 +553,7 @@ export function buildNormalizedTodayStateBundle(
           sessionKey,
           exerciseId,
           eventIndex,
+          ...(ev.eventId ? { eventId: ev.eventId } : {}),
           location: ev.location,
           side: ev.side,
           intensity: ev.intensity,
@@ -604,6 +613,7 @@ export function reassembleTodayStateFromSubcollections(
     const exerciseId = typeof raw.exerciseId === 'string' ? raw.exerciseId.trim() : '';
     if (!exerciseId) continue;
     const entry: ExerciseExecutionFeedback = {};
+    if (typeof raw.feedbackId === 'string') entry.feedbackId = raw.feedbackId;
     if (typeof raw.rpe === 'number' && Number.isFinite(raw.rpe) && raw.rpe >= 1 && raw.rpe <= 10) {
       entry.rpe = raw.rpe;
     }
@@ -645,8 +655,9 @@ export function reassembleTodayStateFromSubcollections(
     if (!cleanEv) continue;
     const eventIndex =
       typeof raw.eventIndex === 'number' && Number.isInteger(raw.eventIndex) ? raw.eventIndex : 0;
+    const event = cleanEv.eventId ? cleanEv : { ...cleanEv, legacyEventIndex: eventIndex };
     const list = painByEx.get(exerciseId) || [];
-    list.push({ eventIndex, event: cleanEv });
+    list.push({ eventIndex, event });
     painByEx.set(exerciseId, list);
   }
 
