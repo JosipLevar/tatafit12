@@ -588,7 +588,9 @@ export function reassembleTodayStateFromSubcollections(
     const updatedMs = extractComparableTimestampMs(raw.recordUpdatedAt);
     const clean = sanitizePerformedSetRecord({
       ...raw,
-      ...(updatedMs !== null ? { updatedAt: new Date(updatedMs).toISOString() } : {}),
+      // Server-managed timestamps are not record mutation versions. Explicitly clear any
+      // legacy string updatedAt when no recordUpdatedAt exists.
+      updatedAt: updatedMs !== null ? new Date(updatedMs).toISOString() : undefined,
     });
     if (!clean) continue;
     const list = normalizedSetsByEx.get(exerciseId) || [];
@@ -654,7 +656,8 @@ export function reassembleTodayStateFromSubcollections(
     const updatedMs = extractComparableTimestampMs(raw.recordUpdatedAt);
     const cleanEv = sanitizeExercisePainEvent({
       ...raw,
-      ...(updatedMs !== null ? { updatedAt: new Date(updatedMs).toISOString() } : {}),
+      // Never promote server write timestamps to record mutation versions.
+      updatedAt: updatedMs !== null ? new Date(updatedMs).toISOString() : undefined,
     });
     if (!cleanEv) continue;
     const eventIndex =
