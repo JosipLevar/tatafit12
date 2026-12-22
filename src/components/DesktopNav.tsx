@@ -32,6 +32,7 @@ export const DesktopNav: React.FC<DesktopNavProps> = ({ activeTab, onTabChange }
             key={item.id}
             type="button"
             onClick={() => onTabChange(item.id)}
+            aria-label={item.label}
             aria-current={active ? 'page' : undefined}
             className={`flex min-h-14 w-full items-center gap-3 rounded-xl px-3 text-left transition-colors ${
               active
