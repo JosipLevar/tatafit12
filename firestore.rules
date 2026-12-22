@@ -700,11 +700,11 @@ service cloud.firestore {
         && ts.get('exerciseReplacements', {}).keys().size() <= 30
         && ts.get('exerciseSets', {}).keys().size() <= 60
         && ts.get('exerciseFeedback', {}).keys().size() <= 60
-        && ts.get('exerciseStatusVersions', {}).keys().size() <= 60
-        && ts.get('deletionLedger', {}).keys().size() <= 1000
-        && ts.get('deletedExerciseSets', {}).keys().size() <= 60
-        && ts.get('deletedExerciseFeedback', {}).keys().size() <= 60
-        && ts.get('deletedPainEvents', {}).keys().size() <= 60
+        && (!('exerciseStatusVersions' in ts) || (ts.exerciseStatusVersions is map && ts.exerciseStatusVersions.keys().size() <= 60))
+        && (!('deletionLedger' in ts) || (ts.deletionLedger is map && ts.deletionLedger.keys().size() <= 1000))
+        && (!('deletedExerciseSets' in ts) || (ts.deletedExerciseSets is map && ts.deletedExerciseSets.keys().size() <= 60))
+        && (!('deletedExerciseFeedback' in ts) || (ts.deletedExerciseFeedback is map && ts.deletedExerciseFeedback.keys().size() <= 60))
+        && (!('deletedPainEvents' in ts) || (ts.deletedPainEvents is map && ts.deletedPainEvents.keys().size() <= 60))
         && (!('sessionStartedAt' in ts) || ts.sessionStartedAt == null || ts.sessionStartedAt.matches('^.{10,40}$'))
         && (!('customWorkoutSwap' in ts) || ts.customWorkoutSwap == null || ts.customWorkoutSwap.matches('^.{0,40}$'))
         && (!('customAiWorkout' in ts) || ts.customAiWorkout == null || ts.customAiWorkout.keys().size() <= 20)
