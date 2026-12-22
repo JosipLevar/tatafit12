@@ -1094,47 +1094,37 @@ interface TodayStateVersionedUpsertOp {
   allowReplaceIfDeleted?: (existing: Record<string, unknown>) => boolean;
 }
 
-/**
- * Checks whether a pending child upsert has been invalidated by a durable deletion marker.
- * This is intentionally evaluated from the marker documents READ INSIDE the same Firestore
- * transaction as the child write. A ledger fetched before the transaction is not sufficient:
- * another device may commit a tombstone between that fetch and this upsert.
- */
+function todayStateDeletionGuardKeys(payload: Record<string, unknown>): string[] {
+  const exerciseId = typeof payload.exerciseId === 'string' ? payload.exerciseId : '';
+  if (!exerciseId) return ['reset'];
+  if (typeof payload.feedbackUpdatedAt === 'string') {
+    return ['reset', `feedback::${exerciseId}`];
+  }
+  if (typeof payload.setNumber === 'number') {
+    return ['reset', `set::${exerciseId}::${payload.setNumber}`];
+  }
+  return ['reset', `pain::${exerciseId}::${todayPainEventDeletionKey(payload)}`];
+}
+
+/** Pure guard shared by the transaction and deterministic unit tests. */
 export function isTodayStateUpsertBlockedByDeletionLedger(
   payload: Record<string, unknown>,
   ledger: Record<string, string>
 ): boolean {
-  const dateKey = typeof payload.dateKey === 'string' ? payload.dateKey : '';
-  const exerciseId = typeof payload.exerciseId === 'string' ? payload.exerciseId : '';
   const versionField = typeof payload.feedbackUpdatedAt === 'string'
     ? 'feedbackUpdatedAt'
     : 'recordUpdatedAt';
   const incomingVersion = extractComparableTimestampMs(payload[versionField]) ?? 0;
-  if (!dateKey || !exerciseId || incomingVersion <= 0) return false;
+  if (incomingVersion <= 0) return false;
+  return todayStateDeletionGuardKeys(payload).some(key => {
+    const deletedMs = extractComparableTimestampMs(ledger[key]) ?? 0;
+    return deletedMs > 0 && deletedMs >= incomingVersion;
+  });
+}
 
-  for (const [key, deletedAt] of Object.entries(ledger)) {
-    const deletedMs = extractComparableTimestampMs(deletedAt) ?? 0;
-    if (deletedMs <= 0 || deletedMs < incomingVersion) continue;
-    if (key.startsWith('reset::')) return true;
-
-    const parts = key.split('::');
-    if (parts[0] === 'set' && parts.length === 4) {
-      if (
-        payload.setNumber !== undefined &&
-        parts[1] === exerciseId &&
-        parts[2] === String(payload.setNumber)
-      ) return true;
-    } else if (parts[0] === 'feedback' && parts.length === 3) {
-      if (parts[1] === exerciseId && versionField === 'feedbackUpdatedAt') return true;
-    } else if (parts[0] === 'pain' && parts.length === 4) {
-      if (
-        parts[1] === exerciseId &&
-        versionField === 'recordUpdatedAt' &&
-        parts[2] === todayPainEventDeletionKey(payload)
-      ) return true;
-    }
-  }
-  return false;
+function todayStateDeletionHeadRef(uid: string, dateKey: string, deletionKey: string) {
+  const id = sha256Hex128(`${dateKey}|${deletionKey}`);
+  return doc(db, 'users', uid, 'todayStateDeletionHeads', dateKey, 'items', id);
 }
 
 async function commitVersionAwareTodayStateUpserts(
@@ -1151,31 +1141,22 @@ async function commitVersionAwareTodayStateUpserts(
     )) {
       throw new Error('TodayState upsert transaction requires one ownerId/dateKey per chunk.');
     }
-    const deletionCollection = collection(db, 'users', ownerId, 'todayStateDeletions', dateKey, 'items');
-    const deletionQuery = query(
-      deletionCollection,
-      where('ownerId', '==', ownerId),
-      where('dateKey', '==', dateKey)
-    );
 
     await runTransaction(db, async transaction => {
-      // Read the complete date-scoped deletion ledger transactionally. Firestore retries this
-      // transaction if a concurrent marker write conflicts with the query read.
-      const deletionSnapshot = await transaction.get(deletionQuery);
+      // Read exact deterministic deletion-head documents inside this transaction. Unlike a
+      // preflight ledger fetch, these document reads participate in Firestore conflict detection.
+      const guardKeys = Array.from(new Set([
+        'reset',
+        ...chunk.flatMap(op => todayStateDeletionGuardKeys(op.payload)),
+      ]));
+      const guardRefs = guardKeys.map(key => todayStateDeletionHeadRef(ownerId, dateKey, key));
+      const guardSnapshots = await Promise.all(guardRefs.map(ref => transaction.get(ref)));
       const ledger: Record<string, string> = {};
-      for (const marker of deletionSnapshot.docs) {
-        const data = marker.data();
-        if (
-          typeof data.deletionKey === 'string' &&
-          typeof data.deletedAt === 'string' &&
-          Number.isFinite(Date.parse(data.deletedAt))
-        ) {
-          const previous = ledger[data.deletionKey];
-          if (!previous || Date.parse(data.deletedAt) > Date.parse(previous)) {
-            ledger[data.deletionKey] = data.deletedAt;
-          }
-        }
-      }
+      guardSnapshots.forEach((snapshot, index) => {
+        if (!snapshot.exists()) return;
+        const data = snapshot.data();
+        if (typeof data.deletedAt === 'string') ledger[guardKeys[index]] = data.deletedAt;
+      });
 
       const snapshots = await Promise.all(chunk.map(op => transaction.get(op.ref)));
       for (let index = 0; index < chunk.length; index += 1) {
@@ -1197,7 +1178,6 @@ async function commitVersionAwareTodayStateUpserts(
     });
   }
 }
-
 interface TodayStateConditionalDeleteOp {
   ref: ReturnType<typeof doc>;
   shouldDelete: (current: Record<string, unknown>) => boolean;
@@ -1961,6 +1941,42 @@ async function persistTodayStateDeletionLedger(
       const refreshedIds = new Set(refreshed.map(item => item.id));
       if (chunk.some(item => !refreshedIds.has(item.id))) throw error;
     }
+  }
+
+  // Maintain one monotonic, deterministic head per logical deletion key. Upsert transactions
+  // read these exact documents, so a deletion committed after a device's preflight fetch still
+  // conflicts with and invalidates that device's stale child write.
+  const latestByKey = new Map<string, string>();
+  for (const [fullKey, deletedAt] of entries) {
+    const separator = fullKey.lastIndexOf('::');
+    if (separator <= 0) continue;
+    const deletionKey = fullKey.slice(0, separator);
+    const previous = latestByKey.get(deletionKey);
+    if (!previous || Date.parse(deletedAt) > Date.parse(previous)) {
+      latestByKey.set(deletionKey, deletedAt);
+    }
+  }
+  const headEntries = Array.from(latestByKey.entries());
+  for (let offset = 0; offset < headEntries.length; offset += 200) {
+    const chunk = headEntries.slice(offset, offset + 200);
+    await runTransaction(db, async transaction => {
+      const refs = chunk.map(([key]) => todayStateDeletionHeadRef(uid, dateKey, key));
+      const snapshots = await Promise.all(refs.map(ref => transaction.get(ref)));
+      chunk.forEach(([deletionKey, deletedAt], index) => {
+        const snapshot = snapshots[index];
+        const existingAt = snapshot.exists() && typeof snapshot.data().deletedAt === 'string'
+          ? snapshot.data().deletedAt as string
+          : null;
+        if (existingAt && Date.parse(existingAt) >= Date.parse(deletedAt)) return;
+        transaction.set(refs[index], {
+          ownerId: uid,
+          dateKey,
+          deletionKey,
+          deletedAt,
+          updatedAt: serverTimestamp(),
+        });
+      });
+    });
   }
 }
 
