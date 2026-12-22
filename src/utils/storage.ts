@@ -389,7 +389,15 @@ export function loadWorkoutLogs(profileId: ProfileId = 'joza'): WorkoutLog[] {
     const keys = getProfileKeys(profileId);
     const raw = localStorage.getItem(keys.LOGS);
     if (!raw) return [];
-    const parsed: unknown = JSON.parse(raw);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      if (!localStorage.getItem(keys.LOGS_QUARANTINE)) {
+        localStorage.setItem(keys.LOGS_QUARANTINE, raw);
+      }
+      return [];
+    }
     if (!Array.isArray(parsed)) {
       // Preserve the exact source payload before any later save can replace it.
       if (!localStorage.getItem(keys.LOGS_QUARANTINE)) {
