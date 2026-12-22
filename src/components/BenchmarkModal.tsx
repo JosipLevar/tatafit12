@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useDialogAccessibility } from '../hooks/useDialogAccessibility';
 import {
   BenchmarkEffectiveQuality,
   BenchmarkResult,
@@ -312,6 +313,7 @@ export const BenchmarkModal: React.FC<BenchmarkModalProps> = ({
   onSaveBenchmarkResult,
   onSavePushupCalibration,
 }) => {
+  const dialogRef = useDialogAccessibility(isOpen, onClose);
   const effectiveDateKey = targetDateKey || getZagrebDateString();
   const isRetroactive = effectiveDateKey !== getZagrebDateString();
 
@@ -488,6 +490,8 @@ export const BenchmarkModal: React.FC<BenchmarkModalProps> = ({
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/85 backdrop-blur-sm overflow-y-auto"
       role="dialog"
+      ref={dialogRef}
+      tabIndex={-1}
       aria-modal="true"
       aria-labelledby="benchmark-modal-title"
     >
