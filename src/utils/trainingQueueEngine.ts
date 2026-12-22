@@ -24,6 +24,7 @@ import {
   normalizeUserEquipmentInventory,
 } from '../data/exerciseCatalog';
 import {
+  BENCHMARK_WORKOUT_TEMPLATE,
   getExerciseAlternatives,
   getWorkoutDatabase,
 } from '../data/workouts';
@@ -1083,6 +1084,15 @@ export function computeAdaptiveRecommendation(
     });
   }
 
+  const benchmarkTemplate = database.find(w => w.type === 'benchmark') || BENCHMARK_WORKOUT_TEMPLATE;
+  const adaptedBenchmark = adaptWorkoutForOwnedEquipment(benchmarkTemplate, ownedEquipment);
+  const benchmarkEquipmentFeasible = checkWorkoutEquipmentFeasibility(adaptedBenchmark, ownedEquipment).isEquipmentFeasible;
+  const benchmarkAnatomicallySafe = collectWorkoutExerciseVariants(adaptedBenchmark).every(ex =>
+    assessExerciseAnatomicalSafety(getExerciseMetadata(ex), recentAnatomicalPainEvents).level === 'clear'
+  );
+  const canRunBenchmarkToday =
+    benchmarkShouldRunToday && benchmarkEquipmentFeasible && benchmarkAnatomicallySafe;
+
   scoredCandidates.sort((a, b) => b.score - a.score);
 
   // Determine final winner (respecting Red Readiness and Monthly Benchmark)
@@ -1125,7 +1135,7 @@ export function computeAdaptiveRecommendation(
       : hasAnyEquipmentFeasibleCandidate
         ? 'Nijedan izvediv trening nije prošao anatomsku sigurnosnu provjeru prema nedavno prijavljenoj boli. Predlažemo oporavak ili odmor; red treninga ostaje sačuvan.'
         : 'Nijedan ponuđeni trening nema potpunu kompatibilnu varijantu s trenutačno dostupnom opremom. Predlažemo oporavak ili odmor; red treninga ostaje sačuvan.';
-  } else if (benchmarkShouldRunToday) {
+  } else if (canRunBenchmarkToday) {
     const benchTemplate = database.find(w => w.type === 'benchmark');
     winner = {
       workoutType: 'benchmark',
