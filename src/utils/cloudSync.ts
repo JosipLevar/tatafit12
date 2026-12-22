@@ -1281,6 +1281,62 @@ export async function saveProfileToCloud(
     const existingFeedbackMap = new Map(existingSub.feedback.docs.map(d => [d.id, d.data]));
     const existingPainMap = new Map(existingSub.painEvents.docs.map(d => [d.id, d.data]));
 
+    // Diff against the complete remote snapshot and publish deletion markers before any upsert/delete.
+    const todayDeletionOps: TodayStateDeletionTombstone[] = [];
+    const nextSetIds = new Set(bundle.sets.map(item => item.data.recordId).filter((id): id is string => typeof id === 'string'));
+    const nextPainEventIds = new Set(bundle.painEvents.map(item => item.data.eventId).filter((id): id is string => typeof id === 'string'));
+
+    for (const [docId, previous] of existingSetMap) {
+      const next = bundle.sets.find(item => item.docId === docId)?.data;
+      if (previous.recordId && nextSetIds.has(String(previous.recordId))) continue;
+      if (!next || previous.recordId !== next.recordId) {
+        todayDeletionOps.push({
+          kind: 'set',
+          exerciseId: String(previous.exerciseId),
+          workoutId: bundle.workoutId,
+          ...(typeof previous.recordId === 'string'
+            ? { elementId: previous.recordId }
+            : { legacyKey: `setNumber:${previous.setNumber}` }),
+          deletedAt: new Date().toISOString(),
+        });
+      }
+    }
+
+    for (const [docId, previous] of existingFeedbackMap) {
+      const next = bundle.feedback.find(item => item.docId === docId)?.data;
+      if (!next || previous.feedbackId !== next.feedbackId) {
+        todayDeletionOps.push({
+          kind: 'feedback',
+          exerciseId: String(previous.exerciseId),
+          workoutId: bundle.workoutId,
+          ...(typeof previous.feedbackId === 'string'
+            ? { elementId: previous.feedbackId }
+            : { legacyKey: 'feedback' }),
+          deletedAt: new Date().toISOString(),
+        });
+      }
+    }
+
+    for (const [docId, previous] of existingPainMap) {
+      const next = bundle.painEvents.find(item => item.docId === docId)?.data;
+      if (previous.eventId && nextPainEventIds.has(String(previous.eventId))) continue;
+      if (!next || previous.eventId !== next.eventId) {
+        todayDeletionOps.push({
+          kind: 'pain_event',
+          exerciseId: String(previous.exerciseId),
+          workoutId: bundle.workoutId,
+          ...(typeof previous.eventId === 'string'
+            ? { elementId: previous.eventId }
+            : { legacyKey: `eventIndex:${previous.eventIndex}` }),
+          deletedAt: new Date().toISOString(),
+        });
+      }
+    }
+
+    if (todayDeletionOps.length > 0) {
+      await persistTodayStateDeletionTombstones(user.uid, effectiveToday, todayDeletionOps);
+    }
+
     // Step 2: Write-first upsert of normalized subcollection documents
     const upsertOps: Array<{ ref: ReturnType<typeof doc>; payload: Record<string, unknown> }> = [
       ...bundle.sets.map(item => {
