@@ -415,10 +415,16 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-md animate-in fade-in duration-200">
-      <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-3xl p-5 sm:p-6 shadow-2xl overflow-y-auto max-h-[92vh] relative">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="workout-completion-title"
+        className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-3xl p-5 sm:p-6 shadow-2xl overflow-y-auto max-h-[92vh] relative"
+      >
         <button
           type="button"
           onClick={onClose}
+          aria-label="Zatvori završetak treninga"
           className="absolute top-4 right-4 w-9 h-9 rounded-full bg-slate-800 hover:bg-slate-700 flex items-center justify-center text-slate-400 hover:text-white cursor-pointer"
         >
           <X className="w-4 h-4" />
@@ -428,7 +434,7 @@ export const WorkoutCompletionModal: React.FC<WorkoutCompletionModalProps> = ({
           <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-amber-500 to-emerald-500 mx-auto flex items-center justify-center text-slate-950 shadow-lg shadow-amber-500/20 mb-2.5">
             <Trophy className="w-6 h-6" />
           </div>
-          <h2 className="text-lg sm:text-xl font-extrabold text-white">
+          <h2 id="workout-completion-title" className="text-lg sm:text-xl font-extrabold text-white">
             {isEditing ? 'Ažuriraj Trening & Parametre' : 'Trening Odrađen! Bravo! 🏆'}
           </h2>
           <p className="text-xs text-slate-400 mt-0.5">
