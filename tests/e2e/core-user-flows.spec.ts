@@ -102,3 +102,44 @@ test('development login, readiness, navigation, rest-day logging and re-authenti
 
   expect(pageErrors).toEqual([]);
 });
+
+
+test('mobile layouts stay within narrow device viewports', async ({ page }) => {
+  await signInWithDevelopmentPin(page, true);
+
+  const readinessHeading = page.getByRole('heading', { name: 'Procjena Spremnosti' });
+  if (await readinessHeading.isVisible().catch(() => false)) {
+    await page.getByRole('button', { name: /7\.5h\+/ }).click();
+    await page.getByRole('button', { name: 'Dobro i fokusirano' }).click();
+    await page.getByRole('button', { name: 'Jača bol / flare' }).click();
+    await page.getByRole('button', { name: 'Mišići odmorni' }).click();
+    await page.getByRole('button', { name: 'Spremi procjenu' }).click();
+    await expect(readinessHeading).toBeHidden();
+  }
+
+  for (const width of [320, 360, 375, 390, 430]) {
+    await page.setViewportSize({ width, height: 844 });
+    await expect(page.getByRole('navigation', { name: 'Glavna navigacija' })).toBeVisible();
+
+    const overflow = await page.evaluate(() => {
+      const viewportWidth = document.documentElement.clientWidth;
+      return Array.from(document.body.querySelectorAll<HTMLElement>('*'))
+        .filter(element => {
+          const style = window.getComputedStyle(element);
+          if (style.display === 'none' || style.visibility === 'hidden') return false;
+          const rect = element.getBoundingClientRect();
+          return rect.width > 0 && (rect.left < -1 || rect.right > viewportWidth + 1);
+        })
+        .slice(0, 12)
+        .map(element => ({
+          tag: element.tagName.toLowerCase(),
+          className: String(element.className).slice(0, 100),
+          left: Math.round(element.getBoundingClientRect().left),
+          right: Math.round(element.getBoundingClientRect().right),
+          width: Math.round(element.getBoundingClientRect().width),
+        }));
+    });
+
+    expect(overflow, `Horizontal overflow at viewport width ${width}px`).toEqual([]);
+  }
+});
