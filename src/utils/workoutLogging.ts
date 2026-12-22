@@ -1003,8 +1003,8 @@ function mergeSetRecordPair(
   remoteSet: PerformedSetRecord,
   preferRemoteOnConflict: boolean
 ): PerformedSetRecord {
-  const localTs = localSet.completedAt || '';
-  const remoteTs = remoteSet.completedAt || '';
+  const localTs = localSet.updatedAt || localSet.completedAt || '';
+  const remoteTs = remoteSet.updatedAt || remoteSet.completedAt || '';
   if (localTs && remoteTs && localTs !== remoteTs) {
     return remoteTs > localTs ? remoteSet : localSet;
   }
@@ -1119,6 +1119,9 @@ function mergeExerciseFeedbackMaps(
     );
 
     const combined: ExerciseExecutionFeedback = {
+      ...(primary.feedbackId || secondary.feedbackId
+        ? { feedbackId: primary.feedbackId || secondary.feedbackId }
+        : {}),
       ...(primary.rpe !== undefined
         ? { rpe: primary.rpe }
         : secondary.rpe !== undefined
