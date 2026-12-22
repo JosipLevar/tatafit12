@@ -1858,9 +1858,18 @@ export async function syncAllWithCloud(
   let incompleteWritingLogs: IncompleteWritingCloudLogInfo[] = [];
   let incompleteWritingLogKeys = new Set<string>();
 
+  let protectedLocalToday = filterTodayStateElementsByTombstones(
+    localToday,
+    sanitizeTodayStateDeletionTombstones(localToday.deletionTombstones)
+  );
   try {
     const profileSnap: DocumentSnapshot = await getDoc(userRef);
     if (profileSnap.exists()) {
+      // Publish offline deletion intent before reading/merging remote child documents.
+      await persistTodayStateDeletionTombstones(user.uid, localToday);
+      const todayDeletionLedger = await fetchAllTodayStateDeletionTombstones(user.uid);
+      protectedLocalToday = attachTodayStateDeletionTombstones(localToday, todayDeletionLedger) as TodayState;
+
       const data = profileSnap.data();
       cloudProgression = (data.progression as Partial<UserProgression>) || null;
       const rootToday = (data.todayState as Partial<TodayState>) || null;
@@ -1873,13 +1882,14 @@ export async function syncAllWithCloud(
           rootToday.dateKey,
           sessionKey
         );
-        cloudToday = reassembleTodayStateFromSubcollections(rootToday, {
+        const reassembledToday = reassembleTodayStateFromSubcollections(rootToday, {
           sets: sub.sets.docs.map(d => d.data),
           feedback: sub.feedback.docs.map(d => d.data),
           painEvents: sub.painEvents.docs.map(d => d.data),
         });
+        cloudToday = attachTodayStateDeletionTombstones(reassembledToday, todayDeletionLedger);
       } else {
-        cloudToday = rootToday;
+        cloudToday = attachTodayStateDeletionTombstones(rootToday, todayDeletionLedger);
       }
     }
   } catch (error) {
@@ -1950,7 +1960,7 @@ export async function syncAllWithCloud(
   const merged = mergeCloudAndLocalData(
     localProgression,
     protectedLocalLogs,
-    localToday,
+    protectedLocalToday,
     cloudProgression,
     cloudLogs,
     cloudToday,
