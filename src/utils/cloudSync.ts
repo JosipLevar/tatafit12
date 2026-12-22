@@ -477,7 +477,7 @@ export function sanitizeTodayStateForFirestore(ts: TodayState): Record<string, u
       ? { exerciseStatusVersions: sanitizeExerciseStatusVersionMap(ts.exerciseStatusVersions) }
       : {}),
     ...(Object.keys(sanitizeIsoVersionMap(ts.deletionLedger, 1000, 512)).length > 0
-      ? { deletionLedger: sanitizeIsoVersionMap(ts.deletionLedger, 300) }
+      ? { deletionLedger: sanitizeIsoVersionMap(ts.deletionLedger, 1000, 512) }
       : {}),
     ...(Object.keys(sanitizeNestedIsoVersionMap(ts.deletedExerciseSets)).length > 0
       ? { deletedExerciseSets: sanitizeNestedIsoVersionMap(ts.deletedExerciseSets) }
