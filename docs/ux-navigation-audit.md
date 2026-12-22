@@ -903,3 +903,15 @@ Additional non-negotiable requirement: mobile must behave like a fixed native-ap
 - Do not globally hide horizontal overflow until the source of each overflow has been identified; that would mask clipped content.
 
 UX-0 remains open until the route/state ownership strategy, workout/timer behavior on navigation, responsive shell structure, safe-area implementation, and test strategy are documented and reviewed.
+
+### Additional UX-0 findings: shell width and execution state
+
+- The current Header keeps the brand/readiness group and action group non-shrinking, while the app name and several actions have fixed/minimum widths. At 320–360 px, this is a credible horizontal-overflow risk and must be redesigned as a responsive action hierarchy rather than compressed indiscriminately.
+- The current ExerciseModal and IntervalTimerModal are rendered at the dashboard root, outside the active tab content. Their timer state therefore has a viable path to survive destination changes as long as the dashboard owner remains mounted.
+- ExerciseModal reconciles its running timers against wall-clock time and visibility changes. IntervalTimerModal also uses wall-clock targets and an interval loop while open. Navigation implementation must preserve these components and must not key/remount the dashboard by route.
+- The daily workout card has a local midnight countdown interval. Switching away from Danas unmounts that card; this is display-only and should restart on return. The authoritative daily session state is held in the dashboard and persisted via todayState, including sessionStartedAt.
+- The dashboard already runs its Zagreb-midnight date reconciliation independently of the active tab. This behavior must remain at the stable app-shell/dashboard owner level.
+- The Header currently exposes cloud, guide, XP store, and profile lock actions simultaneously. This is inconsistent with the approved simplified header and is a likely source of mobile width pressure; secondary actions should move to the appropriate destinations in Više/Nagrade without losing access.
+- BottomNav currently has three items and uses pb-safe; the approved navigation needs five destinations (four primary plus Više). The implementation must use a verified safe-area CSS rule, not assume a utility class exists.
+
+UX-0 design decision: preserve TataFitDashboard as the persistent state owner and introduce route state beneath it. Prefer a small, explicit route adapter (or a router whose route elements do not remount the dashboard) over moving workout state into route components. Select the routing implementation only after confirming the repository lockfile and deployment fallback behavior. Browser history and direct-link fallback must be covered by tests.
