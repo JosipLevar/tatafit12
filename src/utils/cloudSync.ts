@@ -1094,6 +1094,11 @@ export async function saveProfileToCloud(
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      await persistTodayStateDeletionLedger(
+        user.uid,
+        safeToday.dateKey as string,
+        (safeToday.deletionLedger as Record<string, string> | undefined) || {}
+      );
 
       const initialOps: Array<{ ref: ReturnType<typeof doc>; payload: Record<string, unknown> }> = [
         ...bundle.sets.map(item => ({
@@ -1112,6 +1117,13 @@ export async function saveProfileToCloud(
       await commitUpsertOpsInBatches(initialOps);
       return;
     }
+
+    // Persist immutable deletion markers before any normalized child writes.
+    await persistTodayStateDeletionLedger(
+      user.uid,
+      safeToday.dateKey as string,
+      (safeToday.deletionLedger as Record<string, string> | undefined) || {}
+    );
 
     // Existing profile:
     // Step 1: Exhaustive cursor-paginated read of ALL 3 active session subcollections scoped strictly to
