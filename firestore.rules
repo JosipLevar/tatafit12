@@ -666,7 +666,7 @@ service cloud.firestore {
           'workoutId',
           'completedExerciseIds',
           'skippedExerciseIds',
-          'statusUpdatedAt',
+          'statusGenerationIds',
           'exerciseReps',
           'exerciseReplacements',
           'exerciseSets',
@@ -681,7 +681,7 @@ service cloud.firestore {
         && (!('workoutId' in ts) || ts.workoutId == null || isValidCanonicalWorkoutId(ts.workoutId))
         && isBoundedStringList(ts.completedExerciseIds, 60)
         && isBoundedStringList(ts.get('skippedExerciseIds', []), 60)
-        && ts.get('statusUpdatedAt', {}).keys().size() <= 60
+        && ts.get('statusGenerationIds', {}).keys().size() <= 60
         && ts.exerciseReps.keys().size() <= 60
         && ts.get('exerciseReplacements', {}).keys().size() <= 30
         && ts.get('exerciseSets', {}).keys().size() <= 60
