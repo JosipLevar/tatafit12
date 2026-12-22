@@ -75,6 +75,8 @@ test('development login, readiness, navigation, rest-day logging and re-authenti
   await expect(page.getByRole('button', { name: /Otvori zagrijavanje|Započni trening|Nastavi trening|Završi & Spremi Trening/ }).first()).toBeVisible();
   const skipWarmup = page.getByRole('button', { name: 'Preskoči zagrijavanje i prikaži vježbe' });
   if (await skipWarmup.isVisible().catch(() => false)) {
+    await page.getByTestId('start-resume-workout-btn').click();
+    await expect(skipWarmup).toBeVisible();
     await skipWarmup.click();
   }
 

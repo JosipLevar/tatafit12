@@ -522,6 +522,7 @@ export const DailyWorkoutCard: React.FC<DailyWorkoutCardProps> = ({
         {!isWorkoutAlreadyLogged && (
           <button
             type="button"
+            data-testid="start-resume-workout-btn"
             onClick={handleStartOrResumeWorkout}
             className="w-full min-h-12 rounded-2xl bg-gradient-to-r from-amber-400 to-emerald-400 px-5 py-3 text-sm font-extrabold text-slate-950 shadow-md shadow-emerald-500/10 transition-opacity hover:opacity-95 inline-flex items-center justify-center gap-2"
           >
