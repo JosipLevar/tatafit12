@@ -287,11 +287,21 @@ describe('P1.8 TodayState deletion integrity', () => {
       ...makeToday('2026-12-21T16:00:00.000Z', 'same_workout'),
       deletionLedger: {
         [`pain::squat::${eventKey}::${deletedAt}`]: deletedAt,
+        [`set::squat::1::${deletedAt}`]: deletedAt,
       },
+      deletedExerciseSets: { squat: { '1': deletedAt } },
       deletedPainEvents: { squat: { [eventKey]: deletedAt } },
     } as TodayState;
     const reassembled = reassembleTodayStateFromSubcollections(root, {
-      sets: [],
+      sets: [{
+        exerciseId: 'squat',
+        setNumber: 1,
+        status: 'completed',
+        reps: 8,
+        // A stale device can also generate fresh server timestamps for an old set.
+        createdAt: '2026-12-22T10:00:00.000Z',
+        updatedAt: '2026-12-22T10:00:00.000Z',
+      }],
       feedback: [],
       painEvents: [{
         exerciseId: 'squat',
@@ -308,6 +318,7 @@ describe('P1.8 TodayState deletion integrity', () => {
     });
     const merged = mergeTodayStatesSafely(root, reassembled, DATE);
     assert.equal(merged.exerciseFeedback?.squat?.painEvents?.length || 0, 0);
+    assert.equal(merged.exerciseSets?.squat?.length || 0, 0);
   });
 
   it('retains the full supported 1,000-entry deletion ledger during Firestore sanitization', () => {
