@@ -4,7 +4,7 @@
 **Repository:** `JosipLevar/tatafit12`  
 **Target branch:** `main`  
 **Baseline:** `main` at `8529b07b5062ea89daf711f9a7902817e527e2da`  
-**Status:** Approved by the product owner on 2026-12-22; UX-0, UX-1 and UX-2 are complete. UX-3 (Danas) is in implementation; later screen phases remain open.  
+**Status:** Approved by the product owner on 2026-12-22; UX-0 through UX-3 are complete and verified. UX-4 (Dnevnik) is next; later screen phases remain open.  
 **Source discovery audit:** `docs/ux-navigation-audit.md`
 
 ---
