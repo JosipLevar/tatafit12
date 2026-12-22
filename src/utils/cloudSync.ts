@@ -1140,7 +1140,7 @@ export function isTodayStateUpsertBlockedByDeletionLedger(
 async function commitVersionAwareTodayStateUpserts(
   ops: TodayStateVersionedUpsertOp[]
 ): Promise<void> {
-  for ( (let offset = 0; offset < ops.length; offset += MAX_FIRESTORE_BATCH_OPS) {
+  for (let offset = 0; offset < ops.length; offset += MAX_FIRESTORE_BATCH_OPS) {
     const chunk = ops.slice(offset, offset + MAX_FIRESTORE_BATCH_OPS);
     if (chunk.length === 0) continue;
     const firstPayload = chunk[0].payload;
