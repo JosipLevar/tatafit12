@@ -329,7 +329,7 @@ export const TataModeModal: React.FC<TataModeModalProps> = ({
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-3 sm:p-4"
       role="dialog"
       aria-modal="true"
-      aria-label="Tata Mode mikro-trening"
+      aria-labelledby="tata-mode-modal-title"
     >
       <div className="bg-slate-900 border border-slate-800 rounded-3xl shadow-2xl max-w-2xl w-full max-h-[92vh] flex flex-col overflow-hidden">
         {/* Top Bar */}
@@ -339,7 +339,7 @@ export const TataModeModal: React.FC<TataModeModalProps> = ({
               <Zap className="w-5 h-5" />
             </div>
             <div className="min-w-0">
-              <h2 className="text-base sm:text-lg font-extrabold text-white truncate">
+              <h2 id="tata-mode-modal-title" className="text-base sm:text-lg font-extrabold text-white truncate">
                 {step === 'configure'
                   ? 'Tata Mode — Mikro-trening'
                   : session?.titleHr || 'Tata Mode'}
