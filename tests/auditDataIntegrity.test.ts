@@ -63,7 +63,7 @@ test('XP reconciliation excludes future-dated completed activity', () => {
     xpBaseline: 0,
     xpLegacyLogKeys: [],
     xpLedger: {},
-  } as UserProgression;
+  } as unknown as UserProgression;
   const futureLog = {
     dateKey: '2999-01-01',
     workoutId: 'running_2999-01-01',
