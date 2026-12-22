@@ -83,6 +83,9 @@ import {
   getCleanInitialProgression,
   saveProgression, 
   loadWorkoutLogs, 
+  loadPendingWorkoutLogDeletions,
+  queuePendingWorkoutLogDeletion,
+  clearPendingWorkoutLogDeletion,
   saveWorkoutLog,
   replaceWorkoutLogs,
   loadTodayState, 
@@ -487,7 +490,8 @@ function TataFitDashboard({
       firebaseUser,
       loadProgression(profileId),
       loadWorkoutLogs(profileId),
-      loadTodayState(getZagrebDateString(), profileId)
+      loadTodayState(getZagrebDateString(), profileId),
+      { profileId, pendingLogs: loadPendingWorkoutLogDeletions(profileId) }
     );
     applyMergedStateLocally(merged);
     return true;
@@ -535,7 +539,8 @@ function TataFitDashboard({
         firebaseUser,
         baseProg,
         rawLocal.workoutLogs,
-        baseToday
+        baseToday,
+        { profileId, pendingLogs: loadPendingWorkoutLogDeletions(profileId) }
       );
       bindLocalCacheToUid(firebaseUser.uid, firebaseUser.email || '');
       applyMergedStateLocally(merged);
@@ -640,7 +645,8 @@ function TataFitDashboard({
             firebaseUser,
             loadProgression(profileId),
             loadWorkoutLogs(profileId),
-            loadTodayState(getZagrebDateString(), profileId)
+            loadTodayState(getZagrebDateString(), profileId),
+            { profileId, pendingLogs: loadPendingWorkoutLogDeletions(profileId) }
           );
 
     initialSyncPromise
@@ -1082,6 +1088,10 @@ function TataFitDashboard({
       dateKey: yesterdayStr,
     };
 
+    // Persist the old identity before mutating local history. If offline, the deletion
+    // survives restart and is drained before the next cloud merge.
+    queuePendingWorkoutLogDeletion(todayActiveLog, profileId);
+
     const nextLogs = replaceWorkoutLogs(
       [
         movedLog,
@@ -1139,6 +1149,7 @@ function TataFitDashboard({
       saveProfileToCloud(firebaseUser, reconciledProgression, freshTodayState)
         .then(() => saveWorkoutLogToCloud(firebaseUser, movedLog, reconciledProgression, freshTodayState))
         .then(() => deleteWorkoutLogFromCloud(firebaseUser, todayActiveLog))
+        .then(() => clearPendingWorkoutLogDeletion(todayActiveLog, profileId))
         .catch(err => console.warn('Cloud move-to-yesterday sync warning:', err));
     }
   };
