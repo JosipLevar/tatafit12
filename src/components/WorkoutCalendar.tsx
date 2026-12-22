@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   DailyWorkout,
   ExerciseItem,
@@ -48,6 +48,8 @@ const CROATIAN_MONTHS = [
 ];
 
 interface WorkoutCalendarProps {
+  selectedDateKey?: string;
+  onSelectedDateChange?: (dateKey: string) => void;
   progression: UserProgression;
   logs: WorkoutLog[];
   todayReadinessLevel?: ReadinessLevel;
@@ -86,6 +88,8 @@ function buildMonthGrid(year: number, monthIndex0: number): Array<{ dateKey: str
 }
 
 export const WorkoutCalendar: React.FC<WorkoutCalendarProps> = ({
+  selectedDateKey: selectedDateKeyProp,
+  onSelectedDateChange,
   progression,
   logs,
   todayReadinessLevel,
@@ -100,10 +104,32 @@ export const WorkoutCalendar: React.FC<WorkoutCalendarProps> = ({
   const yesterdayStr = getZagrebYesterdayDateString(todayStr);
 
   const [todayYear, todayMonth] = todayStr.split('-').map(Number);
-  const [viewYear, setViewYear] = useState<number>(todayYear);
-  const [viewMonth0, setViewMonth0] = useState<number>(todayMonth - 1);
-  const [selectedDateKey, setSelectedDateKey] = useState<string>(todayStr);
+  const initialDateKey = selectedDateKeyProp || todayStr;
+  const [initialYear, initialMonth] = initialDateKey.split('-').map(Number);
+  const [viewYear, setViewYear] = useState<number>(initialYear || todayYear);
+  const [viewMonth0, setViewMonth0] = useState<number>((initialMonth || todayMonth) - 1);
+  const [internalSelectedDateKey, setInternalSelectedDateKey] = useState<string>(initialDateKey);
+  const selectedDateKey = selectedDateKeyProp || internalSelectedDateKey;
+  const setSelectedDateKey = (dateKey: string) => {
+    setInternalSelectedDateKey(dateKey);
+    onSelectedDateChange?.(dateKey);
+    const [year, month] = dateKey.split('-').map(Number);
+    if (year && month >= 1 && month <= 12) {
+      setViewYear(year);
+      setViewMonth0(month - 1);
+    }
+  };
   const [selectedMode, setSelectedMode] = useState<TataWorkoutMode>(defaultMode);
+
+  useEffect(() => {
+    if (!selectedDateKeyProp) return;
+    setInternalSelectedDateKey(selectedDateKeyProp);
+    const [year, month] = selectedDateKeyProp.split('-').map(Number);
+    if (year && month >= 1 && month <= 12) {
+      setViewYear(year);
+      setViewMonth0(month - 1);
+    }
+  }, [selectedDateKeyProp]);
 
   // Keep every session for a date. The primary log is only a display choice;
   // distinct sessionIds must never disappear from the calendar's day summary.
@@ -349,6 +375,9 @@ export const WorkoutCalendar: React.FC<WorkoutCalendarProps> = ({
               <button
                 key={cell.dateKey}
                 type="button"
+                data-testid={`calendar-day-${cell.dateKey}`}
+                aria-label={`Odaberi ${cell.dateKey}`}
+                aria-pressed={isSelected}
                 disabled={isFuture}
                 onClick={() => {
                   if (!isFuture) setSelectedDateKey(cell.dateKey!);
