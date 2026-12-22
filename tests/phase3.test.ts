@@ -771,6 +771,45 @@ describe('Phase 3 — 9 & 10: Equipment Compatibility & Strict band_anchor Enfor
 });
 
 describe('Phase 3 — 11, 12, 13 & 14: Evidence Integrity, Replacements, Progression & Micro Workouts', () => {
+  it('P2: penalizes every workout type completed yesterday, independent of log order', () => {
+    const yesterday = '2026-12-15';
+    const target = '2026-12-16';
+    const logA = makeVerifiedCompletedLog('strength_a', yesterday);
+    const logB = makeVerifiedCompletedLog('strength_b', yesterday);
+    const onlyA = computeAdaptiveRecommendation({
+      dateKey: target,
+      progression: defaultProgression,
+      workoutLogs: [logA],
+      readinessLevel: 'green',
+      preferredMode: 'standard',
+    });
+    const bothForward = computeAdaptiveRecommendation({
+      dateKey: target,
+      progression: defaultProgression,
+      workoutLogs: [logA, logB],
+      readinessLevel: 'green',
+      preferredMode: 'standard',
+    });
+    const bothReverse = computeAdaptiveRecommendation({
+      dateKey: target,
+      progression: defaultProgression,
+      workoutLogs: [logB, logA],
+      readinessLevel: 'green',
+      preferredMode: 'standard',
+    });
+    const scoreFor = (recommendation: ReturnType<typeof computeAdaptiveRecommendation>, type: DailyWorkout['type']) =>
+      recommendation.alternativeOptions.find(option => option.workoutType === type)?.score;
+    const scoreA = scoreFor(bothForward, 'strength_a');
+    const scoreB = scoreFor(bothForward, 'strength_b');
+    assert.equal(scoreFor(bothReverse, 'strength_a'), scoreA);
+    assert.equal(scoreFor(bothReverse, 'strength_b'), scoreB);
+    assert.ok(scoreA !== undefined && scoreB !== undefined, 'Both yesterday workout types should remain inspectable as alternatives');
+    assert.ok(
+      scoreB < (scoreFor(onlyA, 'strength_b') ?? Number.POSITIVE_INFINITY),
+      'A strength_b completed yesterday must penalize strength_b even when another session is also present'
+    );
+  });
+
   it('never turns planned volume into actual volume in Balance Engine or Progression Engine', () => {
     const plannedA = getTemplate('strength_a', '2026-12-14');
     // Unconfirmed / zero-tracked completion (even with explicit session confirmation)

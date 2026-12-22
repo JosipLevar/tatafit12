@@ -36,6 +36,8 @@ import {
 } from '../src/utils/normalizedFirestoreCodec';
 import { DailyCompletionCard } from '../src/components/DailyCompletionCard';
 import { DailyWorkoutCard } from '../src/components/DailyWorkoutCard';
+import { generateWorkoutForDate } from '../src/utils/dailyWorkoutGenerator';
+import { buildDeterministicDailyReadiness, deriveReadinessFormValues } from '../src/components/ReadinessModal';
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -1189,6 +1191,77 @@ describe('Phase 5.6.1 – Identity-bound Save Guard i deterministički mainSlotL
       benchOutcome.updatedProgression.benchmarkHistory?.[0].notes,
       'Osobni rekord bez boli.'
     );
+  });
+
+  it('P2: Readiness draft re-derives from the active date assessment and resets cleanly for a new date', () => {
+    const previous = {
+      dateKey: TODAY,
+      sleepHours24h: 2.5,
+      sleepQuality: 'terrible',
+      energyLevel: 'exhausted',
+      jointOrSpinePain: 'severe',
+      muscleSoreness: 'moderate',
+      level: 'red',
+      timestamp: `${TODAY}T06:00:00.000Z`,
+    } as any;
+    const next = {
+      dateKey: TOMORROW,
+      sleepHours24h: 8,
+      sleepQuality: 'good',
+      energyLevel: 'good',
+      jointOrSpinePain: 'none',
+      muscleSoreness: 'none',
+      level: 'green',
+      timestamp: `${TOMORROW}T06:00:00.000Z`,
+    } as any;
+
+    assert.deepEqual(deriveReadinessFormValues(previous), {
+      sleepBucketId: 'under3',
+      energy: 'exhausted',
+      jointPain: 'severe',
+      muscleSoreness: 'moderate',
+    });
+    const nextDraft = deriveReadinessFormValues(next);
+    assert.deepEqual(nextDraft, {
+      sleepBucketId: 'over7_5',
+      energy: 'good',
+      jointPain: 'none',
+      muscleSoreness: 'none',
+    });
+    const saved = buildDeterministicDailyReadiness({
+      ...nextDraft,
+      isHealthProfile: true,
+    }, TOMORROW, `${TOMORROW}T06:05:00.000Z`);
+    assert.equal(saved.dateKey, TOMORROW);
+    assert.equal(saved.level, 'green');
+  });
+
+  it('P2: primary log and historical workout selection are stable across same-time multi-session ordering', () => {
+    const sessionA = makeLog({
+      dateKey: TODAY,
+      workoutId: 'same_workout_id',
+      sessionId: 'session-a',
+      type: 'strength_a',
+      completedAt: `${TODAY}T10:00:00.000Z`,
+    });
+    const sessionB = makeLog({
+      dateKey: TODAY,
+      workoutId: 'same_workout_id',
+      sessionId: 'session-b',
+      type: 'strength_b',
+      completedAt: `${TODAY}T10:00:00.000Z`,
+    });
+
+    const forward = getDailyActivityStatus([sessionB, sessionA], TODAY);
+    const reverse = getDailyActivityStatus([sessionA, sessionB], TODAY);
+    assert.equal(forward.primaryLog?.sessionId, 'session-a');
+    assert.equal(reverse.primaryLog?.sessionId, 'session-a');
+
+    const progression = makeFreshProgression();
+    const historicalForward = generateWorkoutForDate(TODAY, TOMORROW, progression, [sessionB, sessionA]);
+    const historicalReverse = generateWorkoutForDate(TODAY, TOMORROW, progression, [sessionA, sessionB]);
+    assert.equal(historicalForward.type, 'strength_a');
+    assert.equal(historicalReverse.type, 'strength_a');
   });
 
   it('7. mainSlotLog deterministički bira completed -> rest_day -> skipped -> null neovisno o redoslijedu ulaznog niza', () => {

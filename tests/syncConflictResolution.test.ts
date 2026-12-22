@@ -324,6 +324,95 @@ describe('P1.8 TodayState deletion integrity', () => {
     assert.deepEqual(reassembled?.deletionLedger, today.deletionLedger);
   });
 
+  it('merges mixed legacy inline and normalized child records per exercise, set and feedback field', () => {
+    const legacyEvent = {
+      location: 'hip',
+      side: 'left',
+      intensity: 2,
+      onset: 'after_exercise',
+      setNumber: 1,
+      note: 'legacy event',
+      updatedAt: '2026-12-21T14:00:00.000Z',
+    };
+    const normalizedEvent = {
+      location: 'knee',
+      side: 'right',
+      intensity: 3,
+      onset: 'during_exercise',
+      setNumber: 2,
+      note: 'normalized event',
+      recordUpdatedAt: '2026-12-21T15:00:00.000Z',
+    };
+    const root = {
+      ...makeToday('2026-12-21T16:00:00.000Z', 'same_workout'),
+      exerciseSets: {
+        squat: [
+          { setNumber: 1, status: 'completed', reps: 8, updatedAt: '2026-12-21T14:00:00.000Z' },
+        ],
+        lunge: [
+          { setNumber: 1, status: 'completed', reps: 10, updatedAt: '2026-12-21T14:10:00.000Z' },
+        ],
+      },
+      exerciseFeedback: {
+        squat: {
+          rpe: 7,
+          executionQuality: 'solid',
+          updatedAt: '2026-12-21T14:00:00.000Z',
+          painEvents: [legacyEvent],
+        },
+        lunge: { painRating: 3, updatedAt: '2026-12-21T14:10:00.000Z' },
+      },
+    } as unknown as TodayState;
+
+    const reassembled = reassembleTodayStateFromSubcollections(root, {
+      sets: [
+        {
+          exerciseId: 'squat',
+          setNumber: 1,
+          status: 'completed',
+          reps: 12,
+          recordUpdatedAt: '2026-12-21T15:00:00.000Z',
+        },
+        {
+          exerciseId: 'squat',
+          setNumber: 2,
+          status: 'completed',
+          reps: 10,
+          recordUpdatedAt: '2026-12-21T15:05:00.000Z',
+        },
+      ],
+      feedback: [{
+        exerciseId: 'squat',
+        rpe: 8,
+        feedbackUpdatedAt: '2026-12-21T15:00:00.000Z',
+      }],
+      painEvents: [{
+        exerciseId: 'squat',
+        eventIndex: 0,
+        location: normalizedEvent.location,
+        side: normalizedEvent.side,
+        intensity: normalizedEvent.intensity,
+        onset: normalizedEvent.onset,
+        setNumber: normalizedEvent.setNumber,
+        note: normalizedEvent.note,
+        recordUpdatedAt: normalizedEvent.recordUpdatedAt,
+      }],
+    });
+
+    assert.equal(reassembled?.exerciseSets?.squat?.find(set => set.setNumber === 1)?.reps, 12);
+    assert.equal(reassembled?.exerciseSets?.squat?.find(set => set.setNumber === 2)?.reps, 10);
+    assert.equal(reassembled?.exerciseSets?.lunge?.[0]?.reps, 10, 'legacy-only exercise sets must survive');
+    assert.equal(reassembled?.exerciseFeedback?.squat?.rpe, 8, 'normalized scalar value wins');
+    assert.equal(reassembled?.exerciseFeedback?.squat?.executionQuality, 'solid', 'legacy-only feedback fields survive');
+    assert.equal(reassembled?.exerciseFeedback?.squat?.painEvents?.length, 2, 'legacy-only and normalized pain events merge');
+    assert.equal(reassembled?.exerciseFeedback?.lunge?.painRating, 3, 'legacy-only exercise feedback survives');
+
+    const merged = mergeTodayStatesSafely(root, reassembled, DATE);
+    assert.equal(merged.exerciseSets?.lunge?.[0]?.reps, 10);
+    assert.equal(merged.exerciseFeedback?.squat?.executionQuality, 'solid');
+    assert.equal(merged.exerciseFeedback?.squat?.painEvents?.length, 2);
+  });
+
   it('preserves newer cloud child records when a stale device saves an unrelated profile change', () => {
     const local = {
       ...makeToday('2026-12-21T15:00:00.000Z', 'same_workout'),
