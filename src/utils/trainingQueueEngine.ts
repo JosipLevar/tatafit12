@@ -1255,7 +1255,7 @@ export function computeAdaptiveRecommendation(
     for (const c of scoredCandidates) {
       if (c.workoutType === winner.workoutType) continue;
       if (alternativeOptions.some(a => a.workoutType === c.workoutType)) continue;
-      if (!c.isEquipmentFeasible) continue;
+      if (!c.isEquipmentFeasible || !c.isAnatomicallySafe) continue;
       alternativeOptions.push(c);
       if (alternativeOptions.length >= 7) break;
     }
