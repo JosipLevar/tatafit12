@@ -1398,6 +1398,17 @@ export async function saveProfileToCloud(
     );
 
     const conditionalDeleteOps: TodayStateConditionalDeleteOp[] = [];
+    const globalResetAt = Object.entries(mergedToday.deletionLedger || {})
+      .filter(([key]) => key.startsWith('reset::'))
+      .map(([, value]) => value)
+      .reduce<string | null>(
+        (latest, value) =>
+          !latest || (extractComparableTimestampMs(value) ?? 0) > (extractComparableTimestampMs(latest) ?? 0)
+            ? value
+            : latest,
+        null
+      );
+    const globalResetAtMs = extractComparableTimestampMs(globalResetAt);
 
     for (const id of deleteSetIds) {
       const existing = existingSetMap.get(id);
@@ -1405,8 +1416,11 @@ export async function saveProfileToCloud(
       const exerciseId = typeof existing.exerciseId === 'string' ? existing.exerciseId : '';
       const setNumber = typeof existing.setNumber === 'number' ? String(existing.setNumber) : '';
       const deletedAt = mergedToday.deletedExerciseSets?.[exerciseId]?.[setNumber];
-      const deletedAtMs = extractComparableTimestampMs(deletedAt);
-      if (!exerciseId || !setNumber || deletedAtMs === null) continue;
+      const deletedAtMs = Math.max(
+        extractComparableTimestampMs(deletedAt) ?? 0,
+        globalResetAtMs ?? 0
+      );
+      if (!exerciseId || !setNumber || (!deletedAt && globalResetAtMs === null)) continue;
       conditionalDeleteOps.push({
         ref: doc(db, 'users', user.uid, 'todaySets', id),
         shouldDelete: current =>
@@ -1418,10 +1432,12 @@ export async function saveProfileToCloud(
       const existing = existingFeedbackMap.get(id);
       if (!existing) continue;
       const exerciseId = typeof existing.exerciseId === 'string' ? existing.exerciseId : '';
-      const deletedAtMs = extractComparableTimestampMs(
-        mergedToday.deletedExerciseFeedback?.[exerciseId]
+      const deletedAt = mergedToday.deletedExerciseFeedback?.[exerciseId];
+      const deletedAtMs = Math.max(
+        extractComparableTimestampMs(deletedAt) ?? 0,
+        globalResetAtMs ?? 0
       );
-      if (!exerciseId || deletedAtMs === null) continue;
+      if (!exerciseId || (!deletedAt && globalResetAtMs === null)) continue;
       conditionalDeleteOps.push({
         ref: doc(db, 'users', user.uid, 'todayExerciseFeedback', id),
         shouldDelete: current =>
@@ -1442,11 +1458,13 @@ export async function saveProfileToCloud(
       const exerciseId = typeof existing.exerciseId === 'string' ? existing.exerciseId : '';
       const eventKey = todayPainEventDeletionKey(existing);
       const identity = `${exerciseId}::${eventKey}`;
-      const deletedAtMs = extractComparableTimestampMs(
-        mergedToday.deletedPainEvents?.[exerciseId]?.[eventKey]
+      const deletedAt = mergedToday.deletedPainEvents?.[exerciseId]?.[eventKey];
+      const deletedAtMs = Math.max(
+        extractComparableTimestampMs(deletedAt) ?? 0,
+        globalResetAtMs ?? 0
       );
       const incomingVersionMs = incomingPainVersions.get(identity);
-      if (deletedAtMs === null && incomingVersionMs === undefined) continue;
+      if (!deletedAt && globalResetAtMs === null && incomingVersionMs === undefined) continue;
       conditionalDeleteOps.push({
         ref: doc(db, 'users', user.uid, 'todayPainEvents', id),
         shouldDelete: current => {
