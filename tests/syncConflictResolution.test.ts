@@ -12,6 +12,7 @@ import {
 import {
   applyExerciseFeedbackToTodayState,
   applyExerciseSetsToTodayState,
+  trackTodayStateStatusChanges,
 } from '../src/utils/workoutLogging';
 
 const DATE = '2026-12-21';
@@ -186,6 +187,52 @@ describe('C6.3 cross-device sync conflict resolution', () => {
     assert.ok(withoutFeedback.deletionTombstones?.some(item =>
       item.kind === 'feedback' && item.elementId === 'feedback_generation_old'
     ));
+  });
+
+  it('filters deleted completion states but allows a later explicit re-completion', () => {
+    const initial = makeToday('2026-12-21T15:00:00.000Z', 'same_workout');
+    initial.completedExerciseIds = ['chal_pushups'];
+    initial.statusUpdatedAt = {
+      chal_pushups: { completed: '2026-12-21T15:00:00.000Z' },
+    };
+
+    const deleted = trackTodayStateStatusChanges(
+      initial,
+      { ...initial, completedExerciseIds: [] },
+      '2026-12-21T16:00:00.000Z'
+    );
+    const staleRemote = makeToday('2026-12-21T15:30:00.000Z', 'same_workout');
+    staleRemote.completedExerciseIds = ['chal_pushups'];
+    staleRemote.statusUpdatedAt = {
+      chal_pushups: { completed: '2026-12-21T15:30:00.000Z' },
+    };
+
+    const mergedAfterDelete = mergeCloudAndLocalData(
+      makeProgression('2026-12-21T16:00:00.000Z'),
+      [],
+      deleted,
+      makeProgression('2026-12-21T15:30:00.000Z'),
+      [],
+      staleRemote,
+      { asOfDateKey: DATE }
+    );
+    assert.deepEqual(mergedAfterDelete.todayState.completedExerciseIds, []);
+
+    const reAdded = trackTodayStateStatusChanges(
+      deleted,
+      { ...deleted, completedExerciseIds: ['chal_pushups'] },
+      '2026-12-21T17:00:00.000Z'
+    );
+    const mergedAfterReAdd = mergeCloudAndLocalData(
+      makeProgression('2026-12-21T17:00:00.000Z'),
+      [],
+      reAdded,
+      makeProgression('2026-12-21T15:30:00.000Z'),
+      [],
+      staleRemote,
+      { asOfDateKey: DATE }
+    );
+    assert.deepEqual(mergedAfterReAdd.todayState.completedExerciseIds, ['chal_pushups']);
   });
 
   it('does not resurrect deleted sets, feedback, or pain events from a stale remote TodayState', () => {
