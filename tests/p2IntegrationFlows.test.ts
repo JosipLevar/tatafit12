@@ -136,7 +136,7 @@ describe('P2 – Integracijski tokovi aplikacije', () => {
   it('ne prenosi readiness procjenu na novi datum i deterministički izračunava zaštitnu zonu', () => {
     const yesterdayReadiness: DailyReadiness = {
       dateKey: YESTERDAY,
-      timestamp: Date.parse(`${YESTERDAY}T10:00:00.000Z`),
+      timestamp: `${YESTERDAY}T10:00:00.000Z`,
       sleepQuality: 'good',
       sleepHours24h: 8,
       energyLevel: 'good',
