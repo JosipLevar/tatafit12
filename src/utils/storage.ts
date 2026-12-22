@@ -457,10 +457,11 @@ const pendingWorkoutLogDeletionsKey = (profileId: ProfileId, uid: string) =>
 
 export function loadPendingWorkoutLogDeletions(
   uid: string,
-  profileId: ProfileId = 'joza'
+  profileId: ProfileId = 'joza',
+  storage: BackupStorageLike = localStorage
 ): WorkoutLog[] {
   if (!uid.trim()) throw new Error('A verified account UID is required to read pending WorkoutLog deletions.');
-  const raw = localStorage.getItem(pendingWorkoutLogDeletionsKey(profileId, uid));
+  const raw = storage.getItem(pendingWorkoutLogDeletionsKey(profileId, uid));
   if (!raw) return [];
   let parsed: unknown;
   try {
@@ -481,12 +482,13 @@ export function loadPendingWorkoutLogDeletions(
 export function queuePendingWorkoutLogDeletion(
   log: WorkoutLog,
   uid: string,
-  profileId: ProfileId = 'joza'
+  profileId: ProfileId = 'joza',
+  storage: BackupStorageLike = localStorage
 ): WorkoutLog[] {
   if (!uid.trim()) throw new Error('A verified account UID is required to queue a WorkoutLog deletion.');
-  const current = loadPendingWorkoutLogDeletions(uid, profileId);
+  const current = loadPendingWorkoutLogDeletions(uid, profileId, storage);
   const next = mergePendingWorkoutLogDeletions(current, log);
-  localStorage.setItem(
+  storage.setItem(
     pendingWorkoutLogDeletionsKey(profileId, uid),
     JSON.stringify(next)
   );
@@ -496,16 +498,17 @@ export function queuePendingWorkoutLogDeletion(
 export function clearPendingWorkoutLogDeletion(
   log: WorkoutLog,
   uid: string,
-  profileId: ProfileId = 'joza'
+  profileId: ProfileId = 'joza',
+  storage: BackupStorageLike = localStorage
 ): WorkoutLog[] {
   if (!uid.trim()) throw new Error('A verified account UID is required to clear a WorkoutLog deletion.');
   const identity = getCanonicalWorkoutLogIdentity(log);
-  const next = loadPendingWorkoutLogDeletions(uid, profileId).filter(
+  const next = loadPendingWorkoutLogDeletions(uid, profileId, storage).filter(
     item => getCanonicalWorkoutLogIdentity(item) !== identity
   );
   const key = pendingWorkoutLogDeletionsKey(profileId, uid);
-  if (next.length === 0) localStorage.removeItem(key);
-  else localStorage.setItem(key, JSON.stringify(next));
+  if (next.length === 0) storage.removeItem(key);
+  else storage.setItem(key, JSON.stringify(next));
   return next;
 }
 
