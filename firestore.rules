@@ -843,6 +843,1523 @@ service cloud.firestore {
         );
     }
 
+    function isTodayStateElementWriteAllowed(userId, docId, elementId) {
+      return elementId is string
+        ? (elementId.matches('^[a-zA-Z0-9_-]{1,64}
+      return !exists(/databases/$(database)/documents/users/$(userId)/workoutLogDeletions/$(logId));
+    }
+
+    // =========================================================================
+    // Collection: /users/{userId}
+    // =========================================================================
+    match /users/{userId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(request.resource.data)
+        && (!('pushupRegressionCalibration' in request.resource.data.progression)
+          || isValidPushupRegressionCalibration(request.resource.data.progression.pushupRegressionCalibration))
+        && !('exerciseSets' in request.resource.data.todayState)
+        && !('exerciseFeedback' in request.resource.data.todayState)
+        && request.resource.data.ownerId == userId
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfileUpdate(request.resource.data, resource.data);
+
+      allow delete: if false;
+
+      // =======================================================================
+      // Immutable per-element TodayState deletion ledger.
+      // Stable IDs allow a new re-added element while blocking stale generations.
+      // Legacy records without IDs are blocked by a docId-bound legacy tombstone.
+      // =======================================================================
+      match /todayStateDeletions/{deletionId} {
+        allow get: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(deletionId)
+          && hasValidParentProfile(userId)
+          && (
+            !exists(/databases/$(database)/documents/users/$(userId)/todayStateDeletions/$(deletionId))
+            || resource.data.ownerId == request.auth.uid
+          );
+
+        allow list: if isVerifiedOwner(userId)
+          && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(deletionId)
+          && hasValidParentProfile(userId)
+          && request.resource.data.keys().hasOnly([
+            'ownerId',
+            'dateKey',
+            'workoutId',
+            'sessionKey',
+            'kind',
+            'exerciseId',
+            'elementId',
+            'legacyKey',
+            'legacyDocId',
+            'deletedAt',
+            'schemaVersion'
+          ])
+          && request.resource.data.ownerId == userId
+          && isValidDateKey(request.resource.data.dateKey)
+          && (request.resource.data.workoutId == null
+            || (request.resource.data.workoutId is string && request.resource.data.workoutId.size() <= 128))
+          && request.resource.data.sessionKey is string
+          && request.resource.data.sessionKey == (request.resource.data.workoutId == null
+            ? '__unassigned__'
+            : request.resource.data.workoutId)
+          && request.resource.data.kind in ['set', 'feedback', 'pain_event']
+          && isValidExerciseKey(request.resource.data.exerciseId)
+          && request.resource.data.deletedAt == request.time
+          && request.resource.data.schemaVersion == 1
+          && (
+            ('elementId' in request.resource.data
+              && request.resource.data.elementId is string
+              && request.resource.data.elementId.matches('^[a-zA-Z0-9_-]{1,64}      // =======================================================================
+      match /todaySets/{docId} {
+        allow get: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(docId)
+          && hasValidParentProfile(userId);
+
+        // Pillar 8: Secure List Query without get()/exists()
+        allow list: if isVerifiedOwner(userId)
+          && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidTodaySetDoc(incoming())
+          && isValidTodaySetDocId(docId, incoming().dateKey, incoming().setNumber)
+          && incoming().ownerId == userId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasValidParentProfile(userId);
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidTodaySetDoc(incoming())
+          && isValidTodaySetDocId(docId, incoming().dateKey, incoming().setNumber)
+          && incoming().ownerId == existing().ownerId
+          && incoming().dateKey == existing().dateKey
+          && incoming().workoutId == existing().workoutId
+          && incoming().sessionKey == existing().sessionKey
+          && incoming().exerciseId == existing().exerciseId
+          && incoming().setNumber == existing().setNumber
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status',
+            'reps',
+            'durationSeconds',
+            'leftReps',
+            'rightReps',
+            'leftDurationSeconds',
+            'rightDurationSeconds',
+            'rir',
+            'load',
+            'completedAt',
+            'updatedAt'
+          ])
+          && hasValidParentProfile(userId);
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(docId)
+          && resource.data.ownerId == request.auth.uid
+          && hasValidParentProfile(userId);
+      }
+
+      // =======================================================================
+      // Subcollection: /users/{userId}/todayExerciseFeedback/{docId}
+      // =======================================================================
+      match /todayExerciseFeedback/{docId} {
+        allow get: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(docId)
+          && hasValidParentProfile(userId);
+
+        allow list: if isVerifiedOwner(userId)
+          && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidTodayFeedbackDoc(incoming())
+          && isValidTodayFeedbackDocId(docId, incoming().dateKey)
+          && incoming().ownerId == userId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasValidParentProfile(userId);
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidTodayFeedbackDoc(incoming())
+          && isValidTodayFeedbackDocId(docId, incoming().dateKey)
+          && incoming().ownerId == existing().ownerId
+          && incoming().dateKey == existing().dateKey
+          && incoming().workoutId == existing().workoutId
+          && incoming().sessionKey == existing().sessionKey
+          && incoming().exerciseId == existing().exerciseId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'rpe',
+            'executionQuality',
+            'painRating',
+            'explicitPainFreeConfirmed',
+            'feedbackUpdatedAt',
+            'updatedAt'
+          ])
+          && hasValidParentProfile(userId);
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(docId)
+          && resource.data.ownerId == request.auth.uid
+          && hasValidParentProfile(userId);
+      }
+
+      // =======================================================================
+      // Subcollection: /users/{userId}/todayPainEvents/{docId}
+      // =======================================================================
+      match /todayPainEvents/{docId} {
+        allow get: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(docId)
+          && hasValidParentProfile(userId);
+
+        allow list: if isVerifiedOwner(userId)
+          && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidTodayPainEventDoc(incoming())
+          && isValidTodayPainEventDocId(docId, incoming().dateKey, incoming().eventIndex)
+          && incoming().ownerId == userId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasValidParentProfile(userId);
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidTodayPainEventDoc(incoming())
+          && isValidTodayPainEventDocId(docId, incoming().dateKey, incoming().eventIndex)
+          && incoming().ownerId == existing().ownerId
+          && incoming().dateKey == existing().dateKey
+          && incoming().workoutId == existing().workoutId
+          && incoming().sessionKey == existing().sessionKey
+          && incoming().exerciseId == existing().exerciseId
+          && incoming().eventIndex == existing().eventIndex
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'location',
+            'side',
+            'intensity',
+            'onset',
+            'setNumber',
+            'note',
+            'updatedAt'
+          ])
+          && hasValidParentProfile(userId);
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(docId)
+          && resource.data.ownerId == request.auth.uid
+          && hasValidParentProfile(userId);
+      }
+
+      // =======================================================================
+      // Immutable WorkoutLog deletion ledger. Tombstones share the target logId so
+      // Security Rules can block stale-device creates/updates without client hashing.
+      // =======================================================================
+      match /workoutLogDeletions/{logId} {
+        allow get: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(logId)
+          && hasValidParentProfile(userId)
+          && (
+            !exists(/databases/$(database)/documents/users/$(userId)/workoutLogDeletions/$(logId))
+            || resource.data.ownerId == request.auth.uid
+          );
+
+        allow list: if isVerifiedOwner(userId)
+          && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(logId)
+          && hasValidParentProfile(userId)
+          && request.resource.data.keys().hasOnly([
+            'ownerId',
+            'identityKey',
+            'dateKey',
+            'workoutId',
+            'sessionId',
+            'deletedAt',
+            'schemaVersion'
+          ])
+          && request.resource.data.ownerId == userId
+          && request.resource.data.identityKey is string
+          && request.resource.data.identityKey.size() >= 1
+          && request.resource.data.identityKey.size() <= 256
+          && isValidDateKey(request.resource.data.dateKey)
+          && request.resource.data.workoutId is string
+          && request.resource.data.workoutId.size() >= 1
+          && request.resource.data.workoutId.size() <= 128
+          && (!('sessionId' in request.resource.data)
+            || (request.resource.data.sessionId is string
+              && (isValidWorkoutSessionId(request.resource.data.sessionId)
+                || isHistoricalWorkoutSessionId(request.resource.data.sessionId))))
+          && request.resource.data.deletedAt == request.time
+          && request.resource.data.schemaVersion == 1;
+
+        // Deletions are permanent; only account-level lifecycle tooling may remove them.
+        allow update, delete: if false;
+      }
+
+      // =======================================================================
+      // Subcollection: /users/{userId}/workoutLogs/{logId}
+      // =======================================================================
+      match /workoutLogs/{logId} {
+        allow get: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(logId)
+          && hasValidParentProfile(userId);
+
+        // Pillar 8: Secure List Query without get()/exists()
+        allow list: if isVerifiedOwner(userId)
+          && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(logId)
+          && hasNoWorkoutLogDeletionTombstone(userId, logId)
+          && isValidWorkoutLog(request.resource.data)
+          && !('performedExercises' in request.resource.data)
+          && request.resource.data.ownerId == userId
+          && isValidWorkoutLogCreateTimestamps(logId, request.resource.data)
+          && hasValidParentProfile(userId);
+
+        // Pillar 6: Terminal State Locking ('rest_day' immutable; 'skipped' -> 'completed' allowed;
+        // 'completed' allows non-destructive notes/metrics/detailsStatus edits while keeping status locked).
+        // Inline `performedExercises` cannot be added or mutated on update (omission allowed on migration, equality allowed on untouched legacy logs).
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(logId)
+          && hasNoWorkoutLogDeletionTombstone(userId, logId)
+          && request.resource.data.ownerId == resource.data.ownerId
+          && request.resource.data.dateKey == resource.data.dateKey
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.updatedAt == request.time
+          && (!('performedExercises' in request.resource.data) || ('performedExercises' in resource.data && request.resource.data.performedExercises == resource.data.performedExercises))
+          && (
+            (
+              // Action 1: Finalize two-phase normalized child write ('writing' -> 'complete')
+              resource.data.get('detailsMode', '') == 'normalized'
+              && resource.data.get('detailsStatus', '') == 'writing'
+              && request.resource.data.get('detailsStatus', '') == 'complete'
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['detailsStatus', 'updatedAt'])
+            ) || (
+              // Action 2: Upgrade skipped log to completed (immutable ownerId/sessionId/dateKey/createdAt already locked above)
+              resource.data.status == 'skipped'
+              && request.resource.data.status == 'completed'
+            ) || (
+              // Action 3: Non-destructive edits or migration of completed log (all immutable keys explicitly locked)
+              resource.data.status == 'completed'
+              && request.resource.data.status == 'completed'
+              && request.resource.data.workoutId == resource.data.workoutId
+              && request.resource.data.type == resource.data.type
+              && request.resource.data.completedAt == resource.data.completedAt
+            )
+          )
+          && isValidWorkoutLogForUpdate(request.resource.data, resource.data)
+          && hasValidParentProfile(userId);
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(logId)
+          && resource.data.ownerId == request.auth.uid
+          && hasValidParentProfile(userId);
+
+        // =====================================================================
+        // Subcollection: /users/{userId}/workoutLogs/{logId}/performedExercises/{docId}
+        // =====================================================================
+        match /performedExercises/{docId} {
+          allow get: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && isValidId(docId)
+            && hasValidParentProfile(userId);
+
+          allow list: if isVerifiedOwner(userId)
+            && resource.data.ownerId == request.auth.uid;
+
+          allow create: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && hasNoWorkoutLogDeletionTombstone(userId, logId)
+            && isValidWorkoutPerformedExerciseDoc(incoming(), logId)
+            && isValidWorkoutPerformedExerciseDocId(docId, incoming().orderIndex)
+            && incoming().ownerId == userId
+            && isValidChildCreateTimestamps(logId, incoming())
+            && hasValidParentProfile(userId)
+            && hasValidParentWorkoutLogAfter(userId, logId, incoming().dateKey);
+
+          allow update: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && hasNoWorkoutLogDeletionTombstone(userId, logId)
+            && isValidWorkoutPerformedExerciseDoc(incoming(), logId)
+            && isValidWorkoutPerformedExerciseDocId(docId, incoming().orderIndex)
+            && incoming().ownerId == existing().ownerId
+            && incoming().logId == existing().logId
+            && incoming().dateKey == existing().dateKey
+            && incoming().orderIndex == existing().orderIndex
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'exerciseId',
+              'originalExerciseId',
+              'name',
+              'status',
+              'plannedSets',
+              'completedSets',
+              'plannedReps',
+              'actualCount',
+              'rpe',
+              'executionQuality',
+              'painRating',
+              'painRatingSource',
+              'laterality',
+              'isTimed',
+              'wasReplaced',
+              'activityType',
+              'primaryCategory',
+              'variantSignature',
+              'updatedAt'
+            ])
+            && hasValidParentProfile(userId)
+            && hasValidParentWorkoutLogAfter(userId, logId, incoming().dateKey);
+
+          // No exists(parentWorkoutLog) on delete so orphaned children can always be cleaned up.
+          allow delete: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && isValidId(docId)
+            && resource.data.ownerId == request.auth.uid
+            && hasValidParentProfile(userId);
+        }
+
+        // =====================================================================
+        // Subcollection: /users/{userId}/workoutLogs/{logId}/sets/{docId}
+        // =====================================================================
+        match /sets/{docId} {
+          allow get: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && isValidId(docId)
+            && hasValidParentProfile(userId);
+
+          allow list: if isVerifiedOwner(userId)
+            && resource.data.ownerId == request.auth.uid;
+
+          allow create: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && hasNoWorkoutLogDeletionTombstone(userId, logId)
+            && isValidWorkoutSetDoc(incoming(), logId)
+            && isValidWorkoutSetDocId(docId, incoming().orderIndex, incoming().setNumber)
+            && incoming().ownerId == userId
+            && isValidChildCreateTimestamps(logId, incoming())
+            && hasValidParentProfile(userId)
+            && hasValidParentWorkoutLogAfter(userId, logId, incoming().dateKey);
+
+          allow update: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && hasNoWorkoutLogDeletionTombstone(userId, logId)
+            && isValidWorkoutSetDoc(incoming(), logId)
+            && isValidWorkoutSetDocId(docId, incoming().orderIndex, incoming().setNumber)
+            && incoming().ownerId == existing().ownerId
+            && incoming().logId == existing().logId
+            && incoming().dateKey == existing().dateKey
+            && incoming().orderIndex == existing().orderIndex
+            && incoming().setNumber == existing().setNumber
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'exerciseId',
+              'status',
+              'reps',
+              'durationSeconds',
+              'leftReps',
+              'rightReps',
+              'leftDurationSeconds',
+              'rightDurationSeconds',
+              'rir',
+              'load',
+              'completedAt',
+              'updatedAt'
+            ])
+            && hasValidParentProfile(userId)
+            && hasValidParentWorkoutLogAfter(userId, logId, incoming().dateKey);
+
+          allow delete: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && isValidId(docId)
+            && resource.data.ownerId == request.auth.uid
+            && hasValidParentProfile(userId);
+        }
+
+        // =====================================================================
+        // Subcollection: /users/{userId}/workoutLogs/{logId}/painEvents/{docId}
+        // =====================================================================
+        match /painEvents/{docId} {
+          allow get: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && isValidId(docId)
+            && hasValidParentProfile(userId);
+
+          allow list: if isVerifiedOwner(userId)
+            && resource.data.ownerId == request.auth.uid;
+
+          allow create: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && hasNoWorkoutLogDeletionTombstone(userId, logId)
+            && isValidWorkoutPainEventDoc(incoming(), logId)
+            && isValidWorkoutPainEventDocId(docId, incoming().orderIndex, incoming().eventIndex)
+            && incoming().ownerId == userId
+            && isValidChildCreateTimestamps(logId, incoming())
+            && hasValidParentProfile(userId)
+            && hasValidParentWorkoutLogAfter(userId, logId, incoming().dateKey);
+
+          allow update: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && hasNoWorkoutLogDeletionTombstone(userId, logId)
+            && isValidWorkoutPainEventDoc(incoming(), logId)
+            && isValidWorkoutPainEventDocId(docId, incoming().orderIndex, incoming().eventIndex)
+            && incoming().ownerId == existing().ownerId
+            && incoming().logId == existing().logId
+            && incoming().dateKey == existing().dateKey
+            && incoming().orderIndex == existing().orderIndex
+            && incoming().eventIndex == existing().eventIndex
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'exerciseId',
+              'location',
+              'side',
+              'intensity',
+              'onset',
+              'setNumber',
+              'note',
+              'updatedAt'
+            ])
+            && hasValidParentProfile(userId)
+            && hasValidParentWorkoutLogAfter(userId, logId, incoming().dateKey);
+
+          allow delete: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && isValidId(docId)
+            && resource.data.ownerId == request.auth.uid
+            && hasValidParentProfile(userId);
+        }
+      }
+    }
+  }
+}
+)
+          && !exists(/databases/$(database)/documents/users/$(userId)/todayStateDeletions/$(elementId)))
+        : !exists(/databases/$(database)/documents/users/$(userId)/todayStateDeletions/$(('legacy__' + docId)));
+    }
+
+    function hasNoWorkoutLogDeletionTombstone(userId, logId) {
+      return !exists(/databases/$(database)/documents/users/$(userId)/workoutLogDeletions/$(logId));
+    }
+
+    // =========================================================================
+    // Collection: /users/{userId}
+    // =========================================================================
+    match /users/{userId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(request.resource.data)
+        && (!('pushupRegressionCalibration' in request.resource.data.progression)
+          || isValidPushupRegressionCalibration(request.resource.data.progression.pushupRegressionCalibration))
+        && !('exerciseSets' in request.resource.data.todayState)
+        && !('exerciseFeedback' in request.resource.data.todayState)
+        && request.resource.data.ownerId == userId
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfileUpdate(request.resource.data, resource.data);
+
+      allow delete: if false;
+
+      // =======================================================================
+      // Subcollection: /users/{userId}/todaySets/{docId}
+      // =======================================================================
+      match /todaySets/{docId} {
+        allow get: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(docId)
+          && hasValidParentProfile(userId);
+
+        // Pillar 8: Secure List Query without get()/exists()
+        allow list: if isVerifiedOwner(userId)
+          && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidTodaySetDoc(incoming())
+          && isValidTodaySetDocId(docId, incoming().dateKey, incoming().setNumber)
+          && incoming().ownerId == userId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasValidParentProfile(userId);
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidTodaySetDoc(incoming())
+          && isValidTodaySetDocId(docId, incoming().dateKey, incoming().setNumber)
+          && incoming().ownerId == existing().ownerId
+          && incoming().dateKey == existing().dateKey
+          && incoming().workoutId == existing().workoutId
+          && incoming().sessionKey == existing().sessionKey
+          && incoming().exerciseId == existing().exerciseId
+          && incoming().setNumber == existing().setNumber
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status',
+            'reps',
+            'durationSeconds',
+            'leftReps',
+            'rightReps',
+            'leftDurationSeconds',
+            'rightDurationSeconds',
+            'rir',
+            'load',
+            'completedAt',
+            'updatedAt'
+          ])
+          && hasValidParentProfile(userId);
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(docId)
+          && resource.data.ownerId == request.auth.uid
+          && hasValidParentProfile(userId);
+      }
+
+      // =======================================================================
+      // Subcollection: /users/{userId}/todayExerciseFeedback/{docId}
+      // =======================================================================
+      match /todayExerciseFeedback/{docId} {
+        allow get: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(docId)
+          && hasValidParentProfile(userId);
+
+        allow list: if isVerifiedOwner(userId)
+          && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidTodayFeedbackDoc(incoming())
+          && isValidTodayFeedbackDocId(docId, incoming().dateKey)
+          && incoming().ownerId == userId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasValidParentProfile(userId);
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidTodayFeedbackDoc(incoming())
+          && isValidTodayFeedbackDocId(docId, incoming().dateKey)
+          && incoming().ownerId == existing().ownerId
+          && incoming().dateKey == existing().dateKey
+          && incoming().workoutId == existing().workoutId
+          && incoming().sessionKey == existing().sessionKey
+          && incoming().exerciseId == existing().exerciseId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'rpe',
+            'executionQuality',
+            'painRating',
+            'explicitPainFreeConfirmed',
+            'feedbackUpdatedAt',
+            'updatedAt'
+          ])
+          && hasValidParentProfile(userId);
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(docId)
+          && resource.data.ownerId == request.auth.uid
+          && hasValidParentProfile(userId);
+      }
+
+      // =======================================================================
+      // Subcollection: /users/{userId}/todayPainEvents/{docId}
+      // =======================================================================
+      match /todayPainEvents/{docId} {
+        allow get: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(docId)
+          && hasValidParentProfile(userId);
+
+        allow list: if isVerifiedOwner(userId)
+          && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidTodayPainEventDoc(incoming())
+          && isValidTodayPainEventDocId(docId, incoming().dateKey, incoming().eventIndex)
+          && incoming().ownerId == userId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasValidParentProfile(userId);
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidTodayPainEventDoc(incoming())
+          && isValidTodayPainEventDocId(docId, incoming().dateKey, incoming().eventIndex)
+          && incoming().ownerId == existing().ownerId
+          && incoming().dateKey == existing().dateKey
+          && incoming().workoutId == existing().workoutId
+          && incoming().sessionKey == existing().sessionKey
+          && incoming().exerciseId == existing().exerciseId
+          && incoming().eventIndex == existing().eventIndex
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'location',
+            'side',
+            'intensity',
+            'onset',
+            'setNumber',
+            'note',
+            'updatedAt'
+          ])
+          && hasValidParentProfile(userId);
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(docId)
+          && resource.data.ownerId == request.auth.uid
+          && hasValidParentProfile(userId);
+      }
+
+      // =======================================================================
+      // Immutable WorkoutLog deletion ledger. Tombstones share the target logId so
+      // Security Rules can block stale-device creates/updates without client hashing.
+      // =======================================================================
+      match /workoutLogDeletions/{logId} {
+        allow get: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(logId)
+          && hasValidParentProfile(userId)
+          && (
+            !exists(/databases/$(database)/documents/users/$(userId)/workoutLogDeletions/$(logId))
+            || resource.data.ownerId == request.auth.uid
+          );
+
+        allow list: if isVerifiedOwner(userId)
+          && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(logId)
+          && hasValidParentProfile(userId)
+          && request.resource.data.keys().hasOnly([
+            'ownerId',
+            'identityKey',
+            'dateKey',
+            'workoutId',
+            'sessionId',
+            'deletedAt',
+            'schemaVersion'
+          ])
+          && request.resource.data.ownerId == userId
+          && request.resource.data.identityKey is string
+          && request.resource.data.identityKey.size() >= 1
+          && request.resource.data.identityKey.size() <= 256
+          && isValidDateKey(request.resource.data.dateKey)
+          && request.resource.data.workoutId is string
+          && request.resource.data.workoutId.size() >= 1
+          && request.resource.data.workoutId.size() <= 128
+          && (!('sessionId' in request.resource.data)
+            || (request.resource.data.sessionId is string
+              && (isValidWorkoutSessionId(request.resource.data.sessionId)
+                || isHistoricalWorkoutSessionId(request.resource.data.sessionId))))
+          && request.resource.data.deletedAt == request.time
+          && request.resource.data.schemaVersion == 1;
+
+        // Deletions are permanent; only account-level lifecycle tooling may remove them.
+        allow update, delete: if false;
+      }
+
+      // =======================================================================
+      // Subcollection: /users/{userId}/workoutLogs/{logId}
+      // =======================================================================
+      match /workoutLogs/{logId} {
+        allow get: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(logId)
+          && hasValidParentProfile(userId);
+
+        // Pillar 8: Secure List Query without get()/exists()
+        allow list: if isVerifiedOwner(userId)
+          && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(logId)
+          && hasNoWorkoutLogDeletionTombstone(userId, logId)
+          && isValidWorkoutLog(request.resource.data)
+          && !('performedExercises' in request.resource.data)
+          && request.resource.data.ownerId == userId
+          && isValidWorkoutLogCreateTimestamps(logId, request.resource.data)
+          && hasValidParentProfile(userId);
+
+        // Pillar 6: Terminal State Locking ('rest_day' immutable; 'skipped' -> 'completed' allowed;
+        // 'completed' allows non-destructive notes/metrics/detailsStatus edits while keeping status locked).
+        // Inline `performedExercises` cannot be added or mutated on update (omission allowed on migration, equality allowed on untouched legacy logs).
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(logId)
+          && hasNoWorkoutLogDeletionTombstone(userId, logId)
+          && request.resource.data.ownerId == resource.data.ownerId
+          && request.resource.data.dateKey == resource.data.dateKey
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.updatedAt == request.time
+          && (!('performedExercises' in request.resource.data) || ('performedExercises' in resource.data && request.resource.data.performedExercises == resource.data.performedExercises))
+          && (
+            (
+              // Action 1: Finalize two-phase normalized child write ('writing' -> 'complete')
+              resource.data.get('detailsMode', '') == 'normalized'
+              && resource.data.get('detailsStatus', '') == 'writing'
+              && request.resource.data.get('detailsStatus', '') == 'complete'
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['detailsStatus', 'updatedAt'])
+            ) || (
+              // Action 2: Upgrade skipped log to completed (immutable ownerId/sessionId/dateKey/createdAt already locked above)
+              resource.data.status == 'skipped'
+              && request.resource.data.status == 'completed'
+            ) || (
+              // Action 3: Non-destructive edits or migration of completed log (all immutable keys explicitly locked)
+              resource.data.status == 'completed'
+              && request.resource.data.status == 'completed'
+              && request.resource.data.workoutId == resource.data.workoutId
+              && request.resource.data.type == resource.data.type
+              && request.resource.data.completedAt == resource.data.completedAt
+            )
+          )
+          && isValidWorkoutLogForUpdate(request.resource.data, resource.data)
+          && hasValidParentProfile(userId);
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(logId)
+          && resource.data.ownerId == request.auth.uid
+          && hasValidParentProfile(userId);
+
+        // =====================================================================
+        // Subcollection: /users/{userId}/workoutLogs/{logId}/performedExercises/{docId}
+        // =====================================================================
+        match /performedExercises/{docId} {
+          allow get: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && isValidId(docId)
+            && hasValidParentProfile(userId);
+
+          allow list: if isVerifiedOwner(userId)
+            && resource.data.ownerId == request.auth.uid;
+
+          allow create: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && hasNoWorkoutLogDeletionTombstone(userId, logId)
+            && isValidWorkoutPerformedExerciseDoc(incoming(), logId)
+            && isValidWorkoutPerformedExerciseDocId(docId, incoming().orderIndex)
+            && incoming().ownerId == userId
+            && isValidChildCreateTimestamps(logId, incoming())
+            && hasValidParentProfile(userId)
+            && hasValidParentWorkoutLogAfter(userId, logId, incoming().dateKey);
+
+          allow update: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && hasNoWorkoutLogDeletionTombstone(userId, logId)
+            && isValidWorkoutPerformedExerciseDoc(incoming(), logId)
+            && isValidWorkoutPerformedExerciseDocId(docId, incoming().orderIndex)
+            && incoming().ownerId == existing().ownerId
+            && incoming().logId == existing().logId
+            && incoming().dateKey == existing().dateKey
+            && incoming().orderIndex == existing().orderIndex
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'exerciseId',
+              'originalExerciseId',
+              'name',
+              'status',
+              'plannedSets',
+              'completedSets',
+              'plannedReps',
+              'actualCount',
+              'rpe',
+              'executionQuality',
+              'painRating',
+              'painRatingSource',
+              'laterality',
+              'isTimed',
+              'wasReplaced',
+              'activityType',
+              'primaryCategory',
+              'variantSignature',
+              'updatedAt'
+            ])
+            && hasValidParentProfile(userId)
+            && hasValidParentWorkoutLogAfter(userId, logId, incoming().dateKey);
+
+          // No exists(parentWorkoutLog) on delete so orphaned children can always be cleaned up.
+          allow delete: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && isValidId(docId)
+            && resource.data.ownerId == request.auth.uid
+            && hasValidParentProfile(userId);
+        }
+
+        // =====================================================================
+        // Subcollection: /users/{userId}/workoutLogs/{logId}/sets/{docId}
+        // =====================================================================
+        match /sets/{docId} {
+          allow get: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && isValidId(docId)
+            && hasValidParentProfile(userId);
+
+          allow list: if isVerifiedOwner(userId)
+            && resource.data.ownerId == request.auth.uid;
+
+          allow create: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && hasNoWorkoutLogDeletionTombstone(userId, logId)
+            && isValidWorkoutSetDoc(incoming(), logId)
+            && isValidWorkoutSetDocId(docId, incoming().orderIndex, incoming().setNumber)
+            && incoming().ownerId == userId
+            && isValidChildCreateTimestamps(logId, incoming())
+            && hasValidParentProfile(userId)
+            && hasValidParentWorkoutLogAfter(userId, logId, incoming().dateKey);
+
+          allow update: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && hasNoWorkoutLogDeletionTombstone(userId, logId)
+            && isValidWorkoutSetDoc(incoming(), logId)
+            && isValidWorkoutSetDocId(docId, incoming().orderIndex, incoming().setNumber)
+            && incoming().ownerId == existing().ownerId
+            && incoming().logId == existing().logId
+            && incoming().dateKey == existing().dateKey
+            && incoming().orderIndex == existing().orderIndex
+            && incoming().setNumber == existing().setNumber
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'exerciseId',
+              'status',
+              'reps',
+              'durationSeconds',
+              'leftReps',
+              'rightReps',
+              'leftDurationSeconds',
+              'rightDurationSeconds',
+              'rir',
+              'load',
+              'completedAt',
+              'updatedAt'
+            ])
+            && hasValidParentProfile(userId)
+            && hasValidParentWorkoutLogAfter(userId, logId, incoming().dateKey);
+
+          allow delete: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && isValidId(docId)
+            && resource.data.ownerId == request.auth.uid
+            && hasValidParentProfile(userId);
+        }
+
+        // =====================================================================
+        // Subcollection: /users/{userId}/workoutLogs/{logId}/painEvents/{docId}
+        // =====================================================================
+        match /painEvents/{docId} {
+          allow get: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && isValidId(docId)
+            && hasValidParentProfile(userId);
+
+          allow list: if isVerifiedOwner(userId)
+            && resource.data.ownerId == request.auth.uid;
+
+          allow create: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && hasNoWorkoutLogDeletionTombstone(userId, logId)
+            && isValidWorkoutPainEventDoc(incoming(), logId)
+            && isValidWorkoutPainEventDocId(docId, incoming().orderIndex, incoming().eventIndex)
+            && incoming().ownerId == userId
+            && isValidChildCreateTimestamps(logId, incoming())
+            && hasValidParentProfile(userId)
+            && hasValidParentWorkoutLogAfter(userId, logId, incoming().dateKey);
+
+          allow update: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && hasNoWorkoutLogDeletionTombstone(userId, logId)
+            && isValidWorkoutPainEventDoc(incoming(), logId)
+            && isValidWorkoutPainEventDocId(docId, incoming().orderIndex, incoming().eventIndex)
+            && incoming().ownerId == existing().ownerId
+            && incoming().logId == existing().logId
+            && incoming().dateKey == existing().dateKey
+            && incoming().orderIndex == existing().orderIndex
+            && incoming().eventIndex == existing().eventIndex
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'exerciseId',
+              'location',
+              'side',
+              'intensity',
+              'onset',
+              'setNumber',
+              'note',
+              'updatedAt'
+            ])
+            && hasValidParentProfile(userId)
+            && hasValidParentWorkoutLogAfter(userId, logId, incoming().dateKey);
+
+          allow delete: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && isValidId(docId)
+            && resource.data.ownerId == request.auth.uid
+            && hasValidParentProfile(userId);
+        }
+      }
+    }
+  }
+}
+)
+              && deletionId == request.resource.data.elementId
+              && !('legacyKey' in request.resource.data)
+              && !('legacyDocId' in request.resource.data))
+            || (
+              !('elementId' in request.resource.data)
+              && request.resource.data.legacyKey is string
+              && request.resource.data.legacyKey.size() >= 1
+              && request.resource.data.legacyKey.size() <= 256
+              && request.resource.data.legacyDocId is string
+              && request.resource.data.legacyDocId.size() <= 128
+              && deletionId == 'legacy__' + request.resource.data.legacyDocId
+            )
+          );
+
+        allow update, delete: if false;
+      }
+
+      // =======================================================================
+      // Subcollection: /users/{userId}/todaySets/{docId}
+      // =======================================================================
+      match /todaySets/{docId} {
+        allow get: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(docId)
+          && hasValidParentProfile(userId);
+
+        // Pillar 8: Secure List Query without get()/exists()
+        allow list: if isVerifiedOwner(userId)
+          && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidTodaySetDoc(incoming())
+          && isValidTodaySetDocId(docId, incoming().dateKey, incoming().setNumber)
+          && incoming().ownerId == userId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasValidParentProfile(userId);
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidTodaySetDoc(incoming())
+          && isValidTodaySetDocId(docId, incoming().dateKey, incoming().setNumber)
+          && incoming().ownerId == existing().ownerId
+          && incoming().dateKey == existing().dateKey
+          && incoming().workoutId == existing().workoutId
+          && incoming().sessionKey == existing().sessionKey
+          && incoming().exerciseId == existing().exerciseId
+          && incoming().setNumber == existing().setNumber
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status',
+            'reps',
+            'durationSeconds',
+            'leftReps',
+            'rightReps',
+            'leftDurationSeconds',
+            'rightDurationSeconds',
+            'rir',
+            'load',
+            'completedAt',
+            'updatedAt'
+          ])
+          && hasValidParentProfile(userId);
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(docId)
+          && resource.data.ownerId == request.auth.uid
+          && hasValidParentProfile(userId);
+      }
+
+      // =======================================================================
+      // Subcollection: /users/{userId}/todayExerciseFeedback/{docId}
+      // =======================================================================
+      match /todayExerciseFeedback/{docId} {
+        allow get: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(docId)
+          && hasValidParentProfile(userId);
+
+        allow list: if isVerifiedOwner(userId)
+          && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidTodayFeedbackDoc(incoming())
+          && isValidTodayFeedbackDocId(docId, incoming().dateKey)
+          && incoming().ownerId == userId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasValidParentProfile(userId);
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidTodayFeedbackDoc(incoming())
+          && isValidTodayFeedbackDocId(docId, incoming().dateKey)
+          && incoming().ownerId == existing().ownerId
+          && incoming().dateKey == existing().dateKey
+          && incoming().workoutId == existing().workoutId
+          && incoming().sessionKey == existing().sessionKey
+          && incoming().exerciseId == existing().exerciseId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'rpe',
+            'executionQuality',
+            'painRating',
+            'explicitPainFreeConfirmed',
+            'feedbackUpdatedAt',
+            'updatedAt'
+          ])
+          && hasValidParentProfile(userId);
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(docId)
+          && resource.data.ownerId == request.auth.uid
+          && hasValidParentProfile(userId);
+      }
+
+      // =======================================================================
+      // Subcollection: /users/{userId}/todayPainEvents/{docId}
+      // =======================================================================
+      match /todayPainEvents/{docId} {
+        allow get: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(docId)
+          && hasValidParentProfile(userId);
+
+        allow list: if isVerifiedOwner(userId)
+          && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidTodayPainEventDoc(incoming())
+          && isValidTodayPainEventDocId(docId, incoming().dateKey, incoming().eventIndex)
+          && incoming().ownerId == userId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasValidParentProfile(userId);
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidTodayPainEventDoc(incoming())
+          && isValidTodayPainEventDocId(docId, incoming().dateKey, incoming().eventIndex)
+          && incoming().ownerId == existing().ownerId
+          && incoming().dateKey == existing().dateKey
+          && incoming().workoutId == existing().workoutId
+          && incoming().sessionKey == existing().sessionKey
+          && incoming().exerciseId == existing().exerciseId
+          && incoming().eventIndex == existing().eventIndex
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'location',
+            'side',
+            'intensity',
+            'onset',
+            'setNumber',
+            'note',
+            'updatedAt'
+          ])
+          && hasValidParentProfile(userId);
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(docId)
+          && resource.data.ownerId == request.auth.uid
+          && hasValidParentProfile(userId);
+      }
+
+      // =======================================================================
+      // Immutable WorkoutLog deletion ledger. Tombstones share the target logId so
+      // Security Rules can block stale-device creates/updates without client hashing.
+      // =======================================================================
+      match /workoutLogDeletions/{logId} {
+        allow get: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(logId)
+          && hasValidParentProfile(userId)
+          && (
+            !exists(/databases/$(database)/documents/users/$(userId)/workoutLogDeletions/$(logId))
+            || resource.data.ownerId == request.auth.uid
+          );
+
+        allow list: if isVerifiedOwner(userId)
+          && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(logId)
+          && hasValidParentProfile(userId)
+          && request.resource.data.keys().hasOnly([
+            'ownerId',
+            'identityKey',
+            'dateKey',
+            'workoutId',
+            'sessionId',
+            'deletedAt',
+            'schemaVersion'
+          ])
+          && request.resource.data.ownerId == userId
+          && request.resource.data.identityKey is string
+          && request.resource.data.identityKey.size() >= 1
+          && request.resource.data.identityKey.size() <= 256
+          && isValidDateKey(request.resource.data.dateKey)
+          && request.resource.data.workoutId is string
+          && request.resource.data.workoutId.size() >= 1
+          && request.resource.data.workoutId.size() <= 128
+          && (!('sessionId' in request.resource.data)
+            || (request.resource.data.sessionId is string
+              && (isValidWorkoutSessionId(request.resource.data.sessionId)
+                || isHistoricalWorkoutSessionId(request.resource.data.sessionId))))
+          && request.resource.data.deletedAt == request.time
+          && request.resource.data.schemaVersion == 1;
+
+        // Deletions are permanent; only account-level lifecycle tooling may remove them.
+        allow update, delete: if false;
+      }
+
+      // =======================================================================
+      // Subcollection: /users/{userId}/workoutLogs/{logId}
+      // =======================================================================
+      match /workoutLogs/{logId} {
+        allow get: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(logId)
+          && hasValidParentProfile(userId);
+
+        // Pillar 8: Secure List Query without get()/exists()
+        allow list: if isVerifiedOwner(userId)
+          && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(logId)
+          && hasNoWorkoutLogDeletionTombstone(userId, logId)
+          && isValidWorkoutLog(request.resource.data)
+          && !('performedExercises' in request.resource.data)
+          && request.resource.data.ownerId == userId
+          && isValidWorkoutLogCreateTimestamps(logId, request.resource.data)
+          && hasValidParentProfile(userId);
+
+        // Pillar 6: Terminal State Locking ('rest_day' immutable; 'skipped' -> 'completed' allowed;
+        // 'completed' allows non-destructive notes/metrics/detailsStatus edits while keeping status locked).
+        // Inline `performedExercises` cannot be added or mutated on update (omission allowed on migration, equality allowed on untouched legacy logs).
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(logId)
+          && hasNoWorkoutLogDeletionTombstone(userId, logId)
+          && request.resource.data.ownerId == resource.data.ownerId
+          && request.resource.data.dateKey == resource.data.dateKey
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.updatedAt == request.time
+          && (!('performedExercises' in request.resource.data) || ('performedExercises' in resource.data && request.resource.data.performedExercises == resource.data.performedExercises))
+          && (
+            (
+              // Action 1: Finalize two-phase normalized child write ('writing' -> 'complete')
+              resource.data.get('detailsMode', '') == 'normalized'
+              && resource.data.get('detailsStatus', '') == 'writing'
+              && request.resource.data.get('detailsStatus', '') == 'complete'
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['detailsStatus', 'updatedAt'])
+            ) || (
+              // Action 2: Upgrade skipped log to completed (immutable ownerId/sessionId/dateKey/createdAt already locked above)
+              resource.data.status == 'skipped'
+              && request.resource.data.status == 'completed'
+            ) || (
+              // Action 3: Non-destructive edits or migration of completed log (all immutable keys explicitly locked)
+              resource.data.status == 'completed'
+              && request.resource.data.status == 'completed'
+              && request.resource.data.workoutId == resource.data.workoutId
+              && request.resource.data.type == resource.data.type
+              && request.resource.data.completedAt == resource.data.completedAt
+            )
+          )
+          && isValidWorkoutLogForUpdate(request.resource.data, resource.data)
+          && hasValidParentProfile(userId);
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(logId)
+          && resource.data.ownerId == request.auth.uid
+          && hasValidParentProfile(userId);
+
+        // =====================================================================
+        // Subcollection: /users/{userId}/workoutLogs/{logId}/performedExercises/{docId}
+        // =====================================================================
+        match /performedExercises/{docId} {
+          allow get: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && isValidId(docId)
+            && hasValidParentProfile(userId);
+
+          allow list: if isVerifiedOwner(userId)
+            && resource.data.ownerId == request.auth.uid;
+
+          allow create: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && hasNoWorkoutLogDeletionTombstone(userId, logId)
+            && isValidWorkoutPerformedExerciseDoc(incoming(), logId)
+            && isValidWorkoutPerformedExerciseDocId(docId, incoming().orderIndex)
+            && incoming().ownerId == userId
+            && isValidChildCreateTimestamps(logId, incoming())
+            && hasValidParentProfile(userId)
+            && hasValidParentWorkoutLogAfter(userId, logId, incoming().dateKey);
+
+          allow update: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && hasNoWorkoutLogDeletionTombstone(userId, logId)
+            && isValidWorkoutPerformedExerciseDoc(incoming(), logId)
+            && isValidWorkoutPerformedExerciseDocId(docId, incoming().orderIndex)
+            && incoming().ownerId == existing().ownerId
+            && incoming().logId == existing().logId
+            && incoming().dateKey == existing().dateKey
+            && incoming().orderIndex == existing().orderIndex
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'exerciseId',
+              'originalExerciseId',
+              'name',
+              'status',
+              'plannedSets',
+              'completedSets',
+              'plannedReps',
+              'actualCount',
+              'rpe',
+              'executionQuality',
+              'painRating',
+              'painRatingSource',
+              'laterality',
+              'isTimed',
+              'wasReplaced',
+              'activityType',
+              'primaryCategory',
+              'variantSignature',
+              'updatedAt'
+            ])
+            && hasValidParentProfile(userId)
+            && hasValidParentWorkoutLogAfter(userId, logId, incoming().dateKey);
+
+          // No exists(parentWorkoutLog) on delete so orphaned children can always be cleaned up.
+          allow delete: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && isValidId(docId)
+            && resource.data.ownerId == request.auth.uid
+            && hasValidParentProfile(userId);
+        }
+
+        // =====================================================================
+        // Subcollection: /users/{userId}/workoutLogs/{logId}/sets/{docId}
+        // =====================================================================
+        match /sets/{docId} {
+          allow get: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && isValidId(docId)
+            && hasValidParentProfile(userId);
+
+          allow list: if isVerifiedOwner(userId)
+            && resource.data.ownerId == request.auth.uid;
+
+          allow create: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && hasNoWorkoutLogDeletionTombstone(userId, logId)
+            && isValidWorkoutSetDoc(incoming(), logId)
+            && isValidWorkoutSetDocId(docId, incoming().orderIndex, incoming().setNumber)
+            && incoming().ownerId == userId
+            && isValidChildCreateTimestamps(logId, incoming())
+            && hasValidParentProfile(userId)
+            && hasValidParentWorkoutLogAfter(userId, logId, incoming().dateKey);
+
+          allow update: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && hasNoWorkoutLogDeletionTombstone(userId, logId)
+            && isValidWorkoutSetDoc(incoming(), logId)
+            && isValidWorkoutSetDocId(docId, incoming().orderIndex, incoming().setNumber)
+            && incoming().ownerId == existing().ownerId
+            && incoming().logId == existing().logId
+            && incoming().dateKey == existing().dateKey
+            && incoming().orderIndex == existing().orderIndex
+            && incoming().setNumber == existing().setNumber
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'exerciseId',
+              'status',
+              'reps',
+              'durationSeconds',
+              'leftReps',
+              'rightReps',
+              'leftDurationSeconds',
+              'rightDurationSeconds',
+              'rir',
+              'load',
+              'completedAt',
+              'updatedAt'
+            ])
+            && hasValidParentProfile(userId)
+            && hasValidParentWorkoutLogAfter(userId, logId, incoming().dateKey);
+
+          allow delete: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && isValidId(docId)
+            && resource.data.ownerId == request.auth.uid
+            && hasValidParentProfile(userId);
+        }
+
+        // =====================================================================
+        // Subcollection: /users/{userId}/workoutLogs/{logId}/painEvents/{docId}
+        // =====================================================================
+        match /painEvents/{docId} {
+          allow get: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && isValidId(docId)
+            && hasValidParentProfile(userId);
+
+          allow list: if isVerifiedOwner(userId)
+            && resource.data.ownerId == request.auth.uid;
+
+          allow create: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && hasNoWorkoutLogDeletionTombstone(userId, logId)
+            && isValidWorkoutPainEventDoc(incoming(), logId)
+            && isValidWorkoutPainEventDocId(docId, incoming().orderIndex, incoming().eventIndex)
+            && incoming().ownerId == userId
+            && isValidChildCreateTimestamps(logId, incoming())
+            && hasValidParentProfile(userId)
+            && hasValidParentWorkoutLogAfter(userId, logId, incoming().dateKey);
+
+          allow update: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && hasNoWorkoutLogDeletionTombstone(userId, logId)
+            && isValidWorkoutPainEventDoc(incoming(), logId)
+            && isValidWorkoutPainEventDocId(docId, incoming().orderIndex, incoming().eventIndex)
+            && incoming().ownerId == existing().ownerId
+            && incoming().logId == existing().logId
+            && incoming().dateKey == existing().dateKey
+            && incoming().orderIndex == existing().orderIndex
+            && incoming().eventIndex == existing().eventIndex
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'exerciseId',
+              'location',
+              'side',
+              'intensity',
+              'onset',
+              'setNumber',
+              'note',
+              'updatedAt'
+            ])
+            && hasValidParentProfile(userId)
+            && hasValidParentWorkoutLogAfter(userId, logId, incoming().dateKey);
+
+          allow delete: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(logId)
+            && isValidId(docId)
+            && resource.data.ownerId == request.auth.uid
+            && hasValidParentProfile(userId);
+        }
+      }
+    }
+  }
+}
+)
+          && !exists(/databases/$(database)/documents/users/$(userId)/todayStateDeletions/$(elementId)))
+        : !exists(/databases/$(database)/documents/users/$(userId)/todayStateDeletions/$(('legacy__' + docId)));
+    }
+
     function hasNoWorkoutLogDeletionTombstone(userId, logId) {
       return !exists(/databases/$(database)/documents/users/$(userId)/workoutLogDeletions/$(logId));
     }
