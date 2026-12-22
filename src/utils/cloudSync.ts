@@ -1180,42 +1180,59 @@ export async function saveProfileToCloud(
   const displayName = (user.displayName || 'Joža').slice(0, 80);
 
   try {
-    const snap = await getDoc(ref);
+    let snap = await getDoc(ref);
 
     if (!snap.exists()) {
       const safeToday = sanitizeTodayStateForFirestore(todayState);
       const bundle = buildNormalizedTodayStateBundle(todayState, user.uid);
-      // Master Gate: create parent user profile first (without inline exerciseSets/exerciseFeedback)
-      await setDoc(ref, {
-        ownerId: user.uid,
-        displayName,
-        progression: safeProg,
-        todayState: safeToday,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+      // Two devices can both observe a missing profile. Claim creation transactionally so
+      // only one performs first-write initialization; the loser re-enters normal reconciliation.
+      const created = await runTransaction(db, async transaction => {
+        const current = await transaction.get(ref);
+        if (current.exists()) return false;
+        transaction.set(ref, {
+          ownerId: user.uid,
+          displayName,
+          progression: safeProg,
+          todayState: safeToday,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        return true;
       });
-      await persistTodayStateDeletionLedger(
-        user.uid,
-        safeToday.dateKey as string,
-        todayState.deletionLedger || {}
-      );
 
-      const initialOps: Array<{ ref: ReturnType<typeof doc>; payload: Record<string, unknown> }> = [
-        ...bundle.sets.map(item => ({
-          ref: doc(db, 'users', user.uid, 'todaySets', item.docId),
-          payload: { ...item.data, createdAt: serverTimestamp(), updatedAt: serverTimestamp() },
-        })),
-        ...bundle.feedback.map(item => ({
-          ref: doc(db, 'users', user.uid, 'todayExerciseFeedback', item.docId),
-          payload: { ...item.data, createdAt: serverTimestamp(), updatedAt: serverTimestamp() },
-        })),
-        ...bundle.painEvents.map(item => ({
-          ref: doc(db, 'users', user.uid, 'todayPainEvents', item.docId),
-          payload: { ...item.data, createdAt: serverTimestamp(), updatedAt: serverTimestamp() },
-        })),
-      ];
-      await commitUpsertOpsInBatches(initialOps);
-      return;
+      if (created) {
+        await persistTodayStateDeletionLedger(
+          user.uid,
+          safeToday.dateKey as string,
+          todayState.deletionLedger || {}
+        );
+
+        const initialOps: TodayStateVersionedUpsertOp[] = [
+          ...bundle.sets.map(item => ({
+            ref: doc(db, 'users', user.uid, 'todaySets', item.docId),
+            payload: { ...item.data, createdAt: serverTimestamp(), updatedAt: serverTimestamp() },
+            versionField: 'recordUpdatedAt' as const,
+          })),
+          ...bundle.feedback.map(item => ({
+            ref: doc(db, 'users', user.uid, 'todayExerciseFeedback', item.docId),
+            payload: { ...item.data, createdAt: serverTimestamp(), updatedAt: serverTimestamp() },
+            versionField: 'feedbackUpdatedAt' as const,
+          })),
+          ...bundle.painEvents.map(item => ({
+            ref: doc(db, 'users', user.uid, 'todayPainEvents', item.docId),
+            payload: { ...item.data, createdAt: serverTimestamp(), updatedAt: serverTimestamp() },
+            versionField: 'recordUpdatedAt' as const,
+          })),
+        ];
+        await commitVersionAwareTodayStateUpserts(initialOps);
+        return;
+      }
+
+      snap = await getDoc(ref);
+      if (!snap.exists()) {
+        throw new Error('Cloud profile creation race did not produce a readable profile.');
+      }
     }
 
     // Read the cloud deletion ledger and the currently active cloud session before writing anything.
