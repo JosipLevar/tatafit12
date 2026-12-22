@@ -21,6 +21,8 @@ import {
 interface BadgesLockerProps {
   badges: Badge[];
   progression: UserProgression;
+  activeSection: 'badges' | 'store';
+  onSelectSection: (section: 'badges' | 'store') => void;
 }
 
 const ICON_MAP: Record<string, React.ComponentType<{ className?: string }>> = {
@@ -39,7 +41,7 @@ const ICON_MAP: Record<string, React.ComponentType<{ className?: string }>> = {
   Award,
 };
 
-export const BadgesLocker: React.FC<BadgesLockerProps> = ({ badges, progression }) => {
+export const BadgesLocker: React.FC<BadgesLockerProps> = ({ badges, progression, activeSection, onSelectSection }) => {
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
 
   const unlockedCount = badges.filter(b => b.unlockedAt).length;
@@ -65,6 +67,35 @@ export const BadgesLocker: React.FC<BadgesLockerProps> = ({ badges, progression 
 
   return (
     <div className="space-y-6">
+      <nav aria-label="Navigacija nagrada" className="grid grid-cols-2 gap-2">
+        <button
+          type="button"
+          data-testid="rewards-section-badges"
+          aria-current={activeSection === 'badges' ? 'page' : undefined}
+          onClick={() => onSelectSection('badges')}
+          className={`min-h-11 rounded-xl border px-3 py-2 text-xs font-bold transition-colors ${
+            activeSection === 'badges'
+              ? 'border-amber-400/50 bg-amber-500/15 text-amber-200'
+              : 'border-slate-800 bg-slate-900 text-slate-400 hover:border-slate-600 hover:text-slate-100'
+          }`}
+        >
+          Bedževi
+        </button>
+        <button
+          type="button"
+          data-testid="rewards-section-store"
+          aria-current={activeSection === 'store' ? 'page' : undefined}
+          onClick={() => onSelectSection('store')}
+          className={`min-h-11 rounded-xl border px-3 py-2 text-xs font-bold transition-colors ${
+            activeSection === 'store'
+              ? 'border-amber-400/50 bg-amber-500/15 text-amber-200'
+              : 'border-slate-800 bg-slate-900 text-slate-400 hover:border-slate-600 hover:text-slate-100'
+          }`}
+        >
+          Trgovina XP
+        </button>
+      </nav>
+
       {/* Overview Banner */}
       <div className="bg-gradient-to-r from-slate-900 via-amber-950/30 to-slate-900 border border-amber-500/30 rounded-3xl p-6 shadow-xl space-y-4">
         <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
