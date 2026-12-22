@@ -1211,38 +1211,38 @@ export async function saveProfileToCloud(
       'todayPainEvents'
     );
 
-    const deleteRefs: Array<ReturnType<t)
+    const deleteRefs: Array<ReturnType<typeof doc>> = [
+      ...deleteSetIds.map(id => doc(db, 'users', user.uid, 'todaySets', id)),
+      ...deleteFeedbackIds.map(id => doc(db, 'users', user.uid, 'todayExerciseFeedback', id)),
+      ...deletePainIds.map(id => doc(db, 'users', user.uid, 'todayPainEvents', id)),
+    ];
+    await commitDeleteRefsInBatches(deleteRefs);
+
+    // Step 5: Safe handoff cleanup if today's session transitioned from unassigned ('__unassigned__')
+    // to a concrete workoutId (bound docs are already safely committed in Step 2).
+    const existingRootToday = (snap.data()?.todayState as Partial<TodayState> | undefined) || undefined;
+    if (
+      existingRootToday?.dateKey === bundle.dateKey &&
+      normalizeWorkoutId(existingRootToday.workoutId) === null &&
+      bundle.workoutId !== null
+    ) {
+      const unassignedSub = await fetchAllActiveTodaySessionSubcollections(
+        user.uid,
+        bundle.dateKey,
+        UNASSIGNED_SESSION_KEY
+      );
+      const handoffDeleteRefs: Array<ReturnType<typeof doc>> = [
+        ...unassignedSub.sets.docs.map(d => doc(db, 'users', user.uid, 'todaySets', d.id)),
+        ...unassignedSub.feedback.docs.map(d =>
+          doc(db, 'users', user.uid, 'todayExerciseFeedback', d.id)
+        ),
+        ...unassignedSub.painEvents.docs.map(d =>
+          doc(db, 'users', user.uid, 'todayPainEvents', d.id)
         ),
       ];
       await commitDeleteRefsInBatches(handoffDeleteRefs);
     }
 
-    // Step 5: Update root `/users/{userId}` LAST (strips legacy inline maps only after subcollections succeed).
-    // If existing cloud doc already holds an identical untouched legacy pushup calibration (and no new confirmed
-    // calibration is replacing it), preserve it verbatim so unrelated profile updates never wipe historical data
-    // while strictly honoring Firestore security rules (`incoming == existing && isLegacyPushupRegressionCalibration`).
-    const existingCloudLegacyCal = (
-      snap.data()?.progression as { pushupRegressionCalibration?: unknown } | undefined
-    )?.pushupRegressionCalibration;
-    const incomingHasConfirmedCal = Boolean(
-      sanitizePushupRegressionCalibration(progression.pushupRegressionCalibration)
-    );
-    const shouldPreserveUntouchedCloudLegacy =
-      !incomingHasConfirmedCal &&
-      Boolean(parseLegacyUnconfirmedPushupCalibration(existingCloudLegacyCal)) &&
-      Boolean(parseLegacyUnconfirmedPushupCalibration(progression.pushupRegressionCalibration));
-    const safeProgForUpdate = shouldPreserveUntouchedCloudLegacy
-      ? {
-          ...safeProg,
-          pushupRegressionCalibration: existingCloudLegacyCal,
-        }
-      : safeProg;
-
-    await updateDoc(ref, {
-      progression: safeProgForUpdate,
-      todayState: safeToday,
-      updatedAt: serverTimestamp(),
-    });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, profilePath);
   }
