@@ -878,7 +878,7 @@ export function computeTrainingBalance(
             list.push(measuredRpe);
             exerciseRpeByCategory.set(contrib.category, list);
           }
-          if (ex.measuredPainRating !== null && ex.measuredPainRating !== undefined) {
+          if ((!ex.painEvents || ex.painEvents.length === 0) && ex.measuredPainRating !== null && ex.measuredPainRating !== undefined) {
             const list = exercisePainByCategory.get(contrib.category) || [];
             list.push(ex.measuredPainRating);
             exercisePainByCategory.set(contrib.category, list);

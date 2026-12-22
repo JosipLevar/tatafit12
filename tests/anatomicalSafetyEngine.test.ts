@@ -15,9 +15,10 @@ test('knee pain blocks squat pattern but not an upper-body row', () => {
   assert.equal(assessExerciseAnatomicalSafety(getExerciseMetadata('legs_tempo_box_squat'), [event('knee',4)]).blocked, true);
   assert.equal(assessExerciseAnatomicalSafety(getExerciseMetadata('band_seated_row'), [event('knee',4)]).blocked, false);
 });
-test('calf/Achilles and foot pain propagate to lower-leg exercises', () => {
+test('calf/Achilles and foot pain propagate to lower-leg exercises and walking', () => {
   assert.equal(assessExerciseAnatomicalSafety(getExerciseMetadata('bent_knee_soleus_raise'), [event('calf_achilles',3)]).blocked, true);
   assert.equal(assessExerciseAnatomicalSafety(getExerciseMetadata('back_tibialis_raise'), [event('ankle_foot',3)]).blocked, true);
+  assert.equal(assessExerciseAnatomicalSafety(getExerciseMetadata('walk_morning'), [event('ankle_foot',3)]).blocked, true);
 });
 test('shoulder pain blocks a shoulder push but not an unrelated squat', () => {
   assert.equal(assessExerciseAnatomicalSafety(getExerciseMetadata('upper_pike_shoulder_pushup'), [event('shoulder',5)]).blocked, true);

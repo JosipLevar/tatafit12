@@ -7,6 +7,8 @@ import {
 } from './benchmarkProgression';
 import { getZagrebDateString } from './dateUtils';
 import { analyzeCompletedLogExecution } from './trainingBalanceEngine';
+import { getExerciseMetadata } from '../data/exerciseCatalog';
+import { assessExerciseAnatomicalSafety } from './anatomicalSafetyEngine';
 import { classifyActualStrengthSlot } from './trainingQueueEngine';
 import { dedupeWorkoutLogsByCanonicalIdentity, getCanonicalWorkoutLogIdentity } from './workoutLogSanitizer';
 import { applyXpReconciliation, getActivityXpEventId, getWorkoutLogIdentityKey, getWorkoutLogKey } from './xpEngine';
@@ -167,10 +169,9 @@ export function processWorkoutCompletion(
     ? classifyActualStrengthSlot(analyzedCurrentSession)
     : null;
   const isVerifiedStrengthSession = verifiedStrengthSlot !== null;
-  const hasProvokedAnatomicalPain = Boolean(currentSessionLog?.performedExercises?.some(record =>
-    record.status === 'completed' && record.painEvents?.some(event =>
-      event.onset !== 'before_exercise' && event.intensity >= 3
-    )
+  const hasAnatomicalSafetyConstraint = Boolean(currentSessionLog?.performedExercises?.some(record =>
+    record.status === 'completed' && record.painEvents?.length &&
+    assessExerciseAnatomicalSafety(getExerciseMetadata(record.exerciseId), record.painEvents).level !== 'clear'
   ));
 
   if (!alreadyCountedSession) {
@@ -179,7 +180,7 @@ export function processWorkoutCompletion(
   // next full program level from a deliberately abbreviated exposure.
   if (
     modeUsed !== 'micro' &&
-    !hasProvokedAnatomicalPain &&
+    !hasAnatomicalSafetyConstraint &&
     typeof painRating === 'number' &&
     painRating >= 1 &&
     painRating <= 3

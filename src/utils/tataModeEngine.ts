@@ -970,11 +970,7 @@ function scaleExerciseForTataModeDuration(
 ): ExerciseItem {
   const profile = DURATION_PROFILES[durationMin];
   const baseSets = indexInSession < 2 ? profile.leadExerciseSets : profile.defaultSets;
-  const anatomicalDoseMultiplier = assessExerciseAnatomicalSafety(
-    getExerciseMetadata(exercise),
-    safety.anatomicalPainEvents
-  ).doseMultiplier;
-  const sets = Math.max(1, Math.floor((safety.isRedReadiness ? 1 : baseSets) * anatomicalDoseMultiplier));
+  const sets = safety.isRedReadiness ? 1 : baseSets;
   const restSeconds = profile.restSeconds;
 
   if (
@@ -984,7 +980,7 @@ function scaleExerciseForTataModeDuration(
     const rawSec = exercise.durationSeconds || exercise.targetCount || 45;
     const scaledSec = Math.max(
       25,
-      Math.min(profile.timedCapSeconds, (safety.isRedReadiness ? Math.min(45, rawSec) : rawSec) * anatomicalDoseMultiplier)
+      Math.min(profile.timedCapSeconds, safety.isRedReadiness ? Math.min(45, rawSec) : rawSec)
     );
     const roundedSec = Math.round(scaledSec / 5) * 5;
     return {
@@ -1014,8 +1010,6 @@ function scaleExerciseForTataModeDuration(
   } else {
     scaledReps = Math.max(repFloor, Math.min(15, rawTarget));
   }
-
-  scaledReps = Math.max(repFloor, Math.round(scaledReps * anatomicalDoseMultiplier));
 
   const scaledExercise: ExerciseItem = {
     ...exercise,
