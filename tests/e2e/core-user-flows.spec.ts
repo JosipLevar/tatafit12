@@ -43,7 +43,12 @@ test('development login, readiness, navigation, rest-day logging and re-authenti
   // 2. First-run readiness modal must appear and save the selected red-zone assessment.
   await expect(page.getByRole('region', { name: 'Stanje dana' })).toBeVisible();
   const readinessHeading = page.getByRole('heading', { name: 'Procjena Spremnosti' });
-  await expect(page.getByRole('dialog', { name: 'Procjena Spremnosti' })).toBeVisible({ timeout: 15_000 });
+  const readinessDialog = page.getByRole('dialog', { name: 'Procjena Spremnosti' });
+  await expect(readinessDialog).toBeVisible({ timeout: 15_000 });
+  await page.keyboard.press('Shift+Tab');
+  await expect.poll(() =>
+    readinessDialog.evaluate(dialog => dialog.contains(document.activeElement))
+  ).toBe(true);
   await expect(readinessHeading).toBeVisible({ timeout: 15_000 });
   await page.getByRole('button', { name: /7\.5h\+/ }).click();
   await page.getByRole('button', { name: 'Dobro i fokusirano' }).click();
@@ -67,8 +72,9 @@ test('development login, readiness, navigation, rest-day logging and re-authenti
   await page.goForward();
   await expect.poll(() => page.url()).toContain('/rewards/store');
   await expect(xpStoreDialog).toBeVisible();
-  await page.getByRole('button', { name: 'Zatvori trgovinu' }).click();
+  await page.keyboard.press('Escape');
   await expect.poll(() => page.url()).toContain('/rewards');
+  await expect(page.getByTestId('rewards-section-store')).toBeFocused();
   await page.getByRole('button', { name: 'Dnevnik', exact: true }).click();
   await expect(page).toHaveURL(/\/diary$/);
   await expect(page.getByText('Dnevnik Treninga & Status Boli Leđa', { exact: false }).first()).toBeVisible();
