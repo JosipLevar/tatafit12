@@ -122,6 +122,50 @@ describe('C6.3 cross-device sync conflict resolution', () => {
     assert.equal(merged.todayState.updatedAt, '2026-12-21T16:00:00.000Z');
   });
 
+  it('does not resurrect deleted sets, feedback, or pain events from a stale remote TodayState', () => {
+    const localToday = makeToday('2026-12-21T16:00:00.000Z', 'same_workout');
+    const cloudToday = makeToday('2026-12-21T15:00:00.000Z', 'same_workout');
+
+    // Device A deleted the set and the entire feedback entry while offline.
+    localToday.exerciseSets = {};
+    localToday.exerciseFeedback = {};
+
+    // Device B still has the old set, feedback and structured pain event.
+    cloudToday.exerciseSets = {
+      chal_pushups: [{
+        setNumber: 1,
+        status: 'completed',
+        reps: 8,
+        completedAt: '2026-12-21T14:00:00.000Z',
+      }],
+    };
+    cloudToday.exerciseFeedback = {
+      chal_pushups: {
+        rpe: 7,
+        updatedAt: '2026-12-21T14:00:00.000Z',
+        painEvents: [{
+          location: 'hip',
+          side: 'left',
+          intensity: 3,
+          onset: 'during_exercise',
+        }],
+      },
+    };
+
+    const merged = mergeCloudAndLocalData(
+      makeProgression('2026-12-21T16:00:00.000Z'),
+      [],
+      localToday,
+      makeProgression('2026-12-21T15:00:00.000Z'),
+      [],
+      cloudToday,
+      { asOfDateKey: DATE }
+    );
+
+    assert.deepEqual(merged.todayState.exerciseSets || {}, {});
+    assert.deepEqual(merged.todayState.exerciseFeedback || {}, {});
+  });
+
   it('preserves timestamp metadata in Firestore-safe profile and TodayState payloads', () => {
     const updatedAt = '2026-12-21T17:00:00.000Z';
     const progression = sanitizeProgressionForFirestore(
