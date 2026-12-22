@@ -706,16 +706,26 @@ export function toggleExerciseCompletedStatus(
   const prevCompleted = Array.from(new Set(current.completedExerciseIds || []));
   const prevSkipped = Array.from(new Set(current.skippedExerciseIds || []));
   const isCompleted = prevCompleted.includes(exerciseId);
+  const completedExerciseIds = isCompleted
+    ? prevCompleted.filter(id => id !== exerciseId)
+    : [...prevCompleted, exerciseId];
+  const skippedExerciseIds = prevSkipped.filter(id => id !== exerciseId);
 
   return {
-    completedExerciseIds: isCompleted
-      ? prevCompleted.filter(id => id !== exerciseId)
-      : [...prevCompleted, exerciseId],
-    skippedExerciseIds: prevSkipped.filter(id => id !== exerciseId),
+    completedExerciseIds,
+    skippedExerciseIds,
     exerciseStatusVersions: {
       ...(current.exerciseStatusVersions || {}),
       [exerciseId]: { status: isCompleted ? 'unconfirmed' : 'completed', updatedAt: nowIso },
     },
+    deletionLedger: createExerciseStatusDeletionLedger(
+      current.deletionLedger,
+      prevCompleted,
+      prevSkipped,
+      completedExerciseIds,
+      skippedExerciseIds,
+      nowIso
+    ),
   };
 }
 
@@ -733,15 +743,26 @@ export function toggleExerciseSkippedStatus(
   const prevSkipped = Array.from(new Set(current.skippedExerciseIds || []));
   const isSkipped = prevSkipped.includes(exerciseId);
 
+  const completedExerciseIds = prevCompleted.filter(id => id !== exerciseId);
+  const skippedExerciseIds = isSkipped
+    ? prevSkipped.filter(id => id !== exerciseId)
+    : [...prevSkipped, exerciseId];
+
   return {
-    completedExerciseIds: prevCompleted.filter(id => id !== exerciseId),
-    skippedExerciseIds: isSkipped
-      ? prevSkipped.filter(id => id !== exerciseId)
-      : [...prevSkipped, exerciseId],
+    completedExerciseIds,
+    skippedExerciseIds,
     exerciseStatusVersions: {
       ...(current.exerciseStatusVersions || {}),
       [exerciseId]: { status: isSkipped ? 'unconfirmed' : 'skipped', updatedAt: nowIso },
     },
+    deletionLedger: createExerciseStatusDeletionLedger(
+      current.deletionLedger,
+      prevCompleted,
+      prevSkipped,
+      completedExerciseIds,
+      skippedExerciseIds,
+      nowIso
+    ),
   };
 }
 
