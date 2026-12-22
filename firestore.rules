@@ -945,6 +945,7 @@ service cloud.firestore {
             'rir',
             'load',
             'completedAt',
+            'recordUpdatedAt',
             'updatedAt'
           ])
           && hasValidParentProfile(userId);
@@ -1045,6 +1046,7 @@ service cloud.firestore {
             'onset',
             'setNumber',
             'note',
+            'recordUpdatedAt',
             'updatedAt'
           ])
           && hasValidParentProfile(userId);
