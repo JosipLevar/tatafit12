@@ -581,7 +581,11 @@ export function reassembleTodayStateFromSubcollections(
   for (const raw of subcollections.sets) {
     const exerciseId = typeof raw.exerciseId === 'string' ? raw.exerciseId.trim() : '';
     if (!exerciseId) continue;
-    const clean = sanitizePerformedSetRecord(raw);
+    const updatedMs = extractComparableTimestampMs(raw.updatedAt);
+    const clean = sanitizePerformedSetRecord({
+      ...raw,
+      ...(updatedMs !== null ? { updatedAt: new Date(updatedMs).toISOString() } : {}),
+    });
     if (!clean) continue;
     const list = normalizedSetsByEx.get(exerciseId) || [];
     list.push(clean);
@@ -641,7 +645,11 @@ export function reassembleTodayStateFromSubcollections(
   for (const raw of subcollections.painEvents) {
     const exerciseId = typeof raw.exerciseId === 'string' ? raw.exerciseId.trim() : '';
     if (!exerciseId) continue;
-    const cleanEv = sanitizeExercisePainEvent(raw);
+    const updatedMs = extractComparableTimestampMs(raw.updatedAt);
+    const cleanEv = sanitizeExercisePainEvent({
+      ...raw,
+      ...(updatedMs !== null ? { updatedAt: new Date(updatedMs).toISOString() } : {}),
+    });
     if (!cleanEv) continue;
     const eventIndex =
       typeof raw.eventIndex === 'number' && Number.isInteger(raw.eventIndex) ? raw.eventIndex : 0;
