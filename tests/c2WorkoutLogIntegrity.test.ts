@@ -17,9 +17,9 @@ import {
   evaluateMainWorkoutSaveGuard,
   resolveExistingLogForEditTarget,
 } from '../src/utils/dailyActivityStatus';
-import { sanitizeWorkoutLogForImport } from '../src/utils/workoutLogSanitizer';
+import { getCanonicalWorkoutLogIdentity, sanitizeWorkoutLogForImport } from '../src/utils/workoutLogSanitizer';
 import { deleteWorkoutLogWithAdapter } from '../src/utils/normalizedFirestoreCodec';
-import { mergeCloudAndLocalData, sanitizeProgressionForFirestore } from '../src/utils/cloudSync';
+import { filterWorkoutLogsByDeletionTombstones, mergeCloudAndLocalData, sanitizeProgressionForFirestore } from '../src/utils/cloudSync';
 import { computeWeeklyReview } from '../src/utils/weeklyReviewEngine';
 
 
