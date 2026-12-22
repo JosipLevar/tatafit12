@@ -1144,8 +1144,13 @@ service cloud.firestore {
           && isValidId(userId)
           && isValidDateKey(dateKey)
           && headId.matches('^[0-9a-f]{32}$')
-          && resource.data.ownerId == request.auth.uid
-          && resource.data.dateKey == dateKey
+          && (
+            !exists(/databases/$(database)/documents/users/$(userId)/todayStateDeletionHeads/$(dateKey)/items/$(headId))
+            || (
+              resource.data.ownerId == request.auth.uid
+              && resource.data.dateKey == dateKey
+            )
+          )
           && hasValidParentProfile(userId);
 
         allow create: if isVerifiedOwner(userId)
