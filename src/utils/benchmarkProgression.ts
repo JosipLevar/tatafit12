@@ -1,4 +1,4 @@
-import { isValidDateKey } from './dateUtils';
+import { getZagrebDateString, isValidDateKey } from './dateUtils';
 import {
   BenchmarkEffectiveQuality,
   BenchmarkResult,
@@ -2232,8 +2232,10 @@ export function computeBenchmarkScaling(
   workoutLogs: WorkoutLog[] = [],
   asOfDateKey?: string
 ): BenchmarkScaling {
+  const effectiveAsOfDateKey =
+    asOfDateKey && isValidDateKey(asOfDateKey) ? asOfDateKey : getZagrebDateString();
   const sortedAsc = sortBenchmarkHistory(progression.benchmarkHistory).filter(
-    item => isValidDateKey(item.dateKey) && (!asOfDateKey || item.dateKey <= asOfDateKey)
+    item => isValidDateKey(item.dateKey) && item.dateKey <= effectiveAsOfDateKey
   );
   const latest = sortedAsc.length > 0 ? sortedAsc[sortedAsc.length - 1] : null;
   const previous = sortedAsc.length > 1 ? sortedAsc[sortedAsc.length - 2] : null;
