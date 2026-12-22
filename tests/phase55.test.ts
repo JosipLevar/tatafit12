@@ -236,7 +236,7 @@ describe('Phase 5.5A – Unos, uređivanje, brisanje i validacija događaja boli
     const nextEntry = {
       ...previousFeedback,
       painEvents: [
-        ...previousFeedback.painEvents,
+        ...(previousFeedback.painEvents || []),
         {
           location: 'heel',
           side: 'right',
