@@ -475,6 +475,8 @@ export interface TodayState {
   exerciseFeedback?: Record<string, ExerciseExecutionFeedback>;
   /** Pending element-level deletions retained locally until the cloud tombstone ledger is durable. */
   deletionTombstones?: TodayStateDeletionTombstone[];
+  /** Per-exercise completion/skipped generation timestamps, used to distinguish re-adds from stale copies. */
+  statusUpdatedAt?: Record<string, { completed?: string; skipped?: string }>;
   /** Phase 5.1: Optional ISO timestamp when active workout execution started on this dateKey. */
   sessionStartedAt?: string | null;
   customWorkoutSwap?: WorkoutType | null;
