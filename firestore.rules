@@ -1036,7 +1036,10 @@ service cloud.firestore {
           && isValidId(userId)
           && isValidId(logId)
           && hasValidParentProfile(userId)
-          && resource.data.ownerId == request.auth.uid;
+          && (
+            !exists(/databases/$(database)/documents/users/$(userId)/workoutLogDeletions/$(logId))
+            || resource.data.ownerId == request.auth.uid
+          );
 
         allow list: if isVerifiedOwner(userId)
           && resource.data.ownerId == request.auth.uid;
