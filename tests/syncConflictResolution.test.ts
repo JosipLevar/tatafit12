@@ -241,6 +241,22 @@ describe('P1.8 TodayState deletion integrity', () => {
     assert.deepEqual(reassembled?.deletionLedger, today.deletionLedger);
   });
 
+  it('retains the full supported 1,000-entry deletion ledger during Firestore sanitization', () => {
+    const deletionLedger = Object.fromEntries(
+      Array.from({ length: 350 }, (_, index) => {
+        const updatedAt = new Date(Date.UTC(2026, 11, 1, 0, index)).toISOString();
+        return [`status::exercise_${index}::${updatedAt}`, updatedAt];
+      })
+    );
+    const sanitized = sanitizeTodayStateForFirestore({
+      ...makeToday('2026-12-21T16:10:00.000Z', 'same_workout'),
+      deletionLedger,
+    } as TodayState);
+
+    assert.equal(Object.keys(sanitized.deletionLedger as Record<string, string>).length, 350);
+    assert.deepEqual(sanitized.deletionLedger, deletionLedger);
+  });
+
   it('allows an explicitly recreated set/event whose version is newer than its deletion marker', () => {
     const local = {
       ...makeToday('2026-12-21T16:00:00.000Z', 'same_workout'),
