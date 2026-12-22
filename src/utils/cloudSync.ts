@@ -1471,11 +1471,17 @@ async function ensureWorkoutLogDeletionTombstone(
 }
 
 async function assertWorkoutLogNotDeleted(uid: string, log: WorkoutLog, logId: string): Promise<void> {
-  const tombstones = await fetchAllWorkoutLogDeletionTombstones(uid);
-  const identity = getCanonicalWorkoutLogIdentity(log);
-  if (tombstones.some(item => item.identityKey === identity || item.id === logId)) {
-    throw new Error('WorkoutLog is permanently deleted and cannot be uploaded again.');
+  // The delete path always creates this canonical/current-path marker before deleting the parent.
+  // A direct lookup avoids scanning the full permanent ledger for every individual log write.
+  const tombstoneSnap = await getDoc(doc(db, 'users', uid, 'workoutLogDeletions', logId));
+  if (!tombstoneSnap.exists()) return;
+  if (
+    tombstoneSnap.data().ownerId !== uid ||
+    tombstoneSnap.data().identityKey !== getCanonicalWorkoutLogIdentity(log)
+  ) {
+    throw new Error(`WorkoutLog deletion tombstone identity conflict for "${logId}".`);
   }
+  throw new Error('WorkoutLog is permanently deleted and cannot be uploaded again.');
 }
 
 export async function deleteWorkoutLogFromCloud(
