@@ -186,3 +186,52 @@ The discovery audit is not yet a complete UX specification. The following work r
 - 2026-12-22: Created isolated branch `work/phase6-ux-navigation` from main baseline `22976d5`.
 - 2026-12-22: Completed first code-based inventory of App shell, BottomNav, Header, DailyWorkoutCard, ProgressionStats, WorkoutCalendar, WeeklyReviewCard, BadgesLocker, guide, backup/sync, readiness, XP store, and profile selection.
 - 2026-12-22: No source UI changes made. This document records discovery findings and a candidate architecture only.
+
+
+## 9. Additional journey and interaction inventory
+
+The detailed component review confirms that workout execution is not a simple checklist and must not be flattened during redesign.
+
+### 9.1 Exercise detail and logging
+
+`ExerciseModal` currently contains:
+- previous / current-position / next exercise navigation;
+- a scrollable exercise detail body;
+- contextual rest actions, automatic rest, presets, and inline rest timer;
+- benchmark result entry and incline push-up calibration where relevant;
+- per-set tracking, load, RIR, laterality, and legacy rep/set tracking;
+- timed exercise stopwatch and WakeLock;
+- exercise description, back-friendly guidance, progression/regression cues;
+- optional exercise feedback, per-exercise RPE, execution quality, structured pain tracking;
+- completed / skipped controls.
+
+This is a high-density workflow with important safety and data-entry semantics. The UX phase should improve hierarchy and reduce visual overload while preserving all fields, explicit selection behavior, and per-exercise records.
+
+### 9.2 Workout completion
+
+`WorkoutCompletionModal` includes difficulty feedback, optional session RPE, pain, optional sore-area chips, notes, canonical exercise status summary, and explicit whole-session confirmation only when no individual exercise tracking exists. The redesign must preserve the difference between confirmed completed, skipped, and unconfirmed exercises.
+
+`DailyCompletionCard` is the post-save summary surface. It includes the primary activity status, benchmark comparison, workout metrics, exercise/Tata Mode summaries, other same-day logs, and review/update actions. It must not be confused with a new-workout CTA.
+
+### 9.3 Specialized flows
+
+- `TataModeModal`: recommendation, duration and category selection, safe-exercise filtering, queue/equipment context, live elapsed time, exercise checklist, swap flow, and required explicit pain/difficulty feedback.
+- `BenchmarkModal`: four test cards, prior-value reference, numeric inputs, quality selection, attempted-test details, structured pain, notes, and save summary.
+- `IntervalTimerModal`: today's workout section filters, manual timer configuration, presets, timer display and controls.
+- `ReadinessModal`: 24-hour sleep, energy, joint/spine pain, soreness, and deterministic readiness outcome.
+- `BackupSyncModal`: cloud connect/sync/sign-out, backup export, import, and error/success feedback.
+- `LocalDataMigrationModal`: explicit local-to-cloud migration decision and data-safety messaging.
+- `ProfileSelectScreen`: Google authentication, local PIN setup/unlock, and full sign-out.
+
+These flows are not all navigation destinations. The specification must distinguish full pages, contextual panels, modal workflows, and account-level/security actions.
+
+## 10. Implementation risk controls
+
+- Keep workout-domain state and save guards outside presentation-only navigation changes.
+- Keep global modal ownership and save callbacks stable while moving entry points.
+- Avoid rewriting large workout components in the same commit as the navigation shell.
+- Split the current long Dnevnik content into separate page-level sections before restyling each section.
+- Add navigation state tests before changing route semantics.
+- Add explicit tests for tab/route transitions while a workout is in progress, while an exercise modal is open, and after a workout has been completed.
+- Verify mobile safe-area padding and bottom-nav overlap with sticky headers, modal footers, and exercise controls.
+- Verify that switching sections does not accidentally clear exercise replacements, completed/skipped status, set records, feedback, or the selected workout context.
