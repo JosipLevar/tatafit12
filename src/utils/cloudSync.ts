@@ -1373,7 +1373,7 @@ export async function saveWorkoutLogToCloud(
   }
 }
 
-interface WorkoutLogDeletionTombstone {
+export interface WorkoutLogDeletionTombstone {
   id: string;
   identityKey: string;
   dateKey: string;
@@ -1422,7 +1422,7 @@ async function fetchAllWorkoutLogDeletionTombstones(
   });
 }
 
-function filterWorkoutLogsByDeletionTombstones(
+export function filterWorkoutLogsByDeletionTombstones(
   logs: WorkoutLog[],
   tombstones: WorkoutLogDeletionTombstone[]
 ): WorkoutLog[] {
@@ -1826,14 +1826,16 @@ export function subscribeToCloudData(
       }));
 
       void hydrateNormalizedWorkoutLogDocs(user.uid, rawDocs)
-        .then(hydrated => {
+        .then(async hydrated => {
           if (!active || currentSeq !== logsSeq) return;
-          // Include marked incomplete-writing markers so authoritativeCloudLogs merge preserves
-          // any complete local copy without overwriting it or fabricating partial cloud logs.
-          const logsForMerge = [
+          // A cloud log snapshot is not authoritative until the deletion ledger is read successfully.
+          const tombstones = await fetchAllWorkoutLogDeletionTombstones(user.uid);
+          if (!active || currentSeq !== logsSeq) return;
+          // Include incomplete markers only after applying the same durable deletion filter.
+          const logsForMerge = filterWorkoutLogsByDeletionTombstones([
             ...hydrated.completeLogs,
             ...hydrated.incompleteWritingLogs.map(w => w.incompleteMarkerLog),
-          ];
+          ], tombstones);
           logsForMerge.sort((a, b) => b.dateKey.localeCompare(a.dateKey));
           onLogsUpdate(logsForMerge);
         })
