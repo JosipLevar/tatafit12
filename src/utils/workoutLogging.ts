@@ -90,7 +90,8 @@ export function scopeTodayStateToWorkout(
   todayState: TodayState,
   activeWorkout: DailyWorkout,
   mode: TataWorkoutMode,
-  isVolumeReduced: boolean
+  isVolumeReduced: boolean,
+  forceWorkoutSwitch = false
 ): {
   scopedState: TodayState;
   didStripStaleIds: boolean;
@@ -104,7 +105,7 @@ export function scopeTodayStateToWorkout(
   );
 
   const isDifferentWorkout =
-    Boolean(todayState.workoutId) && todayState.workoutId !== activeWorkout.id;
+    forceWorkoutSwitch || (Boolean(todayState.workoutId) && todayState.workoutId !== activeWorkout.id);
 
   const currentCompleted = Array.isArray(todayState.completedExerciseIds)
     ? todayState.completedExerciseIds
