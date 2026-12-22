@@ -289,6 +289,7 @@ export function applyExerciseFeedbackToTodayState(
   };
   const deletedExerciseFeedback = { ...(state.deletedExerciseFeedback || {}) };
   const deletedPainEvents = { ...(state.deletedPainEvents || {}) };
+  const deletionLedger = { ...(state.deletionLedger || {}) };
   const exercisePainDeletions = { ...(deletedPainEvents[exId] || {}) };
   const previousEvents = previous?.painEvents || [];
   const nextEventsRaw = sanitizedWithoutTimestamp?.painEvents || [];
@@ -296,7 +297,10 @@ export function applyExerciseFeedbackToTodayState(
 
   for (const event of previousEvents) {
     const key = painEventKey(event);
-    if (!nextKeys.has(key)) exercisePainDeletions[key] = mutationAt;
+    if (!nextKeys.has(key)) {
+      exercisePainDeletions[key] = mutationAt;
+      deletionLedger[`pain::${exId}::${key}`] = mutationAt;
+    }
   }
 
   const nextEvents = nextEventsRaw.map(event => {
@@ -313,6 +317,7 @@ export function applyExerciseFeedbackToTodayState(
   if (!sanitizedWithoutTimestamp) {
     delete nextMap[exId];
     deletedExerciseFeedback[exId] = mutationAt;
+    deletionLedger[`feedback::${exId}`] = mutationAt;
   } else {
     const comparableFeedback = (value: ExerciseExecutionFeedback) =>
       JSON.stringify({
@@ -335,6 +340,7 @@ export function applyExerciseFeedbackToTodayState(
     } else {
       delete nextMap[exId];
       deletedExerciseFeedback[exId] = mutationAt;
+      deletionLedger[`feedback::${exId}`] = mutationAt;
     }
   }
 
@@ -344,6 +350,7 @@ export function applyExerciseFeedbackToTodayState(
     exerciseFeedback: nextMap,
     deletedExerciseFeedback,
     deletedPainEvents,
+    deletionLedger,
     updatedAt: mutationAt,
   };
 }
@@ -973,6 +980,40 @@ function mergeDeletionTimestampMaps(
   return merged;
 }
 
+function expandTodayStateDeletionLedger(
+  ledger: Record<string, string>
+): {
+  exerciseSets: Record<string, Record<string, string>>;
+  exerciseFeedback: Record<string, string>;
+  painEvents: Record<string, Record<string, string>>;
+} {
+  const exerciseSets: Record<string, Record<string, string>> = {};
+  const exerciseFeedback: Record<string, string> = {};
+  const painEvents: Record<string, Record<string, string>> = {};
+  for (const [key, deletedAt] of Object.entries(ledger)) {
+    if (key.startsWith('set::')) {
+      const parts = key.split('::');
+      const exerciseId = parts[1];
+      const setNumber = parts[2];
+      if (exerciseId && setNumber) {
+        exerciseSets[exerciseId] = { ...(exerciseSets[exerciseId] || {}), [setNumber]: deletedAt };
+      }
+    } else if (key.startsWith('feedback::')) {
+      const exerciseId = key.slice('feedback::'.length);
+      if (exerciseId) exerciseFeedback[exerciseId] = deletedAt;
+    } else if (key.startsWith('pain::')) {
+      const rest = key.slice('pain::'.length);
+      const separator = rest.indexOf('::');
+      if (separator > 0) {
+        const exerciseId = rest.slice(0, separator);
+        const eventKey = rest.slice(separator + 2);
+        painEvents[exerciseId] = { ...(painEvents[exerciseId] || {}), [eventKey]: deletedAt };
+      }
+    }
+  }
+  return { exerciseSets, exerciseFeedback, painEvents };
+}
+
 function mergeNestedDeletionTimestampMaps(
   localRaw: Record<string, Record<string, string>> | undefined,
   remoteRaw: Record<string, Record<string, string>> | undefined
@@ -1478,11 +1519,13 @@ export function applyExerciseSetsToTodayState(
   const previousByNumber = new Map(previousSets.map(item => [item.setNumber, item]));
   const nextByNumber = new Map((cleanSets || []).map(item => [item.setNumber, item]));
   const deletedExerciseSets = { ...(state.deletedExerciseSets || {}) };
+  const deletionLedger = { ...(state.deletionLedger || {}) };
   const exerciseDeletions = { ...(deletedExerciseSets[exerciseId] || {}) };
 
   for (const previous of previousSets) {
     if (!nextByNumber.has(previous.setNumber)) {
       exerciseDeletions[String(previous.setNumber)] = nowIso;
+      deletionLedger[`set::${exerciseId}::${previous.setNumber}`] = nowIso;
     }
   }
 
@@ -1518,6 +1561,7 @@ export function applyExerciseSetsToTodayState(
     exerciseSets: nextExerciseSets,
     exerciseFeedback: nextFeedback,
     deletedExerciseSets,
+    deletionLedger,
     updatedAt: nowIso,
   };
 }
