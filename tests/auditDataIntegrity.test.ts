@@ -39,6 +39,9 @@ test('benchmark sanitizer rejects impossible calendar dates', () => {
 test('benchmark scaling never uses a result dated after asOfDateKey', () => {
   const progression = {
     calisthenicsLevel: 1,
+    animalFlowLevel: 1,
+    shadowBoxingLevel: 1,
+    challengePushups: 100,
     benchmarkHistory: [{
       id: 'future-benchmark',
       dateKey: '2999-01-01',
