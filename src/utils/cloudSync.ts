@@ -1014,7 +1014,7 @@ function resolveLegacyTodayDeletionDocId(
   sessionKey: string
 ): string {
   if (tombstone.kind === 'set') {
-    const match = /^setNumber:(\\d{1,2})$/.exec(tombstone.legacyKey || '');
+    const match = /^setNumber:(\d{1,2})$/.exec(tombstone.legacyKey || '');
     if (!match) throw new Error('Invalid legacy TodayState set tombstone key.');
     return makeTodaySetDocId(dateKey, sessionKey, tombstone.exerciseId, Number(match[1]));
   }
@@ -1022,7 +1022,7 @@ function resolveLegacyTodayDeletionDocId(
     return makeTodayFeedbackDocId(dateKey, sessionKey, tombstone.exerciseId);
   }
   if (tombstone.kind === 'pain_event') {
-    const match = /^eventIndex:(\\d{1,2})$/.exec(tombstone.legacyKey || '');
+    const match = /^eventIndex:(\d{1,2})$/.exec(tombstone.legacyKey || '');
     if (!match) throw new Error('Invalid legacy TodayState pain-event tombstone key.');
     return makeTodayPainEventDocId(dateKey, sessionKey, tombstone.exerciseId, Number(match[1]));
   }
@@ -1057,7 +1057,7 @@ async function fetchAllTodayStateDeletionTombstones(
     if (
       data.ownerId !== uid ||
       typeof data.dateKey !== 'string' ||
-      !/^\\d{4}-\\d{2}-\\d{2}$/.test(data.dateKey) ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(data.dateKey) ||
       typeof data.sessionKey !== 'string' ||
       (data.workoutId !== null && typeof data.workoutId !== 'string') ||
       (data.kind !== 'set' && data.kind !== 'feedback' && data.kind !== 'pain_event') ||
@@ -1081,14 +1081,25 @@ async function fetchAllTodayStateDeletionTombstones(
     if (!elementId && (!legacyDocId || id !== `legacy__${legacyDocId}`)) {
       throw new Error(`Legacy TodayState deletion ID mismatch at "${path}/${id}". Refusing sync.`);
     }
+    const deletedAtMs = extractComparableTimestampMs(data.deletedAt);
+    if (deletedAtMs === null) {
+      throw new Error(`Invalid TodayState tombstone timestamp at "${path}/${id}". Refusing sync.`);
+    }
+    const workoutId = data.workoutId as string | null;
+    if (resolveSessionIdentity(workoutId).sessionKey !== data.sessionKey) {
+      throw new Error(`TodayState tombstone session identity mismatch at "${path}/${id}". Refusing sync.`);
+    }
+    if (!elementId && (!legacyDocId || id !== `legacy__${legacyDocId}`)) {
+      throw new Error(`Legacy TodayState deletion ID mismatch at "${path}/${id}". Refusing sync.`);
+    }
     return {
       id,
       kind: data.kind,
       exerciseId: data.exerciseId,
-      workoutId: data.workoutId as string | null,
+      workoutId,
       ...(elementId ? { elementId } : {}),
       ...(legacyKey ? { legacyKey } : {}),
-      deletedAt: typeof data.deletedAt === 'string' ? data.deletedAt : new Date().toISOString(),
+      deletedAt: new Date(deletedAtMs).toISOString(),
       dateKey: data.dateKey,
       sessionKey: data.sessionKey,
       ...(legacyDocId ? { legacyDocId } : {}),
@@ -1101,7 +1112,7 @@ async function persistTodayStateDeletionTombstones(
   state: TodayState,
   additions: TodayStateDeletionTombstone[] = []
 ): Promise<void> {
-  const dateKey = /^\\d{4}-\\d{2}-\\d{2}$/.test(state.dateKey) ? state.dateKey : getZagrebDateString();
+  const dateKey = /^\d{4}-\d{2}-\d{2}$/.test(state.dateKey) ? state.dateKey : getZagrebDateString();
   const { workoutId, sessionKey } = resolveSessionIdentity(state.workoutId);
   const tombstones = sanitizeTodayStateDeletionTombstones([
     ...(state.deletionTombstones || []),
