@@ -533,6 +533,26 @@ export function sanitizeExerciseFeedbackMap(
  * Sanitizes pending TodayState element deletions retained locally until the cloud ledger
  * has durably accepted them. Missing stable IDs are represented by a legacy semantic key.
  */
+export function sanitizeExerciseStatusUpdatedAtMap(
+  raw: unknown
+): Record<string, { completed?: string; skipped?: string }> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const result: Record<string, { completed?: string; skipped?: string }> = {};
+  for (const [exerciseId, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!exerciseId || exerciseId.length > 120 || !value || typeof value !== 'object' || Array.isArray(value)) continue;
+    const item = value as Record<string, unknown>;
+    const completed = parseIsoTimestampString(item.completed);
+    const skipped = parseIsoTimestampString(item.skipped);
+    if (completed || skipped) {
+      result[exerciseId] = {
+        ...(completed ? { completed } : {}),
+        ...(skipped ? { skipped } : {}),
+      };
+    }
+  }
+  return result;
+}
+
 export function sanitizeTodayStateDeletionTombstones(
   raw: unknown
 ): TodayStateDeletionTombstone[] {
@@ -542,7 +562,7 @@ export function sanitizeTodayStateDeletionTombstones(
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
     const obj = item as Record<string, unknown>;
     if (
-      obj.kind !== 'set' && obj.kind !== 'feedback' && obj.kind !== 'pain_event'
+      obj.kind !== 'set' && obj.kind !== 'feedback' && obj.kind !== 'pain_event' && obj.kind !== 'exercise_status'
     ) continue;
     if (typeof obj.exerciseId !== 'string' || obj.exerciseId.trim().length === 0) continue;
     const workoutId =
