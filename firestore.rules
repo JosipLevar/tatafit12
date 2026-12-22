@@ -686,7 +686,7 @@ service cloud.firestore {
         && ts.get('exerciseSets', {}).keys().size() <= 60
         && ts.get('exerciseFeedback', {}).keys().size() <= 60
         && ts.get('exerciseStatusVersions', {}).keys().size() <= 60
-        && ts.get('deletionLedger', {}).keys().size() <= 300
+        && ts.get('deletionLedger', {}).keys().size() <= 1000
         && ts.get('deletedExerciseSets', {}).keys().size() <= 60
         && ts.get('deletedExerciseFeedback', {}).keys().size() <= 60
         && ts.get('deletedPainEvents', {}).keys().size() <= 60
