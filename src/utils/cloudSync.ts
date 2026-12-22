@@ -1091,6 +1091,7 @@ interface TodayStateVersionedUpsertOp {
   ref: ReturnType<typeof doc>;
   payload: Record<string, unknown>;
   versionField: TodayStateVersionField;
+  allowReplaceIfDeleted?: (existing: Record<string, unknown>) => boolean;
 }
 
 async function commitVersionAwareTodayStateUpserts(
@@ -1106,7 +1107,10 @@ async function commitVersionAwareTodayStateUpserts(
         const existing = snapshot.exists()
           ? (snapshot.data() as Record<string, unknown>)
           : undefined;
-        if (!shouldWriteTodayStateRecord(op.payload, existing, op.versionField)) continue;
+        if (
+          !shouldWriteTodayStateRecord(op.payload, existing, op.versionField) &&
+          !(existing && op.allowReplaceIfDeleted?.(existing))
+        ) continue;
         transaction.set(op.ref, {
           ...op.payload,
           ...(existing?.createdAt !== undefined ? { createdAt: existing.createdAt } : {}),
@@ -1146,6 +1150,22 @@ function todayPainEventDeletionKey(raw: Record<string, unknown>): string {
   const setNumber = typeof raw.setNumber === 'number' ? raw.setNumber : '';
   const note = typeof raw.note === 'string' ? raw.note : '';
   return `${location}|${side}|${intensity}|${onset}|${setNumber}|${note}`;
+}
+
+export function shouldReplaceTodayPainEventSlot(
+  existing: Record<string, unknown>,
+  deletedPainEvents: Record<string, Record<string, string>>,
+  globalResetAt?: string | null
+): boolean {
+  const exerciseId = typeof existing.exerciseId === 'string' ? existing.exerciseId : '';
+  if (!exerciseId) return false;
+  const eventKey = todayPainEventDeletionKey(existing);
+  const specificDeletedAt = deletedPainEvents[exerciseId]?.[eventKey];
+  const specificMs = extractComparableTimestampMs(specificDeletedAt) ?? 0;
+  const resetMs = extractComparableTimestampMs(globalResetAt) ?? 0;
+  const currentVersionMs = extractComparableTimestampMs(existing.recordUpdatedAt) ?? 0;
+  return Math.max(specificMs, resetMs) > 0 &&
+    Math.max(specificMs, resetMs) >= currentVersionMs;
 }
 
 export async function saveProfileToCloud(
