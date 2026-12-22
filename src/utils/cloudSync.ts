@@ -349,12 +349,12 @@ export function sanitizeProgressionForFirestore(
  * - Strictly omits `exerciseSets` and `exerciseFeedback` (persisted in normalized subcollections
  *   `todaySets`, `todayExerciseFeedback`, `todayPainEvents`)
  */
-function sanitizeIsoVersionMap(raw: unknown, maxEntries = 60): Record<string, string> {
+function sanitizeIsoVersionMap(raw: unknown, maxEntries = 60, maxKeyLength = 120): Record<string, string> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
   const result: Record<string, string> = {};
   for (const [key, value] of Object.entries(raw as Record<string, unknown>).slice(0, maxEntries)) {
     if (
-      key.length > 120 ||
+      key.length > maxKeyLength ||
       typeof value !== 'string' ||
       value.length < 10 ||
       value.length > 40 ||
@@ -476,7 +476,7 @@ export function sanitizeTodayStateForFirestore(ts: TodayState): Record<string, u
     ...(Object.keys(sanitizeExerciseStatusVersionMap(ts.exerciseStatusVersions)).length > 0
       ? { exerciseStatusVersions: sanitizeExerciseStatusVersionMap(ts.exerciseStatusVersions) }
       : {}),
-    ...(Object.keys(sanitizeIsoVersionMap(ts.deletionLedger, 1000)).length > 0
+    ...(Object.keys(sanitizeIsoVersionMap(ts.deletionLedger, 1000, 512)).length > 0
       ? { deletionLedger: sanitizeIsoVersionMap(ts.deletionLedger, 300) }
       : {}),
     ...(Object.keys(sanitizeNestedIsoVersionMap(ts.deletedExerciseSets)).length > 0
