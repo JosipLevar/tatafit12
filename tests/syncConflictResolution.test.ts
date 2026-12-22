@@ -429,6 +429,56 @@ describe('P1.8 TodayState deletion integrity', () => {
     assert.ok(scopedState.deletedPainEvents?.squat?.[eventKey]);
   });
 
+  it('honors an explicit date-wide reset to null workoutId over a stale active session', () => {
+    const resetAt = '2026-12-21T16:00:00.000Z';
+    const local = {
+      ...makeToday(resetAt, 'same_workout'),
+      workoutId: null,
+      completedExerciseIds: [],
+      skippedExerciseIds: [],
+      exerciseSets: {},
+      exerciseFeedback: {},
+      deletionLedger: { [`reset::${resetAt}`]: resetAt },
+    } as unknown as TodayState;
+    const remote = {
+      ...makeToday('2026-12-21T14:00:00.000Z', 'old_workout'),
+      exerciseSets: {
+        squat: [{ setNumber: 1, status: 'completed', reps: 8, updatedAt: '2026-12-21T14:00:00.000Z' }],
+      },
+      exerciseFeedback: {
+        squat: { rpe: 6, updatedAt: '2026-12-21T14:00:00.000Z' },
+      },
+    } as unknown as TodayState;
+
+    const merged = mergeTodayStatesSafely(local, remote, DATE);
+    assert.equal(merged.workoutId, null);
+    assert.equal(merged.exerciseSets?.squat?.length || 0, 0);
+    assert.equal(merged.exerciseFeedback?.squat, undefined);
+  });
+
+  it('preserves genuinely newer records created after a date-wide reset', () => {
+    const resetAt = '2026-12-21T16:00:00.000Z';
+    const local = {
+      ...makeToday(resetAt, 'same_workout'),
+      workoutId: null,
+      completedExerciseIds: [],
+      skippedExerciseIds: [],
+      exerciseSets: {},
+      exerciseFeedback: {},
+      deletionLedger: { [`reset::${resetAt}`]: resetAt },
+    } as unknown as TodayState;
+    const remote = {
+      ...makeToday('2026-12-21T17:00:00.000Z', 'new_workout'),
+      exerciseSets: {
+        squat: [{ setNumber: 1, status: 'completed', reps: 10, updatedAt: '2026-12-21T17:00:00.000Z' }],
+      },
+    } as unknown as TodayState;
+
+    const merged = mergeTodayStatesSafely(local, remote, DATE, true);
+    assert.equal(merged.workoutId, 'new_workout');
+    assert.equal(merged.exerciseSets?.squat?.[0]?.reps, 10);
+  });
+
   it('records deletions when an explicit workout reset keeps the same workout ID', () => {
     const previous = {
       ...makeToday('2026-12-21T14:00:00.000Z', 'same_workout'),
