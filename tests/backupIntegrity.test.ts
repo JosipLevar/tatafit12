@@ -98,6 +98,7 @@ test('C6.2: invalid JSON, version, profile, progression, logs and TodayState do 
     JSON.stringify(validBackup({ profileId: 'another-profile' })),
     JSON.stringify(validBackup({ progression: { ...getDefaultProgression('joza'), xp: '999' } })),
     JSON.stringify(validBackup({ workoutLogs: [{ ...validLog(), workoutId: '' }] })),
+    JSON.stringify(validBackup({ workoutLogs: [{ ...validLog(), dateKey: '2026-02-30' }] })),
     JSON.stringify(validBackup({ todayState: { ...validTodayState(), dateKey: '2026-02-31' } })),
   ];
 
