@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import type { DailyWorkout, ExercisePainEvent } from '../src/types/workout';
+import type { DailyWorkout, ExercisePainEvent, WorkoutLog } from '../src/types/workout';
 import {
   getDefaultProgression,
   TodayState,
@@ -8,6 +8,7 @@ import {
 import {
   applyExerciseFeedbackToTodayState,
   applyExerciseSetsToTodayState,
+  buildReliableWorkoutLog,
   mergeTodayStatesSafely,
   scopeTodayStateToWorkout,
 } from '../src/utils/workoutLogging';
@@ -849,4 +850,194 @@ describe('C6.3 cross-device sync conflict resolution', () => {
 
     assert.deepEqual(merged.progression.equipmentInventory, cloud.equipmentInventory);
   });
+  it('does not resurrect warmup or legacy reps from a stale same-workout session after reset', () => {
+    const resetAt = '2026-12-21T15:00:00.000Z';
+    const localReset = {
+      ...makeToday(resetAt, 'same_workout'),
+      completedExerciseIds: [],
+      skippedExerciseIds: [],
+      exerciseReps: {},
+      exerciseSets: {},
+      exerciseFeedback: {},
+      sessionStartedAt: null,
+      warmupCompleted: false,
+      deletionLedger: { [`reset::${resetAt}`]: resetAt },
+    } as TodayState;
+    const staleRemote = {
+      ...makeToday('2026-12-21T18:00:00.000Z', 'same_workout'),
+      exerciseReps: { squat: 12 },
+      sessionStartedAt: '2026-12-21T14:30:00.000Z',
+      warmupCompleted: true,
+    } as TodayState;
+
+    const merged = mergeTodayStatesSafely(localReset, staleRemote, DATE, false);
+
+    assert.deepEqual(merged.exerciseReps, {});
+    assert.equal(merged.warmupCompleted, false);
+    assert.equal(merged.sessionStartedAt, null);
+  });
+
+  it('preserves new same-workout execution state started after a date-wide reset', () => {
+    const resetAt = '2026-12-21T15:00:00.000Z';
+    const localReset = {
+      ...makeToday(resetAt, 'same_workout'),
+      completedExerciseIds: [],
+      exerciseReps: {},
+      sessionStartedAt: null,
+      warmupCompleted: false,
+      deletionLedger: { [`reset::${resetAt}`]: resetAt },
+    } as TodayState;
+    const newRemoteSession = {
+      ...makeToday('2026-12-21T18:00:00.000Z', 'same_workout'),
+      exerciseReps: { squat: 8 },
+      sessionStartedAt: '2026-12-21T17:00:00.000Z',
+      warmupCompleted: true,
+    } as TodayState;
+
+    const merged = mergeTodayStatesSafely(localReset, newRemoteSession, DATE, false);
+
+    assert.deepEqual(merged.exerciseReps, { squat: 8 });
+    assert.equal(merged.warmupCompleted, true);
+    assert.equal(merged.sessionStartedAt, '2026-12-21T17:00:00.000Z');
+  });
+
+  it('applies set and pain-event deletions when editing an already-completed WorkoutLog', () => {
+    const deletedAt = '2026-12-21T17:00:00.000Z';
+    const painEvent: ExercisePainEvent = {
+      location: 'knee',
+      side: 'left',
+      intensity: 4,
+      onset: 'during_exercise',
+      setNumber: 1,
+      updatedAt: '2026-12-21T16:00:00.000Z',
+    };
+    const painKey = 'knee|left|4|during_exercise|1|';
+    const existing = {
+      dateKey: DATE,
+      workoutId: 'same_workout',
+      title: 'Strength A',
+      type: 'strength_a',
+      status: 'completed',
+      completedAt: '2026-12-21T16:30:00.000Z',
+      durationMinutes: 30,
+      userNotes: '',
+      completedExerciseIds: ['squat'],
+      schemaVersion: 2,
+      performedExercises: [{
+        exerciseId: 'squat',
+        name: 'Squat',
+        status: 'completed',
+        sets: [{
+          setNumber: 1,
+          status: 'completed',
+          reps: 10,
+          updatedAt: '2026-12-21T16:00:00.000Z',
+        }],
+        painEvents: [painEvent],
+        rpe: 7,
+        painRating: 4,
+        painRatingSource: 'projected_from_pain_events',
+      }],
+    } as unknown as WorkoutLog;
+    const workout = {
+      id: 'same_workout',
+      dateKey: DATE,
+      title: 'Strength A',
+      type: 'strength_a',
+      exercises: [],
+    } as unknown as DailyWorkout;
+    const today = {
+      ...makeToday('2026-12-21T17:30:00.000Z', 'same_workout'),
+      exerciseSets: {},
+      exerciseFeedback: {
+        squat: { rpe: 6, updatedAt: '2026-12-21T16:30:00.000Z' },
+      },
+      deletedExerciseSets: { squat: { '1': deletedAt } },
+      deletedPainEvents: { squat: { [painKey]: deletedAt } },
+    } as TodayState;
+
+    const updated = buildReliableWorkoutLog({
+      dateKey: DATE,
+      plannedWorkout: workout,
+      activeWorkout: workout,
+      modeUsed: 'standard',
+      isVolumeReduced: false,
+      isRetroactiveDate: false,
+      todayState: today,
+      userNotes: 'Edited notes',
+      existingCompletedLog: existing,
+    });
+    const row = updated.performedExercises?.[0];
+
+    assert.ok(row);
+    assert.equal(row.sets, undefined);
+    assert.equal(row.painEvents, undefined);
+    assert.equal(row.rpe, 6);
+    assert.equal(row.painRating, undefined);
+    assert.equal(row.painRatingSource, undefined);
+  });
+
+  it('removes stale exercise feedback from an edited WorkoutLog after whole-feedback deletion', () => {
+    const deletedAt = '2026-12-21T17:00:00.000Z';
+    const existing = {
+      dateKey: DATE,
+      workoutId: 'same_workout',
+      title: 'Strength A',
+      type: 'strength_a',
+      status: 'completed',
+      completedAt: '2026-12-21T16:30:00.000Z',
+      durationMinutes: 30,
+      userNotes: '',
+      completedExerciseIds: ['squat'],
+      schemaVersion: 2,
+      performedExercises: [{
+        exerciseId: 'squat',
+        name: 'Squat',
+        status: 'completed',
+        rpe: 7,
+        painRating: 4,
+        painRatingSource: 'projected_from_pain_events',
+        painEvents: [{
+          location: 'knee',
+          side: 'left',
+          intensity: 4,
+          onset: 'during_exercise',
+          setNumber: 1,
+          updatedAt: '2026-12-21T16:00:00.000Z',
+        }],
+      }],
+    } as unknown as WorkoutLog;
+    const workout = {
+      id: 'same_workout',
+      dateKey: DATE,
+      title: 'Strength A',
+      type: 'strength_a',
+      exercises: [],
+    } as unknown as DailyWorkout;
+    const today = {
+      ...makeToday('2026-12-21T17:30:00.000Z', 'same_workout'),
+      exerciseFeedback: {},
+      deletedExerciseFeedback: { squat: deletedAt },
+    } as TodayState;
+
+    const updated = buildReliableWorkoutLog({
+      dateKey: DATE,
+      plannedWorkout: workout,
+      activeWorkout: workout,
+      modeUsed: 'standard',
+      isVolumeReduced: false,
+      isRetroactiveDate: false,
+      todayState: today,
+      userNotes: 'Edited notes',
+      existingCompletedLog: existing,
+    });
+    const row = updated.performedExercises?.[0];
+
+    assert.ok(row);
+    assert.equal(row.rpe, undefined);
+    assert.equal(row.painEvents, undefined);
+    assert.equal(row.painRating, undefined);
+    assert.equal(row.painRatingSource, undefined);
+  });
+
 });
