@@ -787,7 +787,6 @@ export function computeAdaptiveRecommendation(
   const recentAnatomicalPainEvents = priorLogs
     .filter(log => log.status === 'completed' && diffDaysBetweenDateKeys(dateKey, log.dateKey) <= 7)
     .flatMap(log => (log.performedExercises || [])
-      .filter(record => record.status === 'completed')
       .flatMap(record => record.painEvents || []));
   const anatomicallySafeCandidateTypes = new Set<WorkoutType>();
 

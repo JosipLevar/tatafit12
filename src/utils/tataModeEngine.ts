@@ -624,8 +624,8 @@ export function extractTataModeSafetyContext(
     }
 
     for (const rec of log.performedExercises || []) {
-      if (rec.status !== 'completed') continue;
       if (Array.isArray(rec.painEvents)) anatomicalPainEvents.push(...rec.painEvents);
+      if (rec.status !== 'completed') continue;
       if (typeof rec.painRating === 'number' && rec.painRating >= 2) {
         painfulExerciseIds.add(rec.exerciseId);
         const meta = getExerciseMetadata(rec.exerciseId);

@@ -795,10 +795,10 @@ export function computeTrainingBalance(
     const exerciseRpeByCategory = new Map<BalanceCategory, number[]>();
     const exercisePainByCategory = new Map<BalanceCategory, number[]>();
 
-    for (const ex of exercises) {
-      const { meta, doseFactor, actualCount, measuredRpe } = ex;
-      if (in7d && ex.painEvents?.length) {
-        for (const event of ex.painEvents) {
+    if (in7d) {
+      // Pain reports remain safety-relevant even when the user stopped and marked the exercise skipped.
+      for (const record of log.performedExercises || []) {
+        for (const event of record.painEvents || []) {
           for (const category of getBalanceCategoriesForBodyLocation(event.location)) {
             const values = exercisePainByCategory.get(category) || [];
             values.push(mapPainIntensityToLegacyRating(event.intensity));
@@ -806,6 +806,10 @@ export function computeTrainingBalance(
           }
         }
       }
+    }
+
+    for (const ex of exercises) {
+      const { meta, doseFactor, actualCount, measuredRpe } = ex;
       const isTruePull = isPullingStrengthExercise(meta);
       const isScapular = isScapularControlExercise(meta);
 

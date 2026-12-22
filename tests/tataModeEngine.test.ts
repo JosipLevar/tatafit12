@@ -1325,6 +1325,9 @@ describe('TataFit 2.0 – Korekcija Koraka 2.2: Eksplicitna povratna informacija
       'hip_hinge_b_stance_rdl',
       'back_glute_bridge',
     ]);
+    log.performedExercises![0].status = 'skipped';
+    log.completedExerciseIds = log.completedExerciseIds.filter(id => id !== 'legs_tempo_box_squat');
+    log.skippedExerciseIds = ['legs_tempo_box_squat'];
     log.performedExercises![0].painEvents = [{
       location: 'knee',
       side: 'left',

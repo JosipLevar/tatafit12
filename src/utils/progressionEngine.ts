@@ -170,7 +170,7 @@ export function processWorkoutCompletion(
     : null;
   const isVerifiedStrengthSession = verifiedStrengthSlot !== null;
   const hasAnatomicalSafetyConstraint = Boolean(currentSessionLog?.performedExercises?.some(record =>
-    record.status === 'completed' && record.painEvents?.length &&
+    record.painEvents?.length &&
     assessExerciseAnatomicalSafety(getExerciseMetadata(record.exerciseId), record.painEvents).level !== 'clear'
   ));
 
