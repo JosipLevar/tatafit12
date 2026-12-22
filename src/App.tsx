@@ -2140,7 +2140,7 @@ function TataFitDashboard({
                   todayState.completedExerciseIds.length > 0 ||
                   Boolean(todayState.warmupCompleted) ||
                   Object.values(todayState.exerciseReps).some(reps => reps > 0) ||
-                  Object.values(todayState.exerciseSets).some(sets => sets.length > 0)
+                  Object.values(todayState.exerciseSets || {}).some(sets => sets.length > 0)
                 }
                 onOpenReadiness={() => setIsReadinessModalOpen(true)}
               />
