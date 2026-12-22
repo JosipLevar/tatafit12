@@ -415,7 +415,7 @@ service cloud.firestore {
         && isValidSetMetricFields(data)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp
-        && (!('recordUpdatedAt' in data) || (data.recordUpdatedAt is string && data.recordUpdatedAt.matches('^.{10,40} {
+        && (!('recordUpdatedAt' in data) || (data.recordUpdatedAt is string && data.recordUpdatedAt.matches('^.{10,40}$')));
       return data.keys().hasAll([
           'ownerId',
           'dateKey',
@@ -493,7 +493,7 @@ service cloud.firestore {
         && isValidPainEventFields(data)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp
-        && (!('recordUpdatedAt' in data) || (data.recordUpdatedAt is string && data.recordUpdatedAt.matches('^.{10,40}
+        && (!('recordUpdatedAt' in data) || (data.recordUpdatedAt is string && data.recordUpdatedAt.matches('^.{10,40}$')));
 
     // =========================================================================
     // Validation Blueprints: Normalized WorkoutLog Detail Subcollections (O(1))
