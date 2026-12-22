@@ -1100,10 +1100,13 @@ function todayStateDeletionGuardKeys(payload: Record<string, unknown>): string[]
   if (typeof payload.feedbackUpdatedAt === 'string') {
     return ['reset', `feedback::${exerciseId}`];
   }
+  if (typeof payload.location === 'string' && typeof payload.intensity === 'number') {
+    return ['reset', `pain::${exerciseId}::${todayPainEventDeletionKey(payload)}`];
+  }
   if (typeof payload.setNumber === 'number') {
     return ['reset', `set::${exerciseId}::${payload.setNumber}`];
   }
-  return ['reset', `pain::${exerciseId}::${todayPainEventDeletionKey(payload)}`];
+  return ['reset', `feedback::${exerciseId}`];
 }
 
 /** Pure guard shared by the transaction and deterministic unit tests. */
