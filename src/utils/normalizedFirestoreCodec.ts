@@ -501,7 +501,7 @@ export function buildNormalizedTodayStateBundle(
         ...(s.rir !== undefined ? { rir: s.rir } : {}),
         ...(s.load !== undefined ? { load: s.load } : {}),
         ...(s.completedAt !== undefined ? { completedAt: s.completedAt } : {}),
-        recordUpdatedAt: s.updatedAt || '1970-01-01T00:00:00.000Z',
+        ...(s.updatedAt ? { recordUpdatedAt: s.updatedAt } : {}),
       };
       sets.push({ docId, data });
     }
@@ -554,7 +554,7 @@ export function buildNormalizedTodayStateBundle(
           onset: ev.onset,
           ...(ev.setNumber !== undefined ? { setNumber: ev.setNumber } : {}),
           ...(ev.note !== undefined ? { note: ev.note } : {}),
-          recordUpdatedAt: ev.updatedAt || '1970-01-01T00:00:00.000Z',
+          ...(ev.updatedAt ? { recordUpdatedAt: ev.updatedAt } : {}),
         };
         painEvents.push({ docId: painDocId, data: painData });
       }
