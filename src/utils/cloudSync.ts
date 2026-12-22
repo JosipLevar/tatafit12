@@ -1442,11 +1442,9 @@ export function filterWorkoutLogsByDeletionTombstones(
   tombstones: WorkoutLogDeletionTombstone[]
 ): WorkoutLog[] {
   const deletedIdentities = new Set(tombstones.map(item => item.identityKey));
-  const deletedDocIds = new Set(tombstones.map(item => item.id));
-  return logs.filter(log =>
-    !deletedIdentities.has(getCanonicalWorkoutLogIdentity(log)) &&
-    !deletedDocIds.has(makeSafeLogDocId(log))
-  );
+  // Local logs do not retain their original Firestore docId. Filter them only by stable
+  // semantic identity; path-level filtering is applied to raw cloud snapshots before hydration.
+  return logs.filter(log => !deletedIdentities.has(getCanonicalWorkoutLogIdentity(log)));
 }
 
 async function ensureWorkoutLogDeletionTombstone(
@@ -1836,10 +1834,20 @@ export function subscribeToCloudData(
     rawDocs: Array<{ id: string; data: Record<string, unknown> }>
   ): Promise<void> => {
     const currentSeq = ++logsSeq;
-    const [hydrated, tombstones] = await Promise.all([
-      hydrateNormalizedWorkoutLogDocs(user.uid, rawDocs),
-      fetchAllWorkoutLogDeletionTombstones(user.uid),
-    ]);
+    const tombstones = await fetchAllWorkoutLogDeletionTombstones(user.uid);
+    if (!active || currentSeq !== logsSeq) return;
+    const deletedIdentities = new Set(tombstones.map(item => item.identityKey));
+    const deletedDocIds = new Set(tombstones.map(item => item.id));
+    const activeRawDocs = rawDocs.filter(snap => {
+      if (deletedDocIds.has(snap.id)) return false;
+      const identity = getCanonicalWorkoutLogIdentity({
+        dateKey: typeof snap.data.dateKey === 'string' ? snap.data.dateKey : '',
+        workoutId: typeof snap.data.workoutId === 'string' ? snap.data.workoutId : '',
+        sessionId: typeof snap.data.sessionId === 'string' ? snap.data.sessionId : undefined,
+      });
+      return !deletedIdentities.has(identity);
+    });
+    const hydrated = await hydrateNormalizedWorkoutLogDocs(user.uid, activeRawDocs);
     if (!active || currentSeq !== logsSeq) return;
     const logsForMerge = filterWorkoutLogsByDeletionTombstones([
       ...hydrated.completeLogs,
