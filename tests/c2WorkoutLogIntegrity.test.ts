@@ -155,6 +155,52 @@ describe('C2 WorkoutLog integrity', () => {
     );
   });
 
+  it('persists deletion markers before deleting parents and aborts destructive work if marker persistence fails', async () => {
+    const log = makeRunningLog('tombstone_order_session');
+    const events: string[] = [];
+    const parents = [
+      { id: 'legacy_path', data: { sessionId: log.sessionId, dateKey: log.dateKey } },
+      { id: 'canonical_path', data: { sessionId: log.sessionId, dateKey: log.dateKey } },
+    ];
+
+    await deleteWorkoutLogWithAdapter({
+      log,
+      adapter: {
+        getParentDoc: async () => null,
+        listAllParentDocs: async () => parents,
+        beforeDelete: async ids => {
+          events.push(`tombstones:${ids.join(',')}`);
+        },
+        deleteDocAndChildren: async id => {
+          events.push(`delete:${id}`);
+          return { deletedChildCount: 0, deletedParent: true };
+        },
+      },
+    });
+
+    assert.equal(events[0], 'tombstones:canonical_path,legacy_path');
+    assert.deepEqual(events.slice(1), ['delete:canonical_path', 'delete:legacy_path']);
+
+    const deletedAfterFailure: string[] = [];
+    await assert.rejects(() =>
+      deleteWorkoutLogWithAdapter({
+        log,
+        adapter: {
+          getParentDoc: async () => null,
+          listAllParentDocs: async () => parents,
+          beforeDelete: async () => {
+            throw new Error('tombstone write failed');
+          },
+          deleteDocAndChildren: async id => {
+            deletedAfterFailure.push(id);
+            return { deletedChildCount: 0, deletedParent: true };
+          },
+        },
+      })
+    );
+    assert.deepEqual(deletedAfterFailure, []);
+  });
+
   it('does not reintroduce a deleted session from a stale local copy while preserving other sessions and legacy logs', () => {
     const deleted = makeRunningLog('tombstoned_session');
     const sameDayDifferentSession = makeRunningLog('surviving_session', {
