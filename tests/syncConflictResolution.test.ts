@@ -56,9 +56,9 @@ function makeProgression(updatedAt: string, overrides: Record<string, unknown> =
 describe('P1.8 TodayState deletion integrity', () => {
   it('blocks stale child upserts when a matching deletion marker exists in the transaction ledger', () => {
     const ledger = {
-      'set::squat::2::2026-12-21T15:00:00.000Z': '2026-12-21T15:00:00.000Z',
-      'feedback::squat::2026-12-21T15:00:00.000Z': '2026-12-21T15:00:00.000Z',
-      'pain::squat::knee|left|3|during_exercise|2|::2026-12-21T15:00:00.000Z': '2026-12-21T15:00:00.000Z',
+      'set::squat::2': '2026-12-21T15:00:00.000Z',
+      'feedback::squat': '2026-12-21T15:00:00.000Z',
+      'pain::squat::knee|left|3|during_exercise|2|': '2026-12-21T15:00:00.000Z',
     };
 
     assert.equal(isTodayStateUpsertBlockedByDeletionLedger({
@@ -78,7 +78,7 @@ describe('P1.8 TodayState deletion integrity', () => {
 
   it('allows an explicit recreation only when its mutation version is newer than the tombstone', () => {
     const ledger = {
-      'set::squat::2::2026-12-21T15:00:00.000Z': '2026-12-21T15:00:00.000Z',
+      'set::squat::2': '2026-12-21T15:00:00.000Z',
     };
     const base = {
       ownerId: 'user-1', dateKey: DATE, exerciseId: 'squat', setNumber: 2,
