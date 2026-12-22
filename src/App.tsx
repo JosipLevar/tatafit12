@@ -26,6 +26,7 @@ import {
 import { LocalDataMigrationModal } from './components/LocalDataMigrationModal';
 import { Header } from './components/Header';
 import { BottomNav, NavTab } from './components/BottomNav';
+import { DesktopNav } from './components/DesktopNav';
 import { DailyWorkoutCard } from './components/DailyWorkoutCard';
 import { DailyCompletionCard } from './components/DailyCompletionCard';
 import { ExerciseModal } from './components/ExerciseModal';
@@ -2027,7 +2028,7 @@ function TataFitDashboard({
   }
 
   return (
-    <div className="min-h-[100dvh] bg-slate-950 text-slate-100 flex flex-col pb-[calc(5rem+env(safe-area-inset-bottom))] font-sans min-w-0">
+    <div className="min-h-[100dvh] bg-slate-950 text-slate-100 flex flex-col pb-[calc(5rem+env(safe-area-inset-bottom))] lg:pb-0 font-sans min-w-0">
       {/* Header */}
       <Header
         profileId={profileId}
@@ -2041,8 +2042,10 @@ function TataFitDashboard({
         onSwitchProfile={onSwitchProfile}
       />
 
-      {/* Main Container */}
-      <main className="flex-1 min-w-0 w-full max-w-4xl mx-auto p-3 sm:p-6 space-y-5">
+      <div className="flex flex-1 min-w-0 w-full">
+        <DesktopNav activeTab={activeTab} onTabChange={handleTabChange} />
+        {/* Main Container */}
+        <main className="flex-1 min-w-0 w-full max-w-4xl mx-auto p-3 sm:p-6 space-y-5">
         {/* Newly Unlocked Badge Celebratory Banner */}
         {unlockedBadgeBanner && (
           <div className="bg-gradient-to-r from-amber-500 via-emerald-500 to-amber-500 p-0.5 rounded-3xl shadow-xl animate-in zoom-in-95 duration-300">
@@ -2345,7 +2348,8 @@ function TataFitDashboard({
             onSavePushupCalibration={handleSavePushupCalibration}
           />
         )}
-      </main>
+        </main>
+      </div>
 
       {/* Bottom Thumb Navigation */}
       <BottomNav
