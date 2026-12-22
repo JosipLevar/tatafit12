@@ -649,7 +649,7 @@ export function reassembleTodayStateFromSubcollections(
   for (const raw of subcollections.painEvents) {
     const exerciseId = typeof raw.exerciseId === 'string' ? raw.exerciseId.trim() : '';
     if (!exerciseId) continue;
-    const updatedMs = extractComparableTimestampMs(raw.updatedAt);
+    const updatedMs = extractComparableTimestampMs(raw.recordUpdatedAt ?? raw.createdAt ?? raw.updatedAt);
     const cleanEv = sanitizeExercisePainEvent({
       ...raw,
       ...(updatedMs !== null ? { updatedAt: new Date(updatedMs).toISOString() } : {}),
