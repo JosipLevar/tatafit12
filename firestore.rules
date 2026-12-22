@@ -1156,6 +1156,7 @@ service cloud.firestore {
           allow create: if isVerifiedOwner(userId)
             && isValidId(userId)
             && isValidId(logId)
+            && hasNoWorkoutLogDeletionTombstone(userId, logId)
             && isValidWorkoutPerformedExerciseDoc(incoming(), logId)
             && isValidWorkoutPerformedExerciseDocId(docId, incoming().orderIndex)
             && incoming().ownerId == userId
@@ -1223,6 +1224,7 @@ service cloud.firestore {
           allow create: if isVerifiedOwner(userId)
             && isValidId(userId)
             && isValidId(logId)
+            && hasNoWorkoutLogDeletionTombstone(userId, logId)
             && isValidWorkoutSetDoc(incoming(), logId)
             && isValidWorkoutSetDocId(docId, incoming().orderIndex, incoming().setNumber)
             && incoming().ownerId == userId
@@ -1283,6 +1285,7 @@ service cloud.firestore {
           allow create: if isVerifiedOwner(userId)
             && isValidId(userId)
             && isValidId(logId)
+            && hasNoWorkoutLogDeletionTombstone(userId, logId)
             && isValidWorkoutPainEventDoc(incoming(), logId)
             && isValidWorkoutPainEventDocId(docId, incoming().orderIndex, incoming().eventIndex)
             && incoming().ownerId == userId
