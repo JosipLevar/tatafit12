@@ -6,6 +6,7 @@ import {
   ExerciseExecutionFeedback,
   DailyWorkout,
   PerformedSetRecord,
+  ExerciseStatusVersion,
   WorkoutType,
   ProfileId,
 } from '../types/workout';
@@ -541,6 +542,14 @@ export interface TodayState {
   workoutId?: string | null;
   completedExerciseIds: string[];
   skippedExerciseIds?: string[];
+  /** Per-exercise status versions; `unconfirmed` is an explicit removal, not absence. */
+  exerciseStatusVersions?: Record<string, ExerciseStatusVersion>;
+  /** Per-set deletion versions keyed by exerciseId then setNumber. */
+  deletedExerciseSets?: Record<string, Record<string, string>>;
+  /** Whole-feedback deletion versions keyed by exerciseId. */
+  deletedExerciseFeedback?: Record<string, string>;
+  /** Pain-event deletion versions keyed by exerciseId then stable event fingerprint. */
+  deletedPainEvents?: Record<string, Record<string, string>>;
   exerciseReps: Record<string, number>;
   exerciseReplacements?: Record<string, ExerciseItem>;
   /** Phase 5.1: Per-set execution records keyed by active exerciseId (survives modal close & sync). */
