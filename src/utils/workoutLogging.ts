@@ -245,6 +245,67 @@ function makeTodayStateDeletionTombstone(
   };
 }
 
+export function filterTodayStateElementsByTombstones<T extends Partial<TodayState>>(
+  state: T,
+  tombstones: TodayStateDeletionTombstone[]
+): T {
+  const relevant = tombstones.filter(item =>
+    item.workoutId === (state.workoutId || null)
+  );
+  const setTombstones = relevant.filter(item => item.kind === 'set');
+  const feedbackTombstones = relevant.filter(item => item.kind === 'feedback');
+  const painTombstones = relevant.filter(item => item.kind === 'pain_event');
+
+  const exerciseSets = sanitizeExerciseSetsMap(state.exerciseSets);
+  for (const [exerciseId, sets] of Object.entries(exerciseSets)) {
+    const exerciseTombstones = setTombstones.filter(item => item.exerciseId === exerciseId);
+    const deletedIds = new Set(exerciseTombstones.map(item => item.elementId).filter(Boolean));
+    const deletedLegacyKeys = new Set(
+      exerciseTombstones.map(item => item.legacyKey).filter(Boolean)
+    );
+    const kept = sets.filter(set =>
+      set.recordId
+        ? !deletedIds.has(set.recordId)
+        : !deletedLegacyKeys.has(`setNumber:${set.setNumber}`)
+    );
+    if (kept.length > 0) exerciseSets[exerciseId] = kept;
+    else delete exerciseSets[exerciseId];
+  }
+
+  const exerciseFeedback = sanitizeExerciseFeedbackMap(state.exerciseFeedback);
+  for (const [exerciseId, feedback] of Object.entries(exerciseFeedback)) {
+    const feedbackDeletes = feedbackTombstones.filter(item => item.exerciseId === exerciseId);
+    const feedbackDeleted = feedback.feedbackId
+      ? feedbackDeletes.some(item => item.elementId === feedback.feedbackId)
+      : feedbackDeletes.some(item => item.legacyKey === 'feedback');
+    if (feedbackDeleted) {
+      delete exerciseFeedback[exerciseId];
+      continue;
+    }
+
+    const painDeletes = painTombstones.filter(item => item.exerciseId === exerciseId);
+    if (painDeletes.length > 0 && feedback.painEvents?.length) {
+      const keptEvents = feedback.painEvents.filter((event, index) => {
+        if (event.eventId) return !painDeletes.some(item => item.elementId === event.eventId);
+        const legacyIndex = event.legacyEventIndex ?? index;
+        return !painDeletes.some(item => item.legacyKey === `eventIndex:${legacyIndex}`);
+      });
+      const cleaned = sanitizeExerciseExecutionFeedback({
+        ...feedback,
+        ...(keptEvents.length > 0 ? { painEvents: keptEvents } : { painEvents: undefined }),
+      });
+      if (cleaned) exerciseFeedback[exerciseId] = cleaned;
+      else delete exerciseFeedback[exerciseId];
+    }
+  }
+
+  return {
+    ...state,
+    ...(state.exerciseSets !== undefined ? { exerciseSets } : {}),
+    ...(state.exerciseFeedback !== undefined ? { exerciseFeedback } : {}),
+  } as T;
+}
+
 function getPainEventIdentityKey(event: ExercisePainEvent): string {
   return `${event.location}|${event.side}|${event.intensity}|${event.onset}|${event.setNumber ?? ''}|${event.note ?? ''}`;
 }
