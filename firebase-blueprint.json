@@ -24,7 +24,7 @@
         },
         "todayState": {
           "type": "object",
-          "description": "Active daily state for Zagreb dateKey including canonical workoutId, completedExerciseIds, skippedExerciseIds, exerciseReps, exerciseReplacements, sessionStartedAt, customWorkoutSwap, customAiWorkout, warmupCompleted, per-exercise status versions, and bounded deletion-version maps for sets, feedback, and pain events. Inline exerciseSets and exerciseFeedback are forbidden on new writes and read-only on legacy unmigrated docs."
+          "description": "Active daily state for Zagreb dateKey including canonical workoutId, completedExerciseIds, skippedExerciseIds, exerciseReps, exerciseReplacements, sessionStartedAt, customWorkoutSwap, customAiWorkout, warmupCompleted, per-exercise status versions, and a bounded immutable deletion ledger for exercise statuses, sets, feedback, and pain events. Inline exerciseSets and exerciseFeedback are forbidden on new writes and read-only on legacy unmigrated docs."
         },
         "createdAt": {
           "type": "string",
