@@ -341,7 +341,7 @@ export interface TodaySetDocData {
   rir?: number;
   load?: PerformedSetLoad;
   completedAt?: string;
-  updatedAt?: string;
+  elementUpdatedAt?: string;
 }
 
 export interface TodayExerciseFeedbackDocData {
@@ -504,7 +504,7 @@ export function buildNormalizedTodayStateBundle(
         ...(s.rir !== undefined ? { rir: s.rir } : {}),
         ...(s.load !== undefined ? { load: s.load } : {}),
         ...(s.completedAt !== undefined ? { completedAt: s.completedAt } : {}),
-        ...(s.updatedAt !== undefined ? { updatedAt: s.updatedAt } : {}),
+        ...(s.updatedAt !== undefined ? { elementUpdatedAt: s.updatedAt } : {}),
       };
       sets.push({ docId, data });
     }
