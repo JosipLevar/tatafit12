@@ -1275,6 +1275,19 @@ export async function saveProfileToCloud(
     const existingFeedbackMap = new Map(existingSub.feedback.docs.map(d => [d.id, d.data]));
     const existingPainMap = new Map(existingSub.painEvents.docs.map(d => [d.id, d.data]));
 
+    // The latest date-wide reset marker also permits safe reuse of an index-based pain-event
+    // slot when its previous occupant has already been tombstoned.
+    const globalResetAt = Object.entries(mergedToday.deletionLedger || {})
+      .filter(([key]) => key.startsWith('reset::'))
+      .map(([, value]) => value)
+      .reduce<string | null>(
+        (latest, value) =>
+          !latest || (extractComparableTimestampMs(value) ?? 0) > (extractComparableTimestampMs(latest) ?? 0)
+            ? value
+            : latest,
+        null
+      );
+
     // Step 2: Write-first upsert of normalized subcollection documents
     const upsertOps: TodayStateVersionedUpsertOp[] = [
       ...bundle.sets.flatMap(item => {
@@ -1307,12 +1320,9 @@ export async function saveProfileToCloud(
           versionField: 'feedbackUpdatedAt' as const,
         }];
       }),
-      ...bundle.painEvents.flatMap(item => {
+      ...bundle.painEvents.map(item => {
         const prev = existingPainMap.get(item.docId);
-        if (!shouldWriteTodayStateRecord(item.data as unknown as Record<string, unknown>, prev, 'recordUpdatedAt')) {
-          return [];
-        }
-        return [{
+        return {
           ref: doc(db, 'users', user.uid, 'todayPainEvents', item.docId),
           payload: {
             ...item.data,
@@ -1320,7 +1330,13 @@ export async function saveProfileToCloud(
             updatedAt: serverTimestamp(),
           },
           versionField: 'recordUpdatedAt' as const,
-        }];
+          allowReplaceIfDeleted: (current: Record<string, unknown>) =>
+            shouldReplaceTodayPainEventSlot(
+              current,
+              mergedToday.deletedPainEvents || {},
+              globalResetAt
+            ),
+        };
       }),
     ];
     await commitVersionAwareTodayStateUpserts(upsertOps);
@@ -1418,16 +1434,6 @@ export async function saveProfileToCloud(
     );
 
     const conditionalDeleteOps: TodayStateConditionalDeleteOp[] = [];
-    const globalResetAt = Object.entries(mergedToday.deletionLedger || {})
-      .filter(([key]) => key.startsWith('reset::'))
-      .map(([, value]) => value)
-      .reduce<string | null>(
-        (latest, value) =>
-          !latest || (extractComparableTimestampMs(value) ?? 0) > (extractComparableTimestampMs(latest) ?? 0)
-            ? value
-            : latest,
-        null
-      );
     const globalResetAtMs = extractComparableTimestampMs(globalResetAt);
 
     for (const id of deleteSetIds) {
