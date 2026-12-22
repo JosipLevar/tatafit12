@@ -950,7 +950,14 @@ function TataFitDashboard({
       completedExerciseIds: [],
       skippedExerciseIds: [],
       exerciseStatusVersions: {},
-      deletionLedger: todayStateRef.current.deletionLedger,
+      deletionLedger: createExerciseStatusDeletionLedger(
+        todayStateRef.current.deletionLedger,
+        todayStateRef.current.completedExerciseIds,
+        todayStateRef.current.skippedExerciseIds || [],
+        [],
+        [],
+        new Date().toISOString()
+      ),
       deletedExerciseSets: {},
       deletedExerciseFeedback: {},
       deletedPainEvents: {},
@@ -979,6 +986,14 @@ function TataFitDashboard({
       completedExerciseIds: [],
       skippedExerciseIds: [],
       exerciseStatusVersions: {},
+      deletionLedger: createExerciseStatusDeletionLedger(
+        todayStateRef.current.deletionLedger,
+        todayStateRef.current.completedExerciseIds,
+        todayStateRef.current.skippedExerciseIds || [],
+        [],
+        [],
+        new Date().toISOString()
+      ),
       deletedExerciseSets: {},
       deletedExerciseFeedback: {},
       deletedPainEvents: {},
