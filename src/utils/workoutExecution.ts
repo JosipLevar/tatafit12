@@ -662,10 +662,16 @@ export function createExerciseStatusVersions(
     ...completedExerciseIds,
     ...skippedExerciseIds,
   ])) {
-    result[id] = {
-      status: completed.has(id) ? 'completed' : skipped.has(id) ? 'skipped' : 'unconfirmed',
-      updatedAt: nowIso,
-    };
+    const status = completed.has(id)
+      ? 'completed'
+      : skipped.has(id)
+        ? 'skipped'
+        : 'unconfirmed';
+    const existing = previous[id];
+    result[id] =
+      existing?.status === status
+        ? existing
+        : { status, updatedAt: nowIso };
   }
   return result;
 }
