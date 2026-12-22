@@ -234,7 +234,7 @@ export function getAdaptiveDailyPlan(
 
   if (bestType === 'recovery_choice') {
     selectedTemplate = RECOVERY_CHOICE_TEMPLATE;
-  } else if (!equipmentFallback && bestType === 'benchmark') {
+  } else if (bestType === 'benchmark') {
     selectedTemplate = BENCHMARK_WORKOUT_TEMPLATE;
   } else if (bestType === 'back_bulletproof') {
     selectedTemplate =
@@ -275,7 +275,7 @@ export function getAdaptiveDailyPlan(
     description = isHealthProfile
       ? 'Niska spremnost danas — prioritet je smirivanje umora i živčanog sustava. Izaberi laganu mobilnost ili Dan odmora (+25 XP) bez ikakvog gubitka prioriteta u redu.'
       : 'Niska spremnost danas — prioritet je oporavak od iscrpljenosti. Izaberi laganu šetnju, mobilnost ili Dan odmora (+25 XP).';
-  } else if (bestType === 'benchmark') {
+  } else if (!equipmentFallback && bestType === 'benchmark') {
     const sinceLabel =
       benchmarkStatus.daysSince !== null
         ? `Prošlo je ${benchmarkStatus.daysSince} dana od zadnjeg testiranja.`
