@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { useDialogAccessibility } from '../hooks/useDialogAccessibility';
 import { User } from 'firebase/auth';
 import {
   X,
@@ -43,6 +44,7 @@ export const BackupSyncModal: React.FC<BackupSyncModalProps> = ({
   onDataRestored,
   onFullSignOut,
 }) => {
+  const dialogRef = useDialogAccessibility(isOpen, onClose);
   const [copied, setCopied] = useState<boolean>(false);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [authBusy, setAuthBusy] = useState<boolean>(false);
@@ -175,6 +177,8 @@ export const BackupSyncModal: React.FC<BackupSyncModalProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/85 backdrop-blur-md animate-in fade-in duration-200">
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby="backup-sync-title"
