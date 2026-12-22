@@ -191,9 +191,7 @@ export function scopeTodayStateToWorkout(
   const nextStatusVersions: Record<string, ExerciseStatusVersion> = isDifferentWorkout
     ? {}
     : { ...(todayState.exerciseStatusVersions || {}) };
-  const nextDeletionLedger: Record<string, string> = isDifferentWorkout
-    ? {}
-    : { ...(todayState.deletionLedger || {}) };
+  const nextDeletionLedger: Record<string, string> = { ...(todayState.deletionLedger || {}) };
   const nextDeletedExerciseSets: Record<string, Record<string, string>> = isDifferentWorkout
     ? {}
     : { ...(todayState.deletedExerciseSets || {}) };
