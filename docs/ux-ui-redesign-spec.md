@@ -4,7 +4,7 @@
 **Repository:** `JosipLevar/tatafit12`  
 **Target branch:** `work/phase6-ux-navigation`  
 **Baseline:** `main` at `22976d5d9d02e01958d7d83647a0d747c0b67aba`  
-**Status:** Specification draft for review; implementation is not authorized until this specification is approved.  
+**Status:** Approved by the product owner on 2026-12-22; implementation is authorized phase by phase after UX-0 technical verification.  
 **Source discovery audit:** `docs/ux-navigation-audit.md`
 
 ---
@@ -19,7 +19,7 @@ TataFit is a personal adaptive training system, not a generic workout tracker. I
 2. **Low friction:** minimize navigation and unnecessary confirmation steps in frequent journeys.
 3. **Explainability:** the user can understand why a session is recommended, what readiness means, and how recorded activity affects progression.
 4. **Trustworthy records:** historical data, exercise-level tracking, pain events, benchmark values, and sync state remain accurate and inspectable.
-5. **Responsive consistency:** the same information architecture and feature set on mobile, tablet, and desktop.
+5. **Responsive consistency:** the same information architecture and feature set on mobile, tablet, and desktop. Mobile must behave like a fixed app viewport, not a horizontally movable web page.
 6. **Progressive disclosure:** advanced statistics and configuration remain accessible without competing with the primary workout action.
 
 ### 1.2 Non-goals
@@ -642,3 +642,41 @@ A final targeted check against the current `main` source and package manifest ad
 - The current app uses React 19, Vite 8, and Tailwind 4. Any routing or layout implementation must be compatible with this stack and must not introduce a heavyweight dependency without a concrete requirement.
 
 This cross-check does not authorize implementation. It narrows the technical choices to be resolved in UX-0.
+
+
+---
+
+## 14. Mandatory mobile viewport and native-app-like behavior
+
+This is a non-negotiable acceptance requirement explicitly added by the product owner.
+
+### 14.1 Viewport behavior
+- The application must fit the device's available viewport width. The document/root shell must not scroll horizontally at supported mobile widths.
+- Do not solve overflow by shrinking text or controls below readable/touch-accessible sizes. Reflow content, use responsive grids, allow labels to wrap, and constrain child elements with `min-width: 0` where appropriate.
+- Main navigation and app shell remain visually fixed/stable. The bottom navigation is fixed to the viewport and accounts for device safe-area insets.
+- Vertical scrolling belongs to the main content region/page. The shell itself must not drift sideways.
+- Avoid nested competing scroll containers. Any intentional horizontal scroller (for example, a dense data visualization) must be local, obvious, keyboard/touch accessible, and must not cause page-level horizontal movement.
+- Modals and sheets must fit within the visual viewport, including mobile browser chrome and safe areas; their content may scroll vertically without moving the page behind them.
+- Use responsive sizing for cards, charts, forms, tables, dialogs, and navigation. Long text, identifiers, and unbroken labels must wrap or truncate safely.
+- Do not rely on `overflow-x: hidden` as the sole fix: identify and correct the overflowing component so controls and content are not silently clipped.
+- Do not disable browser zoom as a substitute for responsive layout. Preserve user zoom accessibility; review the current viewport declaration that sets `maximum-scale=1.0, user-scalable=no` and remove that restriction as part of the responsive shell work.
+
+### 14.2 Required viewport verification
+At minimum, verify:
+- 320 × 640
+- 360 × 800
+- 375 × 812
+- 390 × 844
+- 430 × 932
+- landscape mobile where supported
+
+Also verify tablet and desktop bands listed in section 9.
+
+### 14.3 Acceptance criteria
+- No page-level horizontal scrollbar at any required mobile viewport.
+- No visible content, CTA, input, modal action, or navigation item is clipped off-screen.
+- Bottom navigation stays anchored and does not cover the last content/control.
+- Safe-area insets are respected on notched devices.
+- User can zoom using browser accessibility controls.
+- Active workout state and timers remain intact when navigating between destinations or resizing/orienting the device.
+- Automated viewport tests and manual device/browser checks are both required; passing unit tests alone does not satisfy this requirement.
