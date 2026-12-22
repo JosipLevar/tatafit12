@@ -250,7 +250,7 @@ export function applyExerciseFeedbackToTodayState(
     return {
       ...event,
       updatedAt: oldEvent
-        ? oldEvent.updatedAt || previous?.updatedAt || state.updatedAt || '1970-01-01T00:00:00.000Z'
+        ? oldEvent.updatedAt || '1970-01-01T00:00:00.000Z'
         : event.updatedAt || mutationAt,
     };
   });
@@ -929,7 +929,7 @@ function buildExerciseStatusVersions(state: TodayState): Record<string, Exercise
   const result: Record<string, ExerciseStatusVersion> = {
     ...(state.exerciseStatusVersions || {}),
   };
-  const fallbackAt = state.updatedAt || '1970-01-01T00:00:00.000Z';
+  const fallbackAt = '1970-01-01T00:00:00.000Z';
   for (const id of state.completedExerciseIds || []) {
     if (!result[id]) result[id] = { status: 'completed', updatedAt: fallbackAt };
   }
@@ -993,14 +993,14 @@ function mergeExerciseSetsMaps(
       if (!l) winner = r;
       else if (!r) winner = l;
       else {
-        const lAt = timestampMs(l.updatedAt || localUpdatedAt);
-        const rAt = timestampMs(r.updatedAt || remoteUpdatedAt);
+        const lAt = timestampMs(l.updatedAt);
+        const rAt = timestampMs(r.updatedAt);
         if (lAt === rAt) winner = mergeSetRecordPair(l, r, preferRemoteOnConflict);
         else winner = rAt > lAt ? r : l;
       }
       if (!winner) continue;
       const deletedAt = timestampMs(deletedSets[exId]?.[String(setNumber)]);
-      const itemAt = timestampMs(winner.updatedAt || (winner === r ? remoteUpdatedAt : localUpdatedAt));
+      const itemAt = timestampMs(winner.updatedAt);
       if (deletedAt >= itemAt && deletedAt > 0) continue;
       bySetNum.set(setNumber, winner);
     }
@@ -1035,8 +1035,8 @@ function mergeExerciseFeedbackMaps(
   for (const exId of allExerciseIds) {
     const l = localFb[exId];
     const r = remoteFb[exId];
-    const lTs = l?.updatedAt || localUpdatedAt || '1970-01-01T00:00:00.000Z';
-    const rTs = r?.updatedAt || remoteUpdatedAt || '1970-01-01T00:00:00.000Z';
+    const lTs = l?.updatedAt || '1970-01-01T00:00:00.000Z';
+    const rTs = r?.updatedAt || '1970-01-01T00:00:00.000Z';
     const deletedAt = timestampMs(deletedFeedback[exId]);
     const latestFeedbackAt = Math.max(timestampMs(lTs), timestampMs(rTs));
     if (deletedAt > 0 && deletedAt >= latestFeedbackAt) continue;
@@ -1051,12 +1051,11 @@ function mergeExerciseFeedbackMaps(
 
     const painMap = new Map<string, { event: ExercisePainEvent; updatedAtMs: number }>();
     const addEvents = (
-      events: ExercisePainEvent[] | undefined,
-      fallbackAt: string
+      events: ExercisePainEvent[] | undefined
     ) => {
       for (const event of events || []) {
         const key = painEventKey(event);
-        const updatedAtMs = timestampMs(event.updatedAt || fallbackAt);
+        const updatedAtMs = timestampMs(event.updatedAt);
         const existing = painMap.get(key);
         if (!existing || updatedAtMs >= existing.updatedAtMs) {
           painMap.set(key, { event, updatedAtMs });
@@ -1064,11 +1063,11 @@ function mergeExerciseFeedbackMaps(
       }
     };
     if (remoteWinsScalar) {
-      addEvents(l?.painEvents, lTs);
-      addEvents(r?.painEvents, rTs);
+      addEvents(l?.painEvents);
+      addEvents(r?.painEvents);
     } else {
-      addEvents(r?.painEvents, rTs);
-      addEvents(l?.painEvents, lTs);
+      addEvents(r?.painEvents);
+      addEvents(l?.painEvents);
     }
 
     const mergedPainEvents = Array.from(painMap.entries())
