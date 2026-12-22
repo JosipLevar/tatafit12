@@ -986,12 +986,22 @@ function expandTodayStateDeletionLedger(
   exerciseSets: Record<string, Record<string, string>>;
   exerciseFeedback: Record<string, string>;
   painEvents: Record<string, Record<string, string>>;
+  exerciseStatuses: Record<string, string>;
 } {
   const exerciseSets: Record<string, Record<string, string>> = {};
   const exerciseFeedback: Record<string, string> = {};
   const painEvents: Record<string, Record<string, string>> = {};
+  const exerciseStatuses: Record<string, string> = {};
   for (const [key, deletedAt] of Object.entries(ledger)) {
-    if (key.startsWith('set::')) {
+    if (key.startsWith('status::')) {
+      const rest = key.slice('status::'.length);
+      const separator = rest.lastIndexOf('::');
+      if (separator > 0) {
+        const exerciseId = rest.slice(0, separator);
+        const existing = exerciseStatuses[exerciseId];
+        if (!existing || timestampMs(deletedAt) > timestampMs(existing)) exerciseStatuses[exerciseId] = deletedAt;
+      }
+    } else if (key.startsWith('set::')) {
       const parts = key.split('::');
       const exerciseId = parts[1];
       const setNumber = parts[2];
@@ -1011,7 +1021,7 @@ function expandTodayStateDeletionLedger(
       }
     }
   }
-  return { exerciseSets, exerciseFeedback, painEvents };
+  return { exerciseSets, exerciseFeedback, painEvents, exerciseStatuses };
 }
 
 function mergeNestedDeletionTimestampMaps(
