@@ -39,12 +39,18 @@ import {
   Info,
   Cloud,
   Trophy,
-  Activity
+  Activity,
+  Lock
 } from 'lucide-react';
 
 export type ProgressSectionId = 'overview' | 'weekly' | 'benchmarks' | 'load';
+export type MoreSectionId = 'overview' | 'equipment' | 'backup' | 'guide' | 'account';
 
 interface ProgressionStatsProps {
+  moreSection: MoreSectionId;
+  onSelectMoreSection: (section: MoreSectionId) => void;
+  profileLabel?: string;
+  onSwitchProfile?: () => void;
   progressSection: ProgressSectionId;
   onSelectProgressSection: (section: ProgressSectionId) => void;
   selectedDateKey?: string;
@@ -69,6 +75,10 @@ export const ProgressionStats: React.FC<ProgressionStatsProps> = ({
   view,
   progressSection,
   onSelectProgressSection,
+  moreSection,
+  onSelectMoreSection,
+  profileLabel,
+  onSwitchProfile,
   selectedDateKey,
   onSelectedDateChange,
   progression,
@@ -106,6 +116,32 @@ export const ProgressionStats: React.FC<ProgressionStatsProps> = ({
 
   return (
     <div className="space-y-6">
+      {view === 'more' && (
+        <nav aria-label="Navigacija dodatnih postavki" className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+          {([
+            { id: 'overview', label: 'Pregled' },
+            { id: 'equipment', label: 'Oprema' },
+            { id: 'backup', label: 'Sigurnosna kopija' },
+            { id: 'guide', label: 'Vodič' },
+            { id: 'account', label: 'Profil' },
+          ] as const).map(item => (
+            <button
+              key={item.id}
+              type="button"
+              data-testid={`more-section-${item.id}`}
+              aria-current={moreSection === item.id ? 'page' : undefined}
+              onClick={() => onSelectMoreSection(item.id)}
+              className={`min-h-11 rounded-xl border px-3 py-2 text-xs font-bold transition-colors ${
+                moreSection === item.id
+                  ? 'border-amber-400/50 bg-amber-500/15 text-amber-200'
+                  : 'border-slate-800 bg-slate-900 text-slate-400 hover:border-slate-600 hover:text-slate-100'
+              }`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </nav>
+      )}
       {view === 'progress' && (
         <nav aria-label="Navigacija napretka" className="grid grid-cols-2 sm:grid-cols-4 gap-2">
           {([
@@ -229,7 +265,71 @@ export const ProgressionStats: React.FC<ProgressionStatsProps> = ({
         </>
       )}
 
-      {view === 'more' && (
+      {view === 'more' && moreSection === 'overview' && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <button
+            type="button"
+            onClick={() => onSelectMoreSection('equipment')}
+            className="rounded-2xl border border-slate-800 bg-slate-900 p-4 text-left transition-colors hover:border-amber-500/40"
+          >
+            <Dumbbell className="h-5 w-5 text-amber-400" />
+            <h3 className="mt-3 text-sm font-bold text-white">Oprema</h3>
+            <p className="mt-1 text-xs text-slate-400">{ownedEquipment.length} komada · {availableCatalogCount} dostupnih vježbi</p>
+          </button>
+          <button
+            type="button"
+            onClick={() => onSelectMoreSection('backup')}
+            className="rounded-2xl border border-slate-800 bg-slate-900 p-4 text-left transition-colors hover:border-sky-500/40"
+          >
+            <Cloud className="h-5 w-5 text-sky-400" />
+            <h3 className="mt-3 text-sm font-bold text-white">Sigurnosna kopija i sinkronizacija</h3>
+            <p className="mt-1 text-xs text-slate-400">Cloud povezivanje, izvoz i obnova podataka.</p>
+          </button>
+          <button
+            type="button"
+            onClick={() => onSelectMoreSection('guide')}
+            className="rounded-2xl border border-slate-800 bg-slate-900 p-4 text-left transition-colors hover:border-emerald-500/40"
+          >
+            <Baby className="h-5 w-5 text-emerald-400" />
+            <h3 className="mt-3 text-sm font-bold text-white">Vodič</h3>
+            <p className="mt-1 text-xs text-slate-400">Upute za korištenje i sigurniji trening.</p>
+          </button>
+          <button
+            type="button"
+            onClick={() => onSelectMoreSection('account')}
+            className="rounded-2xl border border-slate-800 bg-slate-900 p-4 text-left transition-colors hover:border-rose-500/40"
+          >
+            <Lock className="h-5 w-5 text-rose-400" />
+            <h3 className="mt-3 text-sm font-bold text-white">Profil i sigurnost</h3>
+            <p className="mt-1 text-xs text-slate-400">Aktivni profil i zaključavanje pristupa.</p>
+          </button>
+        </div>
+      )}
+
+      {view === 'more' && moreSection === 'account' && (
+        <div className="rounded-3xl border border-slate-800 bg-slate-900 p-5 space-y-4">
+          <div className="flex items-start gap-3">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-slate-700 bg-slate-950 text-slate-300">
+              <Lock className="h-5 w-5" />
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-sm font-extrabold text-white">Profil i sigurnost</h3>
+              <p className="mt-1 break-all text-xs text-slate-400">{profileLabel || 'Lokalni profil'}</p>
+            </div>
+          </div>
+          {onSwitchProfile && (
+            <button
+              type="button"
+              onClick={onSwitchProfile}
+              className="min-h-11 w-full rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-sm font-bold text-amber-200 transition-colors hover:bg-amber-500/20"
+            >
+              Zaključaj aktivni profil
+            </button>
+          )}
+        </div>
+      )}
+
+      {view === 'more' && moreSection === 'guide' && (
         <>
       {/* Integrated Tata Vodič Banner */}
       <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 flex flex-col sm:flex-row items-center justify-between gap-4">
@@ -257,7 +357,7 @@ export const ProgressionStats: React.FC<ProgressionStatsProps> = ({
         </>
       )}
 
-      {view === 'more' && (
+      {view === 'more' && moreSection === 'backup' && (
         <>
       {/* Cloud Sync & Backup Banner */}
       <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 flex flex-col sm:flex-row items-center justify-between gap-4">
@@ -290,7 +390,7 @@ export const ProgressionStats: React.FC<ProgressionStatsProps> = ({
         </>
       )}
 
-      {view === 'more' && (
+      {view === 'more' && moreSection === 'equipment' && (
         <>
       {/* Moja Oprema (Phase 1 Equipment Inventory) */}
       <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 space-y-3.5">
