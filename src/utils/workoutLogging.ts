@@ -238,7 +238,6 @@ export function applyExerciseFeedbackToTodayState(
   const exercisePainDeletions = { ...(deletedPainEvents[exId] || {}) };
   const previousEvents = previous?.painEvents || [];
   const nextEventsRaw = sanitizedWithoutTimestamp?.painEvents || [];
-  const previousKeys = new Set(previousEvents.map(painEventKey));
   const nextKeys = new Set(nextEventsRaw.map(painEventKey));
 
   for (const event of previousEvents) {
@@ -1176,6 +1175,18 @@ export function mergeTodayStatesSafely(
         workoutId: remoteWid,
         completedExerciseIds: Array.from(new Set(remoteToday.completedExerciseIds || [])),
         skippedExerciseIds: Array.from(new Set(remoteToday.skippedExerciseIds || [])),
+        ...(remoteToday.exerciseStatusVersions
+          ? { exerciseStatusVersions: remoteToday.exerciseStatusVersions }
+          : {}),
+        ...(remoteToday.deletedExerciseSets
+          ? { deletedExerciseSets: remoteToday.deletedExerciseSets }
+          : {}),
+        ...(remoteToday.deletedExerciseFeedback
+          ? { deletedExerciseFeedback: remoteToday.deletedExerciseFeedback }
+          : {}),
+        ...(remoteToday.deletedPainEvents
+          ? { deletedPainEvents: remoteToday.deletedPainEvents }
+          : {}),
         exerciseReps: { ...(remoteToday.exerciseReps || {}) },
         exerciseReplacements: { ...(remoteToday.exerciseReplacements || {}) },
         ...(Object.keys(remoteSets).length > 0 ? { exerciseSets: remoteSets } : {}),
