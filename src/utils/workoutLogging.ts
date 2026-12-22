@@ -1425,6 +1425,11 @@ export function mergeTodayStatesSafely(
       : localUpdatedAt || remoteUpdatedAt || undefined;
 
   if (!remoteToday || remoteToday.dateKey !== currentZagrebDate) {
+    if (localToday.dateKey === currentZagrebDate) {
+      // Re-run as a self-merge so local deletion markers are applied even without a
+      // matching cloud root document (for example after a date/session handoff).
+      return mergeTodayStatesSafely(localToday, localToday, currentZagrebDate, false);
+    }
     const cleanSets = sanitizeExerciseSetsMap(localToday.exerciseSets);
     const cleanFeedback = sanitizeExerciseFeedbackMap(localToday.exerciseFeedback);
     const cleanStartedAt = normalizeSessionStartedAt(localToday.sessionStartedAt);
@@ -1459,83 +1464,68 @@ export function mergeTodayStatesSafely(
       (Boolean(localAiId) !== Boolean(remoteAiId) && (localToday.completedExerciseIds.length > 0 || (remoteToday.completedExerciseIds?.length || 0) > 0))
   );
 
-  if (workoutIdsConflict || customSwapConflict) {
-    if (preferRemoteOnConflict) {
-      const remoteSets = sanitizeExerciseSetsMap(remoteToday.exerciseSets);
-      const remoteFeedback = sanitizeExerciseFeedbackMap(remoteToday.exerciseFeedback);
-      const remoteStartedAt = normalizeSessionStartedAt(remoteToday.sessionStartedAt);
-      const remoteStatus = resolveExerciseStatusSnapshot({
-        ...localToday,
-        ...remoteToday,
-        completedExerciseIds: remoteToday.completedExerciseIds || [],
-        skippedExerciseIds: remoteToday.skippedExerciseIds || [],
-        exerciseStatusVersions: remoteToday.exerciseStatusVersions || {},
-      } as TodayState);
-      return {
-        dateKey: currentZagrebDate,
-        ...(mergedUpdatedAt ? { updatedAt: mergedUpdatedAt } : {}),
-        workoutId: remoteWid,
-        completedExerciseIds: remoteStatus.completedExerciseIds,
-        skippedExerciseIds: remoteStatus.skippedExerciseIds,
-        ...(Object.keys(remoteStatus.versions).length > 0 ? { exerciseStatusVersions: remoteStatus.versions } : {}),
-        ...(remoteToday.exerciseStatusVersions
-          ? { exerciseStatusVersions: remoteToday.exerciseStatusVersions }
-          : {}),
-        ...(remoteToday.deletionLedger ? { deletionLedger: remoteToday.deletionLedger } : {}),
-        ...(remoteToday.deletedExerciseSets
-          ? { deletedExerciseSets: remoteToday.deletedExerciseSets }
-          : {}),
-        ...(remoteToday.deletedExerciseFeedback
-          ? { deletedExerciseFeedback: remoteToday.deletedExerciseFeedback }
-          : {}),
-        ...(remoteToday.deletedPainEvents
-          ? { deletedPainEvents: remoteToday.deletedPainEvents }
-          : {}),
-        exerciseReps: { ...(remoteToday.exerciseReps || {}) },
-        exerciseReplacements: { ...(remoteToday.exerciseReplacements || {}) },
-        ...(Object.keys(remoteSets).length > 0 ? { exerciseSets: remoteSets } : {}),
-        ...(Object.keys(remoteFeedback).length > 0 ? { exerciseFeedback: remoteFeedback } : {}),
-        ...(remoteStartedAt !== null ? { sessionStartedAt: remoteStartedAt } : {}),
-        customWorkoutSwap: remoteSwap,
-        customAiWorkout: remoteToday.customAiWorkout || null,
-        warmupCompleted: Boolean(remoteToday.warmupCompleted),
-      };
-    }
-    const localSets = sanitizeExerciseSetsMap(localToday.exerciseSets);
-    const localFeedback = sanitizeExerciseFeedbackMap(localToday.exerciseFeedback);
-    const localStartedAt = normalizeSessionStartedAt(localToday.sessionStartedAt);
-    return {
-      ...localToday,
-      dateKey: currentZagrebDate,
-      ...(mergedUpdatedAt ? { updatedAt: mergedUpdatedAt } : {}),
-      workoutId: localWid,
-      skippedExerciseIds: localToday.skippedExerciseIds || [],
-      ...(localToday.exerciseSets !== undefined || Object.keys(localSets).length > 0
-        ? { exerciseSets: localSets }
-        : {}),
-      ...(localToday.exerciseFeedback !== undefined || Object.keys(localFeedback).length > 0
-        ? { exerciseFeedback: localFeedback }
-        : {}),
-      ...(localToday.sessionStartedAt !== undefined || localStartedAt !== null
-        ? { sessionStartedAt: localStartedAt }
-        : {}),
-    };
-  }
-
-  const mergedStatus = mergeExerciseStatusVersions(
-    localToday,
-    remoteToday,
-    preferRemoteOnConflict
-  );
-  const mergedStatusVersions = mergedStatus.versions;
-  const mergedCompleted = mergedStatus.completedExerciseIds;
-  const mergedSkipped = mergedStatus.skippedExerciseIds;
-
   const mergedDeletionLedger = mergeDeletionTimestampMaps(
     localToday.deletionLedger,
     remoteToday.deletionLedger
   );
   const ledgerDeletions = expandTodayStateDeletionLedger(mergedDeletionLedger);
+
+  if (workoutIdsConflict || customSwapConflict) {
+    const localResetAt = timestampMs(
+      expandTodayStateDeletionLedger(localToday.deletionLedger || {}).globalResetAt
+    );
+    const remoteResetAt = timestampMs(
+      expandTodayStateDeletionLedger(remoteToday.deletionLedger || {}).globalResetAt
+    );
+    const localResetOverridesRemote =
+      localResetAt > 0 && localResetAt >= remoteUpdatedMs;
+    const remoteResetOverridesLocal =
+      remoteResetAt > 0 && remoteResetAt >= localUpdatedMs;
+    let useRemote = preferRemoteOnConflict;
+    if (localResetOverridesRemote && !remoteResetOverridesLocal) useRemote = false;
+    else if (remoteResetOverridesLocal && !localResetOverridesRemote) useRemote = true;
+    else if (localResetOverridesRemote && remoteResetOverridesLocal && localResetAt !== remoteResetAt) {
+      useRemote = remoteResetAt > localResetAt;
+    }
+
+    const selected = (useRemote ? remoteToday : localToday) as TodayState;
+    const selectedWithMergedMarkers: TodayState = {
+      ...selected,
+      dateKey: currentZagrebDate,
+      deletionLedger: mergedDeletionLedger,
+      deletedExerciseSets: mergeNestedDeletionTimestampMaps(
+        mergeNestedDeletionTimestampMaps(localToday.deletedExerciseSets, remoteToday.deletedExerciseSets),
+        ledgerDeletions.exerciseSets
+      ),
+      deletedExerciseFeedback: mergeDeletionTimestampMaps(
+        mergeDeletionTimestampMaps(localToday.deletedExerciseFeedback, remoteToday.deletedExerciseFeedback),
+        ledgerDeletions.exerciseFeedback
+      ),
+      deletedPainEvents: mergeNestedDeletionTimestampMaps(
+        mergeNestedDeletionTimestampMaps(localToday.deletedPainEvents, remoteToday.deletedPainEvents),
+        ledgerDeletions.painEvents
+      ),
+    };
+    // Self-merge the selected workout with the combined date ledger. This applies a
+    // date-wide reset to stale child records without unioning data from another workout.
+    return mergeTodayStatesSafely(
+      selectedWithMergedMarkers,
+      selectedWithMergedMarkers,
+      currentZagrebDate,
+      false
+    );
+  }
+
+  const localStatusState = { ...localToday, deletionLedger: mergedDeletionLedger };
+  const remoteStatusState = { ...remoteToday, deletionLedger: mergedDeletionLedger };
+  const mergedStatus = mergeExerciseStatusVersions(
+    localStatusState,
+    remoteStatusState,
+    preferRemoteOnConflict
+  );
+  const mergedStatusVersions = mergedStatus.versions;
+  const mergedCompleted = mergedStatus.completedExerciseIds;
+  const mergedSkipped = mergedStatus.skippedExerciseIds;
   const mergedDeletedExerciseSets = mergeNestedDeletionTimestampMaps(
     mergeNestedDeletionTimestampMaps(localToday.deletedExerciseSets, remoteToday.deletedExerciseSets),
     ledgerDeletions.exerciseSets
@@ -1553,14 +1543,16 @@ export function mergeTodayStatesSafely(
     localToday.exerciseSets,
     remoteToday.exerciseSets,
     preferRemoteOnConflict,
-    mergedDeletedExerciseSets
+    mergedDeletedExerciseSets,
+    ledgerDeletions.globalResetAt
   );
   const mergedFeedback = mergeExerciseFeedbackMaps(
     localToday.exerciseFeedback,
     remoteToday.exerciseFeedback,
     preferRemoteOnConflict,
     mergedDeletedExerciseFeedback,
-    mergedDeletedPainEvents
+    mergedDeletedPainEvents,
+    ledgerDeletions.globalResetAt
   );
   const mergedStartedAt = pickEarlierSessionStartedAt(
     localToday.sessionStartedAt,
