@@ -62,7 +62,7 @@ function makeStrengthLog(
 }
 
 test('CR1: Main navigation excludes Challenges and Challenges files are completely removed', () => {
-  assert.deepEqual([...BOTTOM_NAV_TAB_IDS], ['daily', 'badges', 'history']);
+  assert.deepEqual([...BOTTOM_NAV_TAB_IDS], ['daily', 'history', 'progress', 'badges', 'more']);
   assert.equal((BOTTOM_NAV_TAB_IDS as readonly string[]).includes('challenges'), false);
   assert.equal(fs.existsSync(path.resolve(process.cwd(), 'src/components/ChallengesView.tsx')), false);
   assert.equal(fs.existsSync(path.resolve(process.cwd(), 'src/utils/challengeEngine.ts')), false);

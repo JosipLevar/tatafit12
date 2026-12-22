@@ -824,8 +824,8 @@ test('Daily workout generation and volume scaling react deterministically to Rea
   assert.ok(yellowTransformed.reps.includes('RIR 2-3'));
 });
 
-test('Main BottomNav excludes AI Coach and Challenges completely and preserves Danas, Bedževi, and Dnevnik', () => {
-  assert.deepEqual([...BOTTOM_NAV_TAB_IDS], ['daily', 'badges', 'history']);
+test('Main BottomNav excludes AI Coach and Challenges and exposes the five approved destinations', () => {
+  assert.deepEqual([...BOTTOM_NAV_TAB_IDS], ['daily', 'history', 'progress', 'badges', 'more']);
   assert.equal((BOTTOM_NAV_TAB_IDS as readonly string[]).includes('coach'), false);
   assert.equal((BOTTOM_NAV_TAB_IDS as readonly string[]).includes('challenges'), false);
 
