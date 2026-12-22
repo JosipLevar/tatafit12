@@ -890,9 +890,9 @@ function TataFitDashboard({
         new Date().toISOString()
       ),
       exerciseReplacements: updated,
-      exerciseReplacementVersions: {
-        ...(base.exerciseReplacementVersions || {}),
-        [original.id]: mutationAt,
+      deletionLedger: {
+        ...(base.deletionLedger || {}),
+        [`replacement::${original.id}::active::${mutationAt}`]: mutationAt,
       },
     };
     todayStateRef.current = updatedState;
@@ -942,9 +942,14 @@ function TataFitDashboard({
         new Date().toISOString()
       ),
       exerciseReplacements: copy,
-      deletedExerciseReplacements: {
-        ...(base.deletedExerciseReplacements || {}),
-        ...Object.fromEntries(Array.from(removedReplacementIds, id => [id, mutationAt])),
+      deletionLedger: {
+        ...(base.deletionLedger || {}),
+        ...Object.fromEntries(
+          Array.from(removedReplacementIds, id => [
+            `replacement::${id}::deleted::${mutationAt}`,
+            mutationAt,
+          ])
+        ),
       },
     };
     todayStateRef.current = updatedState;
