@@ -3,6 +3,7 @@ import {
   ExerciseExecutionFeedback,
   ExerciseItem,
   ExercisePainEvent,
+  ExerciseStatusVersion,
   PainRatingSource,
   PerformedExerciseRecord,
   PerformedSetRecord,
@@ -1206,29 +1207,47 @@ export function mergeTodayStatesSafely(
     };
   }
 
-  const mergedCompleted = Array.from(
-    new Set([
-      ...(localToday.completedExerciseIds || []),
-      ...(remoteToday.completedExerciseIds || []),
-    ])
+  const mergedStatusVersions = mergeExerciseStatusVersions(
+    localToday,
+    remoteToday,
+    preferRemoteOnConflict
   );
-  const completedSet = new Set(mergedCompleted);
-  const mergedSkipped = Array.from(
-    new Set([
-      ...(localToday.skippedExerciseIds || []),
-      ...(remoteToday.skippedExerciseIds || []),
-    ])
-  ).filter(id => !completedSet.has(id));
+  const mergedCompleted = Object.entries(mergedStatusVersions)
+    .filter(([, version]) => version.status === 'completed')
+    .map(([id]) => id);
+  const mergedSkipped = Object.entries(mergedStatusVersions)
+    .filter(([, version]) => version.status === 'skipped')
+    .map(([id]) => id);
+
+  const mergedDeletedExerciseSets = mergeNestedDeletionTimestampMaps(
+    localToday.deletedExerciseSets,
+    remoteToday.deletedExerciseSets
+  );
+  const mergedDeletedExerciseFeedback = mergeDeletionTimestampMaps(
+    localToday.deletedExerciseFeedback,
+    remoteToday.deletedExerciseFeedback
+  );
+  const mergedDeletedPainEvents = mergeNestedDeletionTimestampMaps(
+    localToday.deletedPainEvents,
+    remoteToday.deletedPainEvents
+  );
 
   const mergedSets = mergeExerciseSetsMaps(
     localToday.exerciseSets,
     remoteToday.exerciseSets,
-    preferRemoteOnConflict
+    preferRemoteOnConflict,
+    mergedDeletedExerciseSets,
+    localToday.updatedAt,
+    remoteToday.updatedAt
   );
   const mergedFeedback = mergeExerciseFeedbackMaps(
     localToday.exerciseFeedback,
     remoteToday.exerciseFeedback,
-    preferRemoteOnConflict
+    preferRemoteOnConflict,
+    mergedDeletedExerciseFeedback,
+    mergedDeletedPainEvents,
+    localToday.updatedAt,
+    remoteToday.updatedAt
   );
   const mergedStartedAt = pickEarlierSessionStartedAt(
     localToday.sessionStartedAt,
@@ -1241,6 +1260,18 @@ export function mergeTodayStatesSafely(
     workoutId: localWid || remoteWid || null,
     completedExerciseIds: mergedCompleted,
     skippedExerciseIds: mergedSkipped,
+    ...(Object.keys(mergedStatusVersions).length > 0
+      ? { exerciseStatusVersions: mergedStatusVersions }
+      : {}),
+    ...(Object.keys(mergedDeletedExerciseSets).length > 0
+      ? { deletedExerciseSets: mergedDeletedExerciseSets }
+      : {}),
+    ...(Object.keys(mergedDeletedExerciseFeedback).length > 0
+      ? { deletedExerciseFeedback: mergedDeletedExerciseFeedback }
+      : {}),
+    ...(Object.keys(mergedDeletedPainEvents).length > 0
+      ? { deletedPainEvents: mergedDeletedPainEvents }
+      : {}),
     exerciseReps: preferRemoteOnConflict
       ? { ...(localToday.exerciseReps || {}), ...(remoteToday.exerciseReps || {}) }
       : { ...(remoteToday.exerciseReps || {}), ...(localToday.exerciseReps || {}) },
