@@ -429,6 +429,39 @@ describe('P1.8 TodayState deletion integrity', () => {
     assert.ok(scopedState.deletedPainEvents?.squat?.[eventKey]);
   });
 
+  it('records deletions when an explicit workout reset keeps the same workout ID', () => {
+    const previous = {
+      ...makeToday('2026-12-21T14:00:00.000Z', 'same_workout'),
+      completedExerciseIds: ['squat'],
+      skippedExerciseIds: [],
+      exerciseSets: {
+        squat: [{ setNumber: 1, status: 'completed', reps: 8, updatedAt: '2026-12-21T14:00:00.000Z' }],
+      },
+      exerciseFeedback: {
+        squat: { rpe: 6, updatedAt: '2026-12-21T14:00:00.000Z' },
+      },
+    } as unknown as TodayState;
+    const sameWorkout = {
+      id: 'same_workout',
+      dateKey: DATE,
+      type: 'calisthenics',
+      exercises: [{ id: 'pushup', name: 'Push-up', sets: 1, reps: '10' }],
+    } as unknown as DailyWorkout;
+
+    const { scopedState } = scopeTodayStateToWorkout(
+      previous,
+      sameWorkout,
+      'standard',
+      false,
+      true
+    );
+
+    assert.deepEqual(scopedState.completedExerciseIds, []);
+    assert.ok(scopedState.deletionLedger?.['status::squat::' + scopedState.updatedAt]);
+    assert.ok(scopedState.deletedExerciseSets?.squat?.['1']);
+    assert.ok(scopedState.deletedExerciseFeedback?.squat);
+  });
+
   it('does not treat server write timestamps as a newer pain-event mutation after deletion', () => {
     const deletedAt = '2026-12-21T15:00:00.000Z';
     const eventKey = 'knee|left|3|during_exercise|1|';
