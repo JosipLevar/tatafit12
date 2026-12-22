@@ -2021,7 +2021,7 @@ function TataFitDashboard({
   }
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col pb-20 font-sans">
+    <div className="min-h-[100dvh] bg-slate-950 text-slate-100 flex flex-col pb-[calc(5rem+env(safe-area-inset-bottom))] font-sans min-w-0">
       {/* Header */}
       <Header
         profileId={profileId}
@@ -2036,7 +2036,7 @@ function TataFitDashboard({
       />
 
       {/* Main Container */}
-      <main className="flex-1 max-w-4xl w-full mx-auto p-4 sm:p-6 space-y-5">
+      <main className="flex-1 min-w-0 w-full max-w-4xl mx-auto p-3 sm:p-6 space-y-5">
         {/* Newly Unlocked Badge Celebratory Banner */}
         {unlockedBadgeBanner && (
           <div className="bg-gradient-to-r from-amber-500 via-emerald-500 to-amber-500 p-0.5 rounded-3xl shadow-xl animate-in zoom-in-95 duration-300">
