@@ -8,7 +8,8 @@ async function signInWithDevelopmentPin(page: Page, initialSetup = false) {
   await expect(page.getByRole('heading', { name: 'TataFit' })).toBeVisible();
 
   const pinAccess = page.getByRole('button', { name: 'Razvojni lokalni PIN pristup' });
-  if (await pinAccess.isVisible().catch(() => false)) {
+  if (initialSetup) {
+    await expect(pinAccess).toBeVisible();
     await pinAccess.click();
   }
 
