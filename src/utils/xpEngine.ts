@@ -4,7 +4,7 @@ import {
   WorkoutLog,
   WorkoutType,
 } from '../types/workout';
-import { getZagrebWeekId } from './dateUtils';
+import { getZagrebDateString, getZagrebWeekId, isValidDateKey } from './dateUtils';
 import {
   deriveMicroCompletionStatus,
   isStandaloneTataModeLog,
@@ -863,13 +863,19 @@ export function computeXpReconciliation(
   workoutLogs: WorkoutLog[],
   options?: XpReconcileOptions
 ): XpReconciliationResult {
+  // Future-dated and malformed records are not completed activity yet. Apply the same
+  // Zagreb calendar boundary to activity XP and weekly bonuses.
+  const todayDateKey = getZagrebDateString();
+  const eligibleLogs = workoutLogs.filter(
+    log => log && isValidDateKey(log.dateKey) && log.dateKey <= todayDateKey
+  );
   const { xpBaseline, xpLegacyLogKeys, xpLegacyCutoffDate, xpMigratedAt } =
-    ensureXpBaselineInitialized(progression, workoutLogs, options);
+    ensureXpBaselineInitialized(progression, eligibleLogs, options);
   const legacyKeySet = new Set(xpLegacyLogKeys);
 
   // Deduplicate logs by unique log key (prevents duplicate saves/syncs from double-counting)
   const uniqueLogsMap = new Map<string, WorkoutLog>();
-  for (const log of workoutLogs) {
+  for (const log of eligibleLogs) {
     if (!log || !log.dateKey || !log.workoutId) continue;
     const key = getWorkoutLogIdentityKey(log);
     const existing = uniqueLogsMap.get(key);
