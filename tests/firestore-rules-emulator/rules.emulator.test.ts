@@ -2039,6 +2039,25 @@ describe('WorkoutLog deletion tombstones – stale-device resurrection guard', (
     await assertSucceeds(setDoc(canonicalRef, existingLog));
     await assertSucceeds(setDoc(previousRef, existingLog));
 
+    const existingSetRef = doc(
+      db,
+      'users', OWNER_UID, 'workoutLogs', canonicalId, 'sets',
+      makeWorkoutSetDocId(0, 1)
+    );
+    await assertSucceeds(setDoc(existingSetRef, {
+      ownerId: OWNER_UID,
+      logId: canonicalId,
+      dateKey: DATE_KEY,
+      orderIndex: 0,
+      exerciseId: 'legs_box_squat',
+      setNumber: 1,
+      status: 'completed',
+      reps: 10,
+      rir: 2,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }));
+
     const tombstoneIds = [canonicalId, previousFormatId, staleLocalPathId];
     for (const logId of tombstoneIds) {
       await assertSucceeds(
@@ -2066,6 +2085,26 @@ describe('WorkoutLog deletion tombstones – stale-device resurrection guard', (
         userNotes: 'stale offline edit',
         updatedAt: serverTimestamp(),
       })
+    );
+    await assertFails(
+      updateDoc(existingSetRef, { reps: 11, updatedAt: serverTimestamp() })
+    );
+    await assertFails(
+      setDoc(
+        doc(db, 'users', OWNER_UID, 'workoutLogs', canonicalId, 'sets', makeWorkoutSetDocId(0, 2)),
+        {
+          ownerId: OWNER_UID,
+          logId: canonicalId,
+          dateKey: DATE_KEY,
+          orderIndex: 0,
+          exerciseId: 'legs_box_squat',
+          setNumber: 2,
+          status: 'completed',
+          reps: 8,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }
+      )
     );
 
     // A stale device cannot recreate either the canonical or an old-format path.
