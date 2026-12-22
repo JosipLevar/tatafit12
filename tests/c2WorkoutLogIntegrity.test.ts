@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { WorkoutLog } from '../src/types/workout';
-import { getDefaultProgression } from '../src/utils/storage';
+import { getDefaultProgression, mergePendingWorkoutLogDeletions } from '../src/utils/storage';
 import type { TodayState } from '../src/utils/storage';
 import { getWorkoutDatabase } from '../src/data/workouts';
 import { buildReliableWorkoutLog } from '../src/utils/workoutLogging';
@@ -238,6 +238,22 @@ describe('C2 WorkoutLog integrity', () => {
       'delete:late_parent_path',
     ]);
     assert.deepEqual(result.deletedDocIds, ['late_parent_path']);
+  });
+
+  it('keeps offline deletion outbox entries idempotent and date-move identities distinct', () => {
+    const original = makeRunningLog('offline_move_session');
+    const moved = { ...original, dateKey: '2026-12-20' };
+
+    const once = mergePendingWorkoutLogDeletions([], original);
+    const repeated = mergePendingWorkoutLogDeletions(once, original);
+    assert.equal(repeated.length, 1);
+    assert.equal(getCanonicalWorkoutLogIdentity(repeated[0]), getCanonicalWorkoutLogIdentity(original));
+
+    // The moved log is a new date-bound identity; the old identity remains queued for deletion.
+    const withMovedIdentity = mergePendingWorkoutLogDeletions(repeated, moved);
+    assert.equal(withMovedIdentity.length, 2);
+    assert.ok(withMovedIdentity.some(log => getCanonicalWorkoutLogIdentity(log) === getCanonicalWorkoutLogIdentity(original)));
+    assert.ok(withMovedIdentity.some(log => getCanonicalWorkoutLogIdentity(log) === getCanonicalWorkoutLogIdentity(moved)));
   });
 
   it('does not reintroduce a deleted session from a stale local copy while preserving other sessions and legacy logs', () => {
