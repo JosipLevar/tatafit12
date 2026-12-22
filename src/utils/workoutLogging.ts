@@ -1578,6 +1578,14 @@ export function mergeTodayStatesSafely(
         mergeDeletionTimestampMaps(localToday.deletedExerciseFeedback, remoteToday.deletedExerciseFeedback),
         ledgerDeletions.exerciseFeedback
       ),
+      exerciseReplacementVersions: mergeDeletionTimestampMaps(
+        localToday.exerciseReplacementVersions,
+        remoteToday.exerciseReplacementVersions
+      ),
+      deletedExerciseReplacements: mergeDeletionTimestampMaps(
+        localToday.deletedExerciseReplacements,
+        remoteToday.deletedExerciseReplacements
+      ),
       deletedPainEvents: mergeNestedDeletionTimestampMaps(
         mergeNestedDeletionTimestampMaps(localToday.deletedPainEvents, remoteToday.deletedPainEvents),
         ledgerDeletions.painEvents
@@ -1632,6 +1640,51 @@ export function mergeTodayStatesSafely(
     ledgerDeletions.globalResetAt
   );
   const globalResetAtMs = timestampMs(ledgerDeletions.globalResetAt);
+  const mergedReplacementVersions = mergeDeletionTimestampMaps(
+    localToday.exerciseReplacementVersions,
+    remoteToday.exerciseReplacementVersions
+  );
+  const mergedDeletedExerciseReplacements = mergeDeletionTimestampMaps(
+    mergeDeletionTimestampMaps(
+      localToday.deletedExerciseReplacements,
+      remoteToday.deletedExerciseReplacements
+    ),
+    Object.fromEntries(
+      Object.entries(mergedDeletionLedger)
+        .filter(([key]) => key.startsWith('reset::'))
+        .map(([key, value]) => [key, value])
+    )
+  );
+  const replacementIds = new Set([
+    ...Object.keys(localToday.exerciseReplacements || {}),
+    ...Object.keys(remoteToday.exerciseReplacements || {}),
+    ...Object.keys(mergedReplacementVersions),
+    ...Object.keys(mergedDeletedExerciseReplacements),
+  ]);
+  const mergedExerciseReplacements: Record<string, ExerciseItem> = {};
+  for (const originalId of replacementIds) {
+    const localReplacement = localToday.exerciseReplacements?.[originalId];
+    const remoteReplacement = remoteToday.exerciseReplacements?.[originalId];
+    const localVersion = timestampMs(
+      localToday.exerciseReplacementVersions?.[originalId] ||
+      (localReplacement ? localToday.updatedAt : undefined)
+    );
+    const remoteVersion = timestampMs(
+      remoteToday.exerciseReplacementVersions?.[originalId] ||
+      (remoteReplacement ? remoteToday.updatedAt : undefined)
+    );
+    const deletedAt = Math.max(
+      timestampMs(mergedDeletedExerciseReplacements[originalId]),
+      globalResetAtMs
+    );
+    const useRemoteReplacement = remoteVersion > localVersion ||
+      (remoteVersion === localVersion && preferRemoteOnConflict);
+    const candidate = useRemoteReplacement ? remoteReplacement : localReplacement;
+    const candidateVersion = useRemoteReplacement ? remoteVersion : localVersion;
+    if (candidate && candidateVersion > deletedAt) {
+      mergedExerciseReplacements[originalId] = candidate;
+    }
+  }
   const localSessionStartedAt = normalizeSessionStartedAt(localToday.sessionStartedAt);
   const remoteSessionStartedAt = normalizeSessionStartedAt(remoteToday.sessionStartedAt);
   const localSessionIsAfterReset =
@@ -1676,9 +1729,13 @@ export function mergeTodayStatesSafely(
       ? { deletedPainEvents: mergedDeletedPainEvents }
       : {}),
     exerciseReps: mergedExerciseReps,
-    exerciseReplacements: preferRemoteOnConflict
-      ? { ...(localToday.exerciseReplacements || {}), ...(remoteToday.exerciseReplacements || {}) }
-      : { ...(remoteToday.exerciseReplacements || {}), ...(localToday.exerciseReplacements || {}) },
+    exerciseReplacements: mergedExerciseReplacements,
+    ...(Object.keys(mergedReplacementVersions).length > 0
+      ? { exerciseReplacementVersions: mergedReplacementVersions }
+      : {}),
+    ...(Object.keys(mergedDeletedExerciseReplacements).length > 0
+      ? { deletedExerciseReplacements: mergedDeletedExerciseReplacements }
+      : {}),
     ...(Object.keys(mergedSets).length > 0 ? { exerciseSets: mergedSets } : {}),
     ...(Object.keys(mergedFeedback).length > 0 ? { exerciseFeedback: mergedFeedback } : {}),
     ...(globalResetAtMs > 0
