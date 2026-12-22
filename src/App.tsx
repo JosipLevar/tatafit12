@@ -2494,6 +2494,7 @@ function TataFitDashboard({
         isOpen={isReadinessModalOpen}
         onClose={handleCloseReadinessModal}
         currentReadiness={todayReadiness}
+        dateKey={currentDateStr}
         isHealthProfile={isHealthProfile}
         onSave={handleSaveReadiness}
       />

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   X,
   Clock,
@@ -15,6 +15,8 @@ interface ReadinessModalProps {
   isOpen: boolean;
   onClose: () => void;
   currentReadiness?: DailyReadiness;
+  /** Active Zagreb calendar date; prevents a stale draft crossing midnight/date navigation. */
+  dateKey?: string;
   isHealthProfile?: boolean;
   onSave: (readiness: DailyReadiness) => void;
 }
@@ -49,6 +51,23 @@ export function deriveBucketFromReadiness(r?: DailyReadiness): SleepBucketId {
   if (r?.sleepQuality === 'poor') return '3to4_5';
   if (r?.sleepQuality === 'good') return 'over7_5';
   return '4_5to6';
+}
+
+export interface ReadinessFormValues {
+  sleepBucketId: SleepBucketId;
+  energy: DailyReadiness['energyLevel'];
+  jointPain: DailyReadiness['jointOrSpinePain'];
+  muscleSoreness: DailyReadiness['muscleSoreness'];
+}
+
+/** Pure defaulting function shared by initial render, prop resync and tests. */
+export function deriveReadinessFormValues(readiness?: DailyReadiness): ReadinessFormValues {
+  return {
+    sleepBucketId: deriveBucketFromReadiness(readiness),
+    energy: readiness?.energyLevel || 'average',
+    jointPain: readiness?.jointOrSpinePain || 'none',
+    muscleSoreness: readiness?.muscleSoreness || 'none',
+  };
 }
 
 export interface DeterministicReadinessInput {
@@ -221,21 +240,34 @@ export const ReadinessModal: React.FC<ReadinessModalProps> = ({
   isOpen,
   onClose,
   currentReadiness,
+  dateKey = getZagrebDateString(),
   isHealthProfile = true,
   onSave,
 }) => {
-  const [sleepBucketId, setSleepBucketId] = useState<SleepBucketId>(() =>
-    deriveBucketFromReadiness(currentReadiness)
-  );
-  const [energy, setEnergy] = useState<DailyReadiness['energyLevel']>(
-    currentReadiness?.energyLevel || 'average'
-  );
-  const [jointPain, setJointPain] = useState<DailyReadiness['jointOrSpinePain']>(
-    currentReadiness?.jointOrSpinePain || 'none'
-  );
-  const [muscleSoreness, setMuscleSoreness] = useState<DailyReadiness['muscleSoreness']>(
-    currentReadiness?.muscleSoreness || 'none'
-  );
+  const initialValues = deriveReadinessFormValues(currentReadiness);
+  const [sleepBucketId, setSleepBucketId] = useState<SleepBucketId>(initialValues.sleepBucketId);
+  const [energy, setEnergy] = useState<DailyReadiness['energyLevel']>(initialValues.energy);
+  const [jointPain, setJointPain] = useState<DailyReadiness['jointOrSpinePain']>(initialValues.jointPain);
+  const [muscleSoreness, setMuscleSoreness] = useState<DailyReadiness['muscleSoreness']>(initialValues.muscleSoreness);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const values = deriveReadinessFormValues(currentReadiness);
+    setSleepBucketId(values.sleepBucketId);
+    setEnergy(values.energy);
+    setJointPain(values.jointPain);
+    setMuscleSoreness(values.muscleSoreness);
+  }, [
+    isOpen,
+    dateKey,
+    currentReadiness?.dateKey,
+    currentReadiness?.timestamp,
+    currentReadiness?.sleepHours24h,
+    currentReadiness?.sleepQuality,
+    currentReadiness?.energyLevel,
+    currentReadiness?.jointOrSpinePain,
+    currentReadiness?.muscleSoreness,
+  ]);
 
   if (!isOpen) return null;
 
@@ -254,7 +286,7 @@ export const ReadinessModal: React.FC<ReadinessModalProps> = ({
       jointOrSpinePain: jointPain,
       muscleSoreness,
       isHealthProfile,
-    });
+    }, dateKey);
     onSave(readiness);
     onClose();
   };
