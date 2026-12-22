@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useDialogAccessibility } from '../hooks/useDialogAccessibility';
 import {
   X,
   Clock,
@@ -248,6 +249,7 @@ export const ReadinessModal: React.FC<ReadinessModalProps> = ({
   isHealthProfile = true,
   onSave,
 }) => {
+  const dialogRef = useDialogAccessibility(isOpen, onClose);
   const initialValues = deriveReadinessFormValues(currentReadiness, dateKey);
   const [sleepBucketId, setSleepBucketId] = useState<SleepBucketId>(initialValues.sleepBucketId);
   const [energy, setEnergy] = useState<DailyReadiness['energyLevel']>(initialValues.energy);
@@ -308,6 +310,8 @@ export const ReadinessModal: React.FC<ReadinessModalProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/85 backdrop-blur-md overflow-y-auto animate-in fade-in duration-200">
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby="readiness-modal-title"
