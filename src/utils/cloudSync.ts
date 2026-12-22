@@ -11,6 +11,7 @@ import {
   orderBy,
   query,
   QueryDocumentSnapshot,
+  runTransaction,
   serverTimestamp,
   setDoc,
   startAfter,
@@ -1082,6 +1083,69 @@ function shouldWriteTodayStateRecord(
   if (existingMs !== null && (incomingMs === null || incomingMs < existingMs)) return false;
   if (existingMs === null && incomingMs === null) return false;
   return true;
+}
+
+type TodayStateVersionField = 'recordUpdatedAt' | 'feedbackUpdatedAt';
+
+interface TodayStateVersionedUpsertOp {
+  ref: ReturnType<typeof doc>;
+  payload: Record<string, unknown>;
+  versionField: TodayStateVersionField;
+}
+
+async function commitVersionAwareTodayStateUpserts(
+  ops: TodayStateVersionedUpsertOp[]
+): Promise<void> {
+  for (let offset = 0; offset < ops.length; offset += MAX_FIRESTORE_BATCH_OPS) {
+    const chunk = ops.slice(offset, offset + MAX_FIRESTORE_BATCH_OPS);
+    await runTransaction(db, async transaction => {
+      const snapshots = await Promise.all(chunk.map(op => transaction.get(op.ref)));
+      for (let index = 0; index < chunk.length; index += 1) {
+        const op = chunk[index];
+        const snapshot = snapshots[index];
+        const existing = snapshot.exists()
+          ? (snapshot.data() as Record<string, unknown>)
+          : undefined;
+        if (!shouldWriteTodayStateRecord(op.payload, existing, op.versionField)) continue;
+        transaction.set(op.ref, {
+          ...op.payload,
+          ...(existing?.createdAt !== undefined ? { createdAt: existing.createdAt } : {}),
+        });
+      }
+    });
+  }
+}
+
+interface TodayStateConditionalDeleteOp {
+  ref: ReturnType<typeof doc>;
+  shouldDelete: (current: Record<string, unknown>) => boolean;
+}
+
+async function commitConditionalTodayStateDeletes(
+  ops: TodayStateConditionalDeleteOp[]
+): Promise<void> {
+  for (let offset = 0; offset < ops.length; offset += MAX_FIRESTORE_BATCH_OPS) {
+    const chunk = ops.slice(offset, offset + MAX_FIRESTORE_BATCH_OPS);
+    await runTransaction(db, async transaction => {
+      const snapshots = await Promise.all(chunk.map(op => transaction.get(op.ref)));
+      for (let index = 0; index < chunk.length; index += 1) {
+        const snapshot = snapshots[index];
+        if (!snapshot.exists()) continue;
+        const current = snapshot.data() as Record<string, unknown>;
+        if (chunk[index].shouldDelete(current)) transaction.delete(chunk[index].ref);
+      }
+    });
+  }
+}
+
+function todayPainEventDeletionKey(raw: Record<string, unknown>): string {
+  const location = typeof raw.location === 'string' ? raw.location : '';
+  const side = typeof raw.side === 'string' ? raw.side : '';
+  const intensity = typeof raw.intensity === 'number' ? raw.intensity : '';
+  const onset = typeof raw.onset === 'string' ? raw.onset : '';
+  const setNumber = typeof raw.setNumber === 'number' ? raw.setNumber : '';
+  const note = typeof raw.note === 'string' ? raw.note : '';
+  return `${location}|${side}|${intensity}|${onset}|${setNumber}|${note}`;
 }
 
 export async function saveProfileToCloud(
