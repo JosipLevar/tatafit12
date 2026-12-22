@@ -1237,7 +1237,8 @@ function mergeExerciseSetsMaps(
   localSetsRaw: Record<string, PerformedSetRecord[]> | undefined,
   remoteSetsRaw: Record<string, PerformedSetRecord[]> | undefined,
   preferRemoteOnConflict: boolean,
-  deletedSets: Record<string, Record<string, string>>
+  deletedSets: Record<string, Record<string, string>>,
+  globalResetAt: string | null = null
 ): Record<string, PerformedSetRecord[]> {
   const localSets = sanitizeExerciseSetsMap(localSetsRaw);
   const remoteSets = sanitizeExerciseSetsMap(remoteSetsRaw);
@@ -1264,7 +1265,10 @@ function mergeExerciseSetsMaps(
         else winner = rAt > lAt ? r : l;
       }
       if (!winner) continue;
-      const deletedAt = timestampMs(deletedSets[exId]?.[String(setNumber)]);
+      const deletedAt = Math.max(
+        timestampMs(deletedSets[exId]?.[String(setNumber)]),
+        timestampMs(globalResetAt)
+      );
       const itemAt = timestampMs(winner.updatedAt);
       if (deletedAt >= itemAt && deletedAt > 0) continue;
       bySetNum.set(setNumber, winner);
@@ -1288,7 +1292,8 @@ function mergeExerciseFeedbackMaps(
   remoteFbRaw: Record<string, ExerciseExecutionFeedback> | undefined,
   preferRemoteOnConflict: boolean,
   deletedFeedback: Record<string, string>,
-  deletedPainEvents: Record<string, Record<string, string>>
+  deletedPainEvents: Record<string, Record<string, string>>,
+  globalResetAt: string | null = null
 ): Record<string, ExerciseExecutionFeedback> {
   const localFb = sanitizeExerciseFeedbackMap(localFbRaw);
   const remoteFb = sanitizeExerciseFeedbackMap(remoteFbRaw);
@@ -1300,7 +1305,7 @@ function mergeExerciseFeedbackMaps(
     const r = remoteFb[exId];
     const lTs = l?.updatedAt || '1970-01-01T00:00:00.000Z';
     const rTs = r?.updatedAt || '1970-01-01T00:00:00.000Z';
-    const deletedAt = timestampMs(deletedFeedback[exId]);
+    const deletedAt = Math.max(timestampMs(deletedFeedback[exId]), timestampMs(globalResetAt));
     const latestFeedbackAt = Math.max(timestampMs(lTs), timestampMs(rTs));
     if (deletedAt > 0 && deletedAt >= latestFeedbackAt) continue;
     if (!l && !r) continue;
@@ -1335,7 +1340,10 @@ function mergeExerciseFeedbackMaps(
 
     const mergedPainEvents = Array.from(painMap.entries())
       .filter(([key, value]) => {
-        const deletedEventAt = timestampMs(deletedPainEvents[exId]?.[key]);
+        const deletedEventAt = Math.max(
+          timestampMs(deletedPainEvents[exId]?.[key]),
+          timestampMs(globalResetAt)
+        );
         return deletedEventAt === 0 || value.updatedAtMs > deletedEventAt;
       })
       .map(([, value]) => value.event)
