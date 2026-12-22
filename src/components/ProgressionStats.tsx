@@ -42,7 +42,11 @@ import {
   Activity
 } from 'lucide-react';
 
+export type ProgressSectionId = 'overview' | 'weekly' | 'benchmarks' | 'load';
+
 interface ProgressionStatsProps {
+  progressSection: ProgressSectionId;
+  onSelectProgressSection: (section: ProgressSectionId) => void;
   selectedDateKey?: string;
   onSelectedDateChange?: (dateKey: string) => void;
   view: 'diary' | 'progress' | 'more';
@@ -63,6 +67,8 @@ interface ProgressionStatsProps {
 
 export const ProgressionStats: React.FC<ProgressionStatsProps> = ({
   view,
+  progressSection,
+  onSelectProgressSection,
   selectedDateKey,
   onSelectedDateChange,
   progression,
@@ -100,7 +106,32 @@ export const ProgressionStats: React.FC<ProgressionStatsProps> = ({
 
   return (
     <div className="space-y-6">
-      {view === 'progress' && (
+      {view === 'progress' && progressSection === 'weekly' && (
+        <nav aria-label="Navigacija napretka" className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          {([
+            { id: 'overview', label: 'Pregled' },
+            { id: 'weekly', label: 'Tjedni pregled' },
+            { id: 'benchmarks', label: 'Benchmark' },
+            { id: 'load', label: 'Opterećenje' },
+          ] as const).map(item => (
+            <button
+              key={item.id}
+              type="button"
+              data-testid={`progress-section-${item.id}`}
+              aria-current={progressSection === item.id ? 'page' : undefined}
+              onClick={() => onSelectProgressSection(item.id)}
+              className={`min-h-11 rounded-xl border px-3 py-2 text-xs font-bold transition-colors ${
+                progressSection === item.id
+                  ? 'border-amber-400/50 bg-amber-500/15 text-amber-200'
+                  : 'border-slate-800 bg-slate-900 text-slate-400 hover:border-slate-600 hover:text-slate-100'
+              }`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </nav>
+      )}
+      {view === 'progress' && progressSection === 'weekly' && (
         <>
       {/* TataFit 2.0 Korak 3B.3: Weekly Review (last 7 days vs previous 7 days) */}
       <WeeklyReviewCard
@@ -132,29 +163,37 @@ export const ProgressionStats: React.FC<ProgressionStatsProps> = ({
         </>
       )}
 
-      {view === 'progress' && (
+      {view === 'progress' && progressSection === 'load' && (
         <>
-      {/* Active 72h Overload & Joint-Reaction Monitor Banner */}
-      {loadAnalysis.activeWatchEvents.length > 0 && (
-        <div className="bg-slate-900 border border-sky-500/35 rounded-3xl p-5 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="text-sm font-extrabold text-white flex items-center gap-2">
-              <Activity className="w-4 h-4 text-sky-400" />
-              <span>72h Nadzor Opterećenja & Zglobova</span>
-            </h3>
-            <span className="text-[10px] font-bold uppercase tracking-wider text-sky-300">
-              Aktivni nadzor
-            </span>
+      {/* 14-day load and joint-reaction monitor */}
+      <div className="bg-slate-900 border border-sky-500/35 rounded-3xl p-5 space-y-3">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <h3 className="text-sm font-extrabold text-white flex items-center gap-2">
+            <Activity className="w-4 h-4 text-sky-400" />
+            <span>72h Nadzor Opterećenja & Zglobova</span>
+          </h3>
+          <span className="text-[10px] font-bold uppercase tracking-wider text-sky-300">
+            {loadAnalysis.activeWatchEvents.length > 0 ? 'Aktivni nadzor' : 'Bez aktivnog nadzora'}
+          </span>
+        </div>
+        <p className="text-xs text-slate-400 leading-relaxed">
+          Pregled skokova volumena i naknadnih reakcija na bol ili mišićnu upalu. Aktivni nadzor obuhvaća prva 72 sata; povijest prikazuje zadnjih 14 dana.
+        </p>
+        {loadAnalysis.recentOverloadEvents.length === 0 ? (
+          <div className="rounded-2xl border border-slate-800 bg-slate-950/70 px-4 py-5 text-center">
+            <p className="text-sm font-semibold text-slate-200">Nema detektiranih skokova opterećenja</p>
+            <p className="mt-1 text-xs text-slate-400">U zadnjih 14 dana nije zabilježeno povećanje volumena ili napor koji bi aktivirao ovaj nadzor.</p>
           </div>
-
+        ) : (
           <div className="space-y-2">
-            {loadAnalysis.activeWatchEvents.map(ev => {
+            {loadAnalysis.recentOverloadEvents.map(ev => {
               const whenLabel =
                 ev.daysAgo === 0
                   ? 'Danas'
                   : ev.daysAgo === 1
-                  ? 'Jučer (+24h)'
-                  : `Prije ${ev.daysAgo} dana (+${ev.daysAgo * 24}h)`;
+                  ? 'Jučer'
+                  : `Prije ${ev.daysAgo} dana`;
+              const isActive = ev.daysAgo <= 3;
               return (
                 <div
                   key={`${ev.dateKey}_${ev.workoutType}`}
@@ -166,7 +205,9 @@ export const ProgressionStats: React.FC<ProgressionStatsProps> = ({
                 >
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     <span className="font-bold text-white">{ev.workoutTitle}</span>
-                    <span className="text-[11px] font-mono text-sky-300">{whenLabel}</span>
+                    <span className="text-[11px] font-mono text-sky-300">
+                      {whenLabel} · {isActive ? '72h nadzor' : 'Arhiva 14d'}
+                    </span>
                   </div>
                   <p className="text-slate-300">{ev.summary}</p>
                   {ev.followUpSignals.length > 0 ? (
@@ -175,15 +216,15 @@ export const ProgressionStats: React.FC<ProgressionStatsProps> = ({
                     </p>
                   ) : (
                     <p className="text-[11px] text-emerald-300/90 pt-0.5">
-                      Zasad bez negativnih signala — prati stopala, desni kuk i donja leđa kroz idućih 24–72h.
+                      Nisu zabilježene negativne naknadne reakcije.
                     </p>
                   )}
                 </div>
               );
             })}
           </div>
-        </div>
-      )}
+        )}
+      </div>
 
         </>
       )}
@@ -309,7 +350,7 @@ export const ProgressionStats: React.FC<ProgressionStatsProps> = ({
         </>
       )}
 
-      {view === 'progress' && (
+      {view === 'progress' && progressSection === 'overview' && (
         <>
       {/* Overview Stat Cards Grid */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -363,7 +404,7 @@ export const ProgressionStats: React.FC<ProgressionStatsProps> = ({
         </>
       )}
 
-      {view === 'progress' && (
+      {view === 'progress' && progressSection === 'overview' && (
         <>
       {/* Progressive Levels Overview */}
       <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5">
@@ -439,7 +480,7 @@ export const ProgressionStats: React.FC<ProgressionStatsProps> = ({
         </>
       )}
 
-      {view === 'progress' && (
+      {view === 'progress' && progressSection === 'benchmarks' && (
         <>
       {/* Monthly Benchmark History & Active Scaling */}
       <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 space-y-4">
