@@ -184,13 +184,13 @@ export function scopeTodayStateToWorkout(
   const nextStatusVersions: Record<string, ExerciseStatusVersion> = isDifferentWorkout
     ? {}
     : { ...(todayState.exerciseStatusVersions || {}) };
-  const nextDeletedExerciseSets = isDifferentWorkout
+  const nextDeletedExerciseSets: Record<string, Record<string, string>> = isDifferentWorkout
     ? {}
     : { ...(todayState.deletedExerciseSets || {}) };
-  const nextDeletedExerciseFeedback = isDifferentWorkout
+  const nextDeletedExerciseFeedback: Record<string, string> = isDifferentWorkout
     ? {}
     : { ...(todayState.deletedExerciseFeedback || {}) };
-  const nextDeletedPainEvents = isDifferentWorkout
+  const nextDeletedPainEvents: Record<string, Record<string, string>> = isDifferentWorkout
     ? {}
     : { ...(todayState.deletedPainEvents || {}) };
 
