@@ -27,6 +27,7 @@ import { LocalDataMigrationModal } from './components/LocalDataMigrationModal';
 import { Header } from './components/Header';
 import { BottomNav, NavTab } from './components/BottomNav';
 import { DesktopNav } from './components/DesktopNav';
+import { TodayStatusHeader } from './components/TodayStatusHeader';
 import { DailyWorkoutCard } from './components/DailyWorkoutCard';
 import { DailyCompletionCard } from './components/DailyCompletionCard';
 import { ExerciseModal } from './components/ExerciseModal';
@@ -2131,6 +2132,15 @@ function TataFitDashboard({
 
           return (
             <div className="space-y-4">
+              <TodayStatusHeader
+                dateKey={currentDateStr}
+                activityStatus={dailyActivityStatus.status}
+                readiness={todayReadiness}
+                isWorkoutInProgress={
+                  todayState.completedExerciseIds.length > 0 || Boolean(todayState.warmupCompleted)
+                }
+                onOpenReadiness={() => setIsReadinessModalOpen(true)}
+              />
               {isShowingUnifiedCompletionOrRest ? (
                 <DailyCompletionCard
                   activityStatus={dailyActivityStatus}
@@ -2213,6 +2223,55 @@ function TataFitDashboard({
                 />
               ) : (
                 <>
+                  <DailyWorkoutCard
+                    workout={displayedWorkout}
+                    resolvedExercises={resolvedActiveExercises}
+                    completedExerciseIds={todayState.completedExerciseIds}
+                    exerciseReps={todayState.exerciseReps}
+                    exerciseSets={todayState.exerciseSets}
+                    onSelectExercise={ex => {
+                      setPreviewExercise(null);
+                      setSelectedActiveExerciseId(ex.id);
+                      setIsExerciseModalOpen(true);
+                    }}
+                    onToggleExercise={handleToggleExercise}
+                    onCompleteWorkout={() => openCompletionModalForNew(null)}
+                    onSkipWorkout={handleSkipWorkout}
+                    isDadMode={progression.preferences.dadMode}
+                    isWorkoutAlreadyLogged={isCurrentWorkoutAlreadyLogged}
+                    todayLog={todayLog}
+                    onOpenTimer={secId => {
+                      setTimerSectionId(secId || null);
+                      setIsTimerModalOpen(true);
+                    }}
+                    onCompleteSection={handleCompleteSection}
+                    onSwapExercise={handleManualSwapExercise}
+                  isExerciseAlternativeAllowed={isExerciseAnatomicallySafe}
+                    onResetExercise={handleResetExercise}
+                    exerciseReplacements={exerciseReplacements}
+                    tataWorkoutMode={tataWorkoutMode}
+                    onChangeTataWorkoutMode={handleChangeTataMode}
+                    todayReadiness={todayReadiness}
+                    onOpenBenchmarkModal={
+                      dailyCtaVisibility.showBenchmarkStartCta
+                        ? () => openBenchmarkModalForNew(null)
+                        : undefined
+                    }
+                    onLogRestDay={() => handleLogRestDay()}
+                    onToggleDadMode={handleToggleDadMode}
+                    customWorkoutSwap={customWorkoutSwap}
+                    onResetWorkoutSwap={handleResetWorkoutSwap}
+                    isWarmupCompleted={Boolean(todayState.warmupCompleted)}
+                    onSetWarmupCompleted={handleSetWarmupCompleted}
+                    canMoveTodayToYesterday={canMoveTodayToYesterday}
+                    yesterdayDateLabel={yesterdayDateLabel}
+                    onMoveTodayLogToYesterday={handleMoveTodayLogToYesterday}
+                    ownedEquipment={ownedEquipment}
+                    benchmarkScale={activeBenchmarkScaling}
+                    skippedExerciseIds={todayState.skippedExerciseIds || []}
+                    onToggleSkipExercise={handleToggleSkipExercise}
+                  />
+
                   {dailyCtaVisibility.showAdaptiveQueue && (
                     <AdaptiveQueueCard
                       recommendation={dailyRecommendation}
@@ -2271,55 +2330,6 @@ function TataFitDashboard({
                       </button>
                     </div>
                   )}
-
-                  <DailyWorkoutCard
-                    workout={displayedWorkout}
-                    resolvedExercises={resolvedActiveExercises}
-                    completedExerciseIds={todayState.completedExerciseIds}
-                    exerciseReps={todayState.exerciseReps}
-                    exerciseSets={todayState.exerciseSets}
-                    onSelectExercise={ex => {
-                      setPreviewExercise(null);
-                      setSelectedActiveExerciseId(ex.id);
-                      setIsExerciseModalOpen(true);
-                    }}
-                    onToggleExercise={handleToggleExercise}
-                    onCompleteWorkout={() => openCompletionModalForNew(null)}
-                    onSkipWorkout={handleSkipWorkout}
-                    isDadMode={progression.preferences.dadMode}
-                    isWorkoutAlreadyLogged={isCurrentWorkoutAlreadyLogged}
-                    todayLog={todayLog}
-                    onOpenTimer={secId => {
-                      setTimerSectionId(secId || null);
-                      setIsTimerModalOpen(true);
-                    }}
-                    onCompleteSection={handleCompleteSection}
-                    onSwapExercise={handleManualSwapExercise}
-                  isExerciseAlternativeAllowed={isExerciseAnatomicallySafe}
-                    onResetExercise={handleResetExercise}
-                    exerciseReplacements={exerciseReplacements}
-                    tataWorkoutMode={tataWorkoutMode}
-                    onChangeTataWorkoutMode={handleChangeTataMode}
-                    todayReadiness={todayReadiness}
-                    onOpenBenchmarkModal={
-                      dailyCtaVisibility.showBenchmarkStartCta
-                        ? () => openBenchmarkModalForNew(null)
-                        : undefined
-                    }
-                    onLogRestDay={() => handleLogRestDay()}
-                    onToggleDadMode={handleToggleDadMode}
-                    customWorkoutSwap={customWorkoutSwap}
-                    onResetWorkoutSwap={handleResetWorkoutSwap}
-                    isWarmupCompleted={Boolean(todayState.warmupCompleted)}
-                    onSetWarmupCompleted={handleSetWarmupCompleted}
-                    canMoveTodayToYesterday={canMoveTodayToYesterday}
-                    yesterdayDateLabel={yesterdayDateLabel}
-                    onMoveTodayLogToYesterday={handleMoveTodayLogToYesterday}
-                    ownedEquipment={ownedEquipment}
-                    benchmarkScale={activeBenchmarkScaling}
-                    skippedExerciseIds={todayState.skippedExerciseIds || []}
-                    onToggleSkipExercise={handleToggleSkipExercise}
-                  />
                 </>
               )}
             </div>

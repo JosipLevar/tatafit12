@@ -41,6 +41,7 @@ test('development login, readiness, navigation, rest-day logging and re-authenti
   await signInWithDevelopmentPin(page, true);
 
   // 2. First-run readiness modal must appear and save the selected red-zone assessment.
+  await expect(page.getByRole('region', { name: 'Stanje dana' })).toBeVisible();
   const readinessHeading = page.getByRole('heading', { name: 'Procjena Spremnosti' });
   await expect(readinessHeading).toBeVisible({ timeout: 15_000 });
   await page.getByRole('button', { name: /7\.5h\+/ }).click();
@@ -71,6 +72,7 @@ test('development login, readiness, navigation, rest-day logging and re-authenti
   await expect(page).toHaveURL(/\/today$/);
 
   // 4. Complete the warm-up transition when the generated workout includes a warm-up.
+  await expect(page.getByRole('button', { name: /Otvori zagrijavanje|Započni trening|Nastavi trening|Završi & Spremi Trening/ }).first()).toBeVisible();
   const skipWarmup = page.getByRole('button', { name: 'Preskoči zagrijavanje i prikaži vježbe' });
   if (await skipWarmup.isVisible().catch(() => false)) {
     await skipWarmup.click();

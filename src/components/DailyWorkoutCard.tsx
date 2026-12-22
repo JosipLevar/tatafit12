@@ -165,6 +165,26 @@ export const DailyWorkoutCard: React.FC<DailyWorkoutCardProps> = ({
   const completedCount = executionSummary.completedCount;
   const skippedCount = executionSummary.skippedCount;
   const progressPercent = Math.round((completedCount / (totalExercises || 1)) * 100);
+  const nextExerciseToOpen = canonicalExercises.find(item => !item.isCompleted && !item.isSkipped);
+  const startOrResumeLabel = showWarmupStep
+    ? 'Otvori zagrijavanje'
+    : nextExerciseToOpen
+      ? completedCount > 0 ? 'Nastavi trening' : 'Započni trening'
+      : 'Završi & Spremi Trening';
+  const handleStartOrResumeWorkout = () => {
+    if (showWarmupStep) {
+      document.getElementById(`daily-warmup-step-${workout.id}`)?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'center',
+      });
+      return;
+    }
+    if (nextExerciseToOpen) {
+      onSelectExercise(nextExerciseToOpen.exercise);
+      return;
+    }
+    onCompleteWorkout();
+  };
 
   const sectionMetadataById = new Map(
     (workout.sections || []).map(sec => [sec.id, sec])
@@ -499,6 +519,17 @@ export const DailyWorkoutCard: React.FC<DailyWorkoutCardProps> = ({
           )}
         </div>
 
+        {!isWorkoutAlreadyLogged && (
+          <button
+            type="button"
+            onClick={handleStartOrResumeWorkout}
+            className="w-full min-h-12 rounded-2xl bg-gradient-to-r from-amber-400 to-emerald-400 px-5 py-3 text-sm font-extrabold text-slate-950 shadow-md shadow-emerald-500/10 transition-opacity hover:opacity-95 inline-flex items-center justify-center gap-2"
+          >
+            {showWarmupStep ? <Flame className="h-4 w-4" /> : <ArrowRight className="h-4 w-4" />}
+            <span>{startOrResumeLabel}</span>
+          </button>
+        )}
+
         {/* Progress Bar */}
         <div className="space-y-1.5">
           <div className="flex items-center justify-between text-xs">
@@ -571,11 +602,13 @@ export const DailyWorkoutCard: React.FC<DailyWorkoutCardProps> = ({
 
       {/* STEP 1: WARMUP ONLY (hides exercises until user finishes warmup) */}
       {showWarmupStep && warmup && (
+        <div id={`daily-warmup-step-${workout.id}`} className="scroll-mt-24">
         <WarmupSection
           warmup={warmup}
           workoutId={`${workout.id}_${tataWorkoutMode}`}
           onCompleteWarmup={() => onSetWarmupCompleted && onSetWarmupCompleted(true)}
         />
+        </div>
       )}
 
       {/* STEP 2: MAIN WORKOUT EXERCISES (shown after warmup is done or when no warmup needed) */}
